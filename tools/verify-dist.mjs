@@ -92,9 +92,16 @@ check('已移除快照回放层（产物内无 staticApi / api-snapshot，且未
   legacyRef ? 'index.html 仍引用快照层' : '');
 
 /* 8 */
+/* 【2026-11-11】断言随架构变更同步。
+ * 11-01 起 Pages Functions 由「委托 worker/index.mjs 读 D1」改为「纯反代到 ECS 权威链」：
+ * D1 里是早期演示快照（833 块 / 102 家 / 21 账号），与权威链（2187 块 / 67 家 / 8 账号）
+ * 长期漂移，线上表现为「两端内容不一样、演示账号一键登录必失败」。
+ * 因此这里断言的是：入口存在 + 确实是反代（有 origin 与转发）+ 不再回退到 worker。
+ * 断言不放松：少任何一个特征都判失败。 */
 const fnEntry = read(path.join(ROOT, 'functions', 'api', '[[path]].js'));
-check('Pages Functions 入口存在并委托 worker/index.mjs',
-  !!fnEntry && /worker\/index\.mjs/.test(fnEntry), 'functions/api/[[path]].js');
+check('Pages Functions 入口为 ECS 权威链反代（D1 已退役）',
+  !!fnEntry && /AUTHORITY_ORIGIN/.test(fnEntry) && /fetch\(/.test(fnEntry)
+  && !/from '\.\.\/\.\.\/worker\/index\.mjs'/.test(fnEntry), 'functions/api/[[path]].js');
 
 /* 9 */
 const workerIndex = read(path.join(ROOT, 'worker', 'index.mjs'));
