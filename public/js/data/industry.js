@@ -53,7 +53,7 @@
    * ------------------------------------------------------------------ */
   const ENTERPRISES = {
     1: { id: 1, name: '邢台纸业有限公司', short: '邢台纸业', industry: '造纸', region: '河北省邢台市', scale: '小型' },
-    2: { id: 2, name: '[已脱敏]', short: '太原钢联', industry: '钢铁', region: '山西省太原市', scale: '大型' },
+    2: { id: 2, name: '太原钢联股份有限公司', short: '太原钢联', industry: '钢铁', region: '山西省太原市', scale: '大型' },
     3: { id: 3, name: '长沙铜业集团有限公司', short: '长沙铜业', industry: '铜冶炼', region: '湖南省长沙市', scale: '大型' },
     12: { id: 12, name: '三明化学工业有限公司', short: '三明化学', industry: '化工', region: '福建省三明市', scale: '中型' },
     60: { id: 60, name: '芜湖有色金属有限公司', short: '芜湖有色', industry: '有色金属', region: '安徽省芜湖市', scale: '中型' },
