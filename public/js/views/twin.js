@@ -1,22 +1,31 @@
 /* =====================================================================
-   twin.js —— 企业端「3D 数字孪生」页（v3：卫星实测厂区模型）
+   twin.js —— 企业端「3D 数字孪生」页（v4：建筑级模型优先，方块兜底）
    ---------------------------------------------------------------------
    版本沿革（答辩被追问数据来源时，按这段回答）：
 
      v1  7 个写死的示意方块 + 编造能耗数字 —— 已废弃
      v2  Climate TRACE 设施派生几何（行业工程量级示意）—— 境外数据源
          2026-10-30 随平台清退境外数据一并下线，页面转为空态
-     v3  本版。几何逐栋量自四家保定焚烧企业的卫星影像
+     v3  卫星实测厂区"体块"模型：几何逐栋量自卫星影像
          （services/plantGeometry.js，每栋带量测 note），
          排放绑 cems_cn_hourly 逐小时实测报文。
+     v4  本版（2026-11-13）。双模式渲染：
+       ① 建筑级模型（优先）：/plant3d/mine 返回 buildingModel.url 时，
+          加载 /data/twin/mainhall.json（恒能保定 v2 样板），由
+          js/3d/building3d.js 渲染建筑构件级几何 —— 幕墙分格/卸料门/雨棚/
+          标识/坡道/烟囱/冷却塔等 60+ 构件，每构件带数据来源标注
+          （measured/typical/inferred/simplified），点击构件看来源；
+       ② 体块模型（兜底）：尚无建筑级模型的企业（瑞丰/易州/涞水）
+          沿用 v3 的 plant3d.js 方块渲染，口径不变。
+     两种模式不合并口径：页面明示当前用的是哪一种。
 
-   归属规则：本页只展示**当前登录企业自己**的厂区 —— 数据来自
-   /api/plant3d/mine（authRequired，按 token 里的 orgId 解析）。
-   企业账号各看各家；其他角色/未登录看到明确的说明，而不是报错空白。
+   归属规则不变：本页只展示**当前登录企业自己**的厂区 ——
+   数据来自 /api/plant3d/mine（authRequired，按 token 里的 orgId 解析）。
 
-   数据边界在页面上写死三条（不许合并成"全部真实"）：
-     · 平面尺寸 = 卫星影像实测（可复核）
+   数据边界在页面上写死（不许合并成"全部真实"）：
+     · 平面尺寸 = 卫星影像量测/程序化分割（可复核）
      · 建筑高度 = 工程常见值（正射影像读不出高度，不谎称实测）
+     · 构造排布 = 工程通行做法推断（待实拍核正）
      · 排放量   = CEMS 逐小时实测（分摊权重是建模假设）
    ===================================================================== */
 (function () {
@@ -24,7 +33,7 @@
   const { defineComponent, ref, computed, onMounted, onUnmounted, nextTick } = Vue;
   const h = App.h;
 
-  const STYLE_ID = 'twin-page-style-v3';
+  const STYLE_ID = 'twin-page-style-v4';
   function injectStyle() {
     if (document.getElementById(STYLE_ID)) return;
     const el = document.createElement('style');
@@ -36,11 +45,19 @@
   background:radial-gradient(ellipse at 50% 8%,rgba(16,185,129,.07),transparent 55%),var(--bg-0)}
 .tw3-canvas{width:100%;height:clamp(430px,56vh,680px);position:relative}
 .tw3-canvas canvas{display:block;width:100%;height:100%;touch-action:none}
+.tw3-presets{position:absolute;left:12px;top:12px;z-index:3;display:flex;flex-direction:column;gap:5px}
+.tw3-presets button{background:rgba(10,16,26,.86);border:1px solid var(--hair);color:var(--tx-2);
+  border-radius:7px;padding:4px 11px;font-size:11.6px;cursor:pointer;backdrop-filter:blur(6px);text-align:left;min-width:104px}
+.tw3-presets button:hover{border-color:rgba(16,185,129,.5);color:var(--tx-0)}
+.tw3-presets button.on{background:rgba(16,185,129,.18);border-color:rgba(16,185,129,.55);color:#6ee7b7}
 .tw3-hud{position:absolute;left:12px;bottom:12px;z-index:3;display:flex;gap:10px;flex-wrap:wrap;
   font-family:var(--mono);font-size:11px;color:var(--tx-3)}
 .tw3-hud span{background:rgba(10,16,26,.86);border:1px solid var(--hair);
   border-radius:7px;padding:4px 9px;backdrop-filter:blur(6px)}
 .tw3-hud b{color:#6ee7b7;font-weight:500}
+.tw3-mode{position:absolute;right:12px;bottom:12px;z-index:3;background:rgba(10,16,26,.86);
+  border:1px solid rgba(16,185,129,.3);border-radius:7px;padding:4px 10px;font-size:11px;color:#6ee7b7;
+  backdrop-filter:blur(6px)}
 .tw3-legend{position:absolute;right:12px;top:12px;z-index:3;display:flex;flex-direction:column;gap:6px;
   background:rgba(10,16,26,.86);border:1px solid var(--hair);border-radius:9px;padding:9px 11px;
   font-size:11.3px;color:var(--tx-2);backdrop-filter:blur(8px)}
@@ -76,6 +93,14 @@
 .tw3-li .sz{font-family:var(--mono);color:var(--tx-3);font-size:11px;white-space:nowrap}
 .tw3-bar{height:4px;border-radius:2px;background:rgba(255,255,255,.07);margin-top:4px;overflow:hidden}
 .tw3-bar i{display:block;height:100%;background:linear-gradient(90deg,#10b981,#34d399)}
+.tw3-badge{display:inline-block;font-size:10.5px;border-radius:5px;padding:1px 8px;
+  border:1px solid;font-family:inherit;white-space:nowrap}
+.tw3-badge.measured{background:rgba(44,110,73,.25);color:#8ee6b4;border-color:rgba(44,110,73,.5)}
+.tw3-badge.typical{background:rgba(190,150,40,.18);color:#ecd08a;border-color:rgba(190,150,40,.4)}
+.tw3-badge.inferred{background:rgba(90,140,220,.15);color:#9dc0ee;border-color:rgba(90,140,220,.4)}
+.tw3-badge.simplified{background:rgba(200,120,60,.15);color:#eeb590;border-color:rgba(200,120,60,.4)}
+.tw3-partcard{border:1px solid rgba(110,231,183,.35);border-radius:12px;background:rgba(16,185,129,.06);
+  overflow:hidden}
 /* 非企业账号的说明态 */
 .tw3-empty{border:1px solid var(--hair);border-radius:12px;background:var(--bg-1);
   padding:34px 28px;max-width:660px;margin:26px auto;text-align:center}
@@ -95,14 +120,29 @@
       const err = ref('');
       const deny = ref('');            // 401/403/404 的说明文案
       const selected = ref('');
+      const pickedPart = ref(null);    // 建筑级模式：被点选的构件
+      const mode = ref('');            // 'building' | 'boxes' | ''
+      const presetKey = ref('overview');
+      const modelData = ref(null);     // 建筑级模型 JSON（已解析，响应式）
       const canvasRef = ref(null);
       let sceneHandle = null;
 
       const structures = computed(() => (detail.value && detail.value.plant.structures) || []);
       const maxEmit = computed(() => Math.max(...structures.value.map((s) => s.emission || 0), 1));
+      const bm = computed(() => (detail.value && detail.value.buildingModel) || null);
+
+      /* 建筑级模式：按来源统计构件 */
+      const srcCounts = computed(() => {
+        if (mode.value !== 'building' || !modelData.value) return null;
+        const c = { measured: 0, typical: 0, inferred: 0, simplified: 0 };
+        for (const p of modelData.value.parts) c[p.source] = (c[p.source] || 0) + 1;
+        return c;
+      });
 
       async function load() {
         loading.value = true; err.value = ''; deny.value = '';
+        selected.value = ''; pickedPart.value = null; mode.value = '';
+        modelData.value = null;
         try {
           detail.value = await App.API.get('/plant3d/mine');
           selected.value = '';
@@ -119,11 +159,38 @@
         }
       }
 
-      async function buildScene() {
+      function disposeScene() {
         if (sceneHandle && sceneHandle.dispose) { try { sceneHandle.dispose(); } catch (e) {} }
         sceneHandle = null;
+      }
+
+      async function buildScene() {
+        disposeScene();
         if (!canvasRef.value || !detail.value) return;
         canvasRef.value.innerHTML = '';   // 防旧画布残留（重载时实测叠出两块）
+        const bmInfo = detail.value.buildingModel;
+        /* ① 建筑级模型优先（v4） */
+        if (bmInfo && bmInfo.url && App.Building3D && App.Building3D.supported()) {
+          try {
+            const res = await fetch(bmInfo.url, { cache: 'no-cache' });
+            if (!res.ok) throw new Error('建筑级模型加载失败：HTTP ' + res.status);
+            modelData.value = await res.json();
+            mode.value = 'building';
+            sceneHandle = await App.Building3D.createBuildingScene(canvasRef.value, modelData.value, {
+              signLines: [detail.value.facility.name, '3D 数字孪生 · 建筑级模型'],
+              onPick: (part) => { pickedPart.value = part; },
+            });
+            return;
+          } catch (e) {
+            /* 建筑级加载失败 → 回退方块渲染器，不让页面空掉 */
+            mode.value = 'boxes';
+            err.value = '建筑级模型加载失败，已回退到厂区体块模型：' + (e.message || e);
+            modelData.value = null;
+            pickedPart.value = null;
+          }
+        }
+        /* ② 体块模型兜底（v3 口径不变） */
+        mode.value = 'boxes';
         try {
           sceneHandle = await App.Plant3D.createPlantScene(canvasRef.value, detail.value, {
             onSelect: (st) => { selected.value = st ? st.id : ''; },
@@ -135,22 +202,49 @@
 
       function pick(id) {
         selected.value = id;
+        pickedPart.value = null;
         if (sceneHandle && sceneHandle.select) {
           try { sceneHandle.select(id); } catch (e) {}
         }
       }
+      function pickPart(p) {
+        selected.value = p.id;
+        pickedPart.value = p;
+        if (sceneHandle && sceneHandle.select) {
+          try { sceneHandle.select(p.id); } catch (e) {}
+        }
+      }
+      function preset(key) {
+        presetKey.value = key;
+        if (sceneHandle && sceneHandle.setPreset) sceneHandle.setPreset(key);
+      }
+      function partBBox(p) {
+        const pos = p.positions;
+        const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+        for (let i = 0; i < pos.length; i += 3) {
+          mn[0] = Math.min(mn[0], pos[i]); mx[0] = Math.max(mx[0], pos[i]);
+          mn[1] = Math.min(mn[1], pos[i + 1]); mx[1] = Math.max(mx[1], pos[i + 1]);
+          mn[2] = Math.min(mn[2], pos[i + 2]); mx[2] = Math.max(mx[2], pos[i + 2]);
+        }
+        return [(mx[0] - mn[0]), (mx[1] - mn[1]), (mx[2] - mn[2])].map((v) => v.toFixed(1));
+      }
 
       onMounted(() => { injectStyle(); load(); });
-      onUnmounted(() => { if (sceneHandle && sceneHandle.dispose) { try { sceneHandle.dispose(); } catch (e) {} } });
+      onUnmounted(() => disposeScene());
 
       const fmt = (n, d = 0) => Number(n || 0).toLocaleString('zh-CN', { maximumFractionDigits: d });
 
-      return { detail, loading, err, deny, selected, canvasRef, structures, maxEmit, pick, fmt };
+      return {
+        detail, loading, err, deny, selected, pickedPart, mode, presetKey,
+        structures, maxEmit, bm, srcCounts, modelData, canvasRef, pick, pickPart, preset, partBBox, fmt,
+      };
     },
     render() {
       const d = this.detail;
       const f = d && d.facility;
       const p = d && d.plant;
+      const building = this.mode === 'building';
+      const SRC = (App.Building3D && App.Building3D.SRC_LABEL) || {};
 
       /* 非企业账号 / 未登录：说明态（沿用 /twin 下线时的诚实口径） */
       if (this.deny) {
@@ -162,21 +256,39 @@
           ]),
           h('div', { class: 'tw3-empty' }, [
             h('span', { class: 'tag' }, '厂区模型归属企业账号'),
-            h('h3', {}, '本页展示登录企业自己的卫星实测厂区'),
+            h('h3', {}, '本页展示登录企业自己的厂区模型'),
             h('p', {}, this.deny),
-            h('p', {}, '几何逐栋量自卫星影像（高德 z18，北纬 38.8° 处 0.4655 m/px）；'
-              + '建筑高度取工程常见值，不作实测声称；排放绑 CEMS 逐小时实测报文。'),
+            h('p', {}, '已有建筑级模型的企业（恒能保定）展示建筑构件级孪生；'
+              + '其余企业展示卫星实测体块模型。几何口径见页面内标注。'),
           ]),
         ]);
       }
+
+      const legend = building
+        ? [
+          h('div', {}, [h('i', { style: 'background:#2f6fb3' }), '蓝顶主跨（卸料/焚烧/汽机）']),
+          h('div', {}, [h('i', { style: 'background:#9aa3ab' }), '锅炉/垃圾池跨（灰）']),
+          h('div', {}, [h('i', { style: 'background:#4a4f55' }), '南侧长跨（灰蓝）']),
+          h('div', {}, [h('i', { style: 'background:#e8e8e4' }), '烟囱 / 冷却塔 / 筒仓']),
+        ]
+        : [
+          h('div', {}, [h('i', { style: 'background:#3b82f6' }), '蓝顶厂房']),
+          h('div', {}, [h('i', { style: 'background:#94a3b8' }), '灰色辅房']),
+          h('div', {}, [h('i', { style: 'background:#e2e8f0' }), '烟囱 / 筒仓']),
+        ];
 
       return h('div', {}, [
         h('div', { class: 'page-head mb-16' }, [
           h('div', {}, [
             h('h2', { style: 'font-size:19px;margin:0 0 6px' }, '3D 数字孪生'),
             h('p', { class: 'muted', style: 'font-size:12.6px;margin:0;line-height:1.7' },
-              '本企业厂区按卫星影像实测尺寸建模：几何逐栋量测可复核；'
-              + '建筑高度取工程常见值（不作实测声称）；排放绑 CEMS 逐小时实测报文。'),
+              building
+                ? '本企业厂区已升级为建筑级模型：构件级几何可漫游可拾取，每构件标注数据来源'
+                + '（量测/典型值/推断/简化）；平面尺寸按卫星影像量测与程序化分割，'
+                + '高度取工程典型值，构造排布为推断口径，排放绑 CEMS 逐小时实测报文。'
+                : '本企业厂区按卫星影像实测尺寸建模（体块）：几何逐栋量测可复核；'
+                + '建筑高度取工程常见值（不作实测声称）；排放绑 CEMS 逐小时实测报文。'
+                + '建筑级模型升级中，升级完成后自动切换。'),
           ]),
         ]),
         this.err ? h('div', { class: 'alert err mb-12' }, this.err) : null,
@@ -184,19 +296,29 @@
         h('div', { class: 'tw3-wrap' }, [
           h('div', { class: 'tw3-stage' }, [
             h('div', { class: 'tw3-canvas', ref: 'canvasRef' }),
+            building && !this.loading ? h('div', { class: 'tw3-presets' },
+              (scenePresets() || []).map((pr) =>
+                h('button', {
+                  class: this.presetKey === pr.key ? 'on' : '',
+                  onClick: () => this.preset(pr.key),
+                }, pr.name))) : null,
             this.loading ? h('div', { class: 'tw3-loading' }, [
-              h('div', { class: 'tw3-spin' }), h('div', {}, '正在按实测尺寸构建本厂模型…'),
+              h('div', { class: 'tw3-spin' }),
+              h('div', {}, building ? '正在加载建筑级模型…' : '正在按实测尺寸构建本厂模型…'),
             ]) : null,
             p ? h('div', { class: 'tw3-hud' }, [
-              h('span', {}, ['场区 ', h('b', {}, p.sceneExtent.w + '×' + p.sceneExtent.d), ' m']),
-              h('span', {}, ['构筑物 ', h('b', {}, String(this.structures.length)), ' 栋']),
-              h('span', {}, ['拖动旋转 · 滚轮缩放 · 点击构件']),
+              building
+                ? h('span', {}, ['构件 ', h('b', {}, String(this.modelData ? this.modelData.parts.length : 0)), ' 个'])
+                : h('span', {}, ['场区 ', h('b', {}, p.sceneExtent.w + '×' + p.sceneExtent.d), ' m']),
+              building
+                ? h('span', {}, ['三角面 ', h('b', {}, this.fmt((this.modelData ? triCount(this.modelData) : 0) / 1000, 1) + 'k')])
+                : h('span', {}, ['构筑物 ', h('b', {}, String(this.structures.length)), ' 栋']),
+              building
+                ? h('span', {}, ['滚轮缩放（可近至 2m）· WASD 走行 · 点击构件查来源'])
+                : h('span', {}, ['拖动旋转 · 滚轮缩放 · 点击构件']),
             ]) : null,
-            h('div', { class: 'tw3-legend' }, [
-              h('div', {}, [h('i', { style: 'background:#3b82f6' }), '蓝顶厂房']),
-              h('div', {}, [h('i', { style: 'background:#94a3b8' }), '灰色辅房']),
-              h('div', {}, [h('i', { style: 'background:#e2e8f0' }), '烟囱 / 筒仓']),
-            ]),
+            p && building ? h('div', { class: 'tw3-mode' }, '建筑级模型 · ' + (this.modelData && this.modelData.meta ? (this.modelData.meta.generatedAt || '') : '')) : null,
+            p ? h('div', { class: 'tw3-legend' }, legend) : null,
           ]),
 
           h('div', { class: 'tw3-side' }, [
@@ -205,9 +327,19 @@
               h('div', { class: 'tw3-card-b' }, [
                 h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '厂址'), h('div', { class: 'v' }, f.address)]),
                 h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '坐标'), h('div', { class: 'v' }, f.lat.toFixed(5) + ', ' + f.lon.toFixed(5))]),
-                h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '布局'), h('div', { class: 'v', style: 'font-family:inherit' }, d.layout)]),
+                building && this.bm
+                  ? h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '模型'), h('div', { class: 'v', style: 'font-family:inherit' }, '建筑级 ' + (this.modelData && this.modelData.meta ? (this.modelData.meta.generatedAt || '') : '') + ' · 构件 ' + (this.modelData ? this.modelData.parts.length : 0))])
+                  : h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '布局'), h('div', { class: 'v', style: 'font-family:inherit' }, d.layout)]),
+                building && this.srcCounts ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px' }, [
+                  h('span', { class: 'tw3-badge measured' }, '量测 ' + this.srcCounts.measured),
+                  h('span', { class: 'tw3-badge typical' }, '典型值 ' + this.srcCounts.typical),
+                  h('span', { class: 'tw3-badge inferred' }, '推断 ' + this.srcCounts.inferred),
+                  h('span', { class: 'tw3-badge simplified' }, '简化 ' + this.srcCounts.simplified),
+                ]) : null,
                 h('div', { class: 'tw3-src' }, [
-                  h('div', {}, [h('span', { class: 'a' }, '几何'), '：卫星影像逐栋量测（z18，0.4655 m/px）']),
+                  h('div', {}, [h('span', { class: 'a' }, '几何'), '：' + (building
+                    ? '卫星影像量测 + 程序化分割（蓝顶主跨 64×108m 等，可复核）'
+                    : '卫星影像逐栋量测（z18，0.4655 m/px）')]),
                   h('div', {}, [h('span', { class: 'w' }, '高度'), '：取该类构筑物工程常见值，非实测']),
                   h('div', {}, [h('span', { class: 'a' }, '排放'), '：CEMS 逐小时实测，',
                     String(d.emission ? d.emission.hours.toLocaleString() : 0), ' 条有效小时']),
@@ -215,7 +347,51 @@
               ]),
             ]) : null,
 
-            p ? h('div', { class: 'tw3-card' }, [
+            /* 建筑级模式：被点选构件的信息卡 */
+            building && this.pickedPart ? h('div', { class: 'tw3-partcard' }, [
+              h('div', { class: 'tw3-card-h' }, [
+                h('div', { class: 't' }, this.pickedPart.name),
+              ]),
+              h('div', { class: 'tw3-card-b' }, [
+                h('div', { style: 'margin-bottom:8px' }, [
+                  h('span', { class: 'tw3-badge ' + this.pickedPart.source },
+                    '数据来源：' + (SRC[this.pickedPart.source] || this.pickedPart.source)),
+                ]),
+                (() => {
+                  const bb = this.partBBox(this.pickedPart);
+                  return [
+                    h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '尺寸(包围盒)'), h('div', { class: 'v' }, bb[0] + ' × ' + bb[1] + ' × ' + bb[2] + ' m')]),
+                    h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '材质'), h('div', { class: 'v' }, this.pickedPart.mat)]),
+                    h('div', { class: 'tw3-row' }, [h('div', { class: 'k' }, '三角面'), h('div', { class: 'v' }, this.fmt(this.pickedPart.indices.length / 3))]),
+                  ];
+                })(),
+                this.pickedPart.note ? h('div', { class: 'tw3-src' }, this.pickedPart.note) : null,
+              ]),
+            ]) : null,
+
+            /* 建筑级模式：构件清单 + 构件信息卡 */
+            building && this.modelData ? h('div', { class: 'tw3-card' }, [
+              h('div', { class: 'tw3-card-h' }, [
+                h('div', { class: 't' }, '构件清单'),
+                h('div', { class: 'muted', style: 'font-size:11px' }, '点击定位'),
+              ]),
+              h('div', { class: 'tw3-card-b tw3-list' }, this.modelData.parts.map((pt) =>
+                h('div', {
+                  class: ['tw3-li', this.selected === pt.id ? 'on' : ''],
+                  onClick: () => this.pickPart(pt),
+                }, [
+                  h('div', { style: 'min-width:0;flex:1' }, [
+                    h('div', { class: 'nm' }, pt.name),
+                    h('div', { style: 'margin-top:3px' }, [
+                      h('span', { class: 'tw3-badge ' + pt.source }, SRC[pt.source] || pt.source),
+                    ]),
+                  ]),
+                  h('div', { class: 'sz' }, (pt.positions.length / 3) + 'v'),
+                ]))),
+            ]) : null,
+
+            /* 体块模式：原构筑物清单 */
+            !building && p ? h('div', { class: 'tw3-card' }, [
               h('div', { class: 'tw3-card-h' }, [
                 h('div', { class: 't' }, '构筑物清单'),
                 h('div', { class: 'muted', style: 'font-size:11px' }, '点击定位'),
@@ -253,6 +429,15 @@
           ]),
         ]),
       ]);
+
+      function scenePresets() {
+        return (App.Building3D && App.Building3D.PRESETS) || null;
+      }
+      function triCount(model) {
+        let t = 0;
+        for (const pt of model.parts) t += pt.indices.length / 3;
+        return t;
+      }
     },
   });
 

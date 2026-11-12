@@ -103,6 +103,8 @@ async function buildPlantPayload(key) {
       cluster: p.cluster,
       structures,
     },
+    /* 建筑级模型（twin 页 v4 优先渲染；null = 无建筑级模型，页面回退方块渲染器） */
+    buildingModel: p.buildingModel || null,
     years: e ? [{ year: e.t1 ? new Date(e.t1).getFullYear() : null, emission: totalNOx }] : [],
     geometry: {
       source: 'SATELLITE_MEASURED',

@@ -37,6 +37,18 @@ const PLANTS = {
     address: '河北省保定市清苑区城关镇兴业路 18 号',
     lat: 38.848512,
     lon: 115.602147,
+    /* 建筑级模型（twin 页 v4 起优先加载；其余三家尚未建模，回退方块渲染器）。
+       url 指向 public/data/twin/mainhall.json —— 与 GLB 导出（tools/export-glb.mjs）
+       由同一份参数化脚本生成，网页渲染、核验视图、GLB 三者几何同源。 */
+    buildingModel: {
+      url: '/data/twin/mainhall.json',
+      kind: 'BUILDING_SAMPLE',
+      version: 'v2',
+      name: '主厂房建筑级模型（东侧入口段精修 + 全楼草模基线）',
+      note: '平面尺寸=卫星影像量测/程序化分割（蓝顶主跨 64×108m bbox）；'
+        + '高度=工程典型值；构造排布=工程通行做法推断。构件级来源标注见模型内每构件 source 字段',
+      generatedAt: '2026-11-13',
+    },
     /* 场区边界：影像上围墙范围约 330 m（东西）× 300 m（南北） */
     extent: { w: 330, d: 300 },
     /* 主工艺区（建筑簇）包围盒，用于取景 */
