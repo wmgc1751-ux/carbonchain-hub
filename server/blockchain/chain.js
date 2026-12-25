@@ -84,7 +84,7 @@ class Blockchain {
   async init() {
     await this.syncTimeZone();
     const [rows] = await this.db.query(
-      'SELECT block_index, block_hash, prev_hash, merkle_root, nonce, difficulty, tx_count, miner, size_bytes, mine_time, UNIX_TIMESTAMP(block_time) AS ts FROM chain_block ORDER BY block_index ASC'
+      'SELECT block_index, block_hash, prev_hash, merkle_root, nonce, difficulty, consensus, proposer, proposer_sig, tx_count, miner, size_bytes, mine_time, UNIX_TIMESTAMP(block_time) AS ts FROM chain_block ORDER BY block_index ASC'
     );
     if (rows.length === 0) {
       await this.mineBlock({ miner: 'GENESIS', genesis: true });
@@ -125,7 +125,7 @@ class Blockchain {
   /** 从库内整链重载（仅在高度不一致或撞车重试时调用） */
   async reloadAll() {
     const [rows] = await this.db.query(
-      'SELECT block_index, block_hash, prev_hash, merkle_root, nonce, difficulty, tx_count, miner, size_bytes, mine_time, UNIX_TIMESTAMP(block_time) AS ts FROM chain_block ORDER BY block_index ASC'
+      'SELECT block_index, block_hash, prev_hash, merkle_root, nonce, difficulty, consensus, proposer, proposer_sig, tx_count, miner, size_bytes, mine_time, UNIX_TIMESTAMP(block_time) AS ts FROM chain_block ORDER BY block_index ASC'
     );
     this.blocks = rows.map((r) => this._rowToBlock(r));
     this._bumpRev();
@@ -913,7 +913,11 @@ class Blockchain {
     if (col === 'nonce') {
       newValue = Number(before.nonce) + 1;
     } else if (col === 'block_time') {
-      newValue = new Date(new Date(before.block_time).getTime() - 86400000);
+      const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(before.block_time || ''));
+      const baseSec = m
+        ? Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000)
+        : Math.floor(new Date(before.block_time).getTime() / 1000);
+      newValue = Blockchain.utcDateString(baseSec - 86400);
     } else {
       // 翻转哈希的最后一个字符
       newValue = String(before[col]).slice(0, -1) + (String(before[col]).endsWith('a') ? 'b' : 'a');

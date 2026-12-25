@@ -147,6 +147,13 @@ router.post('/surrender/prepare', authRequired, requireRole('ENTERPRISE', 'REGUL
 router.post('/surrender/execute', authRequired, requireRole('ENTERPRISE', 'REGULATOR'), wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.surrenderNo) return fail(res, 'surrenderNo 必填', 400);
+  if (req.user.role === 'ENTERPRISE') {
+    const owned = await db.one('SELECT ent_id FROM quota_surrender WHERE surrender_no = ?', [String(b.surrenderNo)]);
+    if (!owned) return fail(res, '清缴单不存在', 404);
+    if (Number(owned.ent_id) !== Number(req.user.orgId)) {
+      return fail(res, '无权操作其他企业的清缴单', 403);
+    }
+  }
   try {
     const r = await compliance.executeSurrender(String(b.surrenderNo), {
       operator: req.user.username,
@@ -213,6 +220,13 @@ router.get('/surrender', authRequired, wrap(async (req, res) => {
 router.post('/retirement', authRequired, requireRole('ENTERPRISE', 'REGULATOR'), wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.assetId) return fail(res, 'assetId 必填', 400);
+  if (req.user.role === 'ENTERPRISE') {
+    const owned = await db.one('SELECT ent_id FROM credit_asset WHERE id = ?', [Number(b.assetId)]);
+    if (!owned) return fail(res, '碳信用资产不存在', 404);
+    if (Number(owned.ent_id) !== Number(req.user.orgId)) {
+      return fail(res, '无权注销其他企业的碳信用资产', 403);
+    }
+  }
   try {
     const r = await compliance.retireCredit({
       assetId: Number(b.assetId), amount: Number(b.amount),

@@ -11,14 +11,70 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const dns = require('dns').promises;
+const net = require('net');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 const anchorSvc = require('../services/anchor');
 const anchorBatch = require('../services/anchorBatch');
 const bizBinding = require('../services/bizBinding');
-const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
+const { authRequired, authOptional, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 
 const router = express.Router();
+
+/* 内部共享令牌（与小程序端 INTERNAL_ANCHOR_TOKEN 同值，保留变量名 MINI_ANCHOR_TOKEN）。
+ * 置顶声明消除 TDZ，供 /blocks/:index、/tx/:txId、/internal/* 统一使用。 */
+const MINI_ANCHOR_TOKEN = process.env.MINI_ANCHOR_TOKEN || '';
+
+function hasValidInternalToken(req) {
+  const provided = String((req && req.headers && req.headers['x-internal-token']) || '');
+  if (!MINI_ANCHOR_TOKEN || !provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(MINI_ANCHOR_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** 判断 IP（v4/v6/IPv4-mapped）是否属于回环、私网、链路本地或云元数据段（SSRF 拦截） */
+function isBlockedIp(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const fam = net.isIP(ip);
+  if (fam === 4) {
+    const p = ip.split('.').map(Number);
+    if (p[0] === 0 || p[0] === 10 || p[0] === 127) return true;
+    if (p[0] === 169 && p[1] === 254) return true;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    if (p[0] === 192 && p[1] === 168) return true;
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true; // RFC6598 含阿里云元数据 100.100.100.200
+    if (p[0] >= 224) return true; // 组播/保留
+    return false;
+  }
+  if (fam === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isBlockedIp(mapped[1]);
+    if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafePeerHost(hostname) {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) {
+    throw new Error('不允许探测本地或内网地址');
+  }
+  if (net.isIP(h)) {
+    if (isBlockedIp(h)) throw new Error('不允许探测回环、私网或元数据地址');
+    return;
+  }
+  const addrs = await dns.lookup(h, { all: true, verbatim: true });
+  if (!addrs.length || addrs.some((a) => isBlockedIp(a.address))) {
+    throw new Error('目标域名解析到回环、私网或元数据地址，已拒绝');
+  }
+}
 
 /**
  * 链上时间的对外表示 —— 统一走 server/utils/time.js，本模块不再各写一份。
@@ -48,6 +104,13 @@ const TX_TYPE_CN = {
   FILE_ANCHOR: '文件存证',
   ORACLE_FEED: '预言机数据存证',
   ANCHOR_BATCH: '批量锚点存证',
+  EVIDENCE_NODE: '核算节点存证',
+  KEY_ROTATION: '密钥轮换存证',
+  ZK_FORMULA_PROOF: '零知识公式证明存证',
+  ZK_COMMITMENT: '零知识承诺存证',
+  AUDIT_BATCH: '审计日志批次锚点',
+  CREDIT_OFFSET: '碳信用抵销存证',
+  ALERT_HANDLE: '预警处置存证',
 };
 
 /**
@@ -391,13 +454,14 @@ router.get('/identity', wrap(async (req, res) => {
   const peerRaw = req.query.peer;
   if (!peerRaw) return ok(res, self);
 
-  /* 对端比对：只允许 http/https，且超时 8s —— 不能让一个坏 peer 拖死答辩现场 */
+  /* 对端比对：只允许 http/https，且拒绝回环/私网/云元数据（防 SSRF），超时 8s */
   let peerUrl;
   try {
     peerUrl = new URL(String(peerRaw));
-    if (!/^https?:$/.test(peerUrl.protocol)) throw new Error('protocol');
-  } catch {
-    return fail(res, 'peer 必须是 http/https 地址', 400);
+    if (!/^https?:$/.test(peerUrl.protocol)) throw new Error('peer 必须是 http/https 地址');
+    await assertSafePeerHost(peerUrl.hostname);
+  } catch (e) {
+    return fail(res, (e && e.message) || 'peer 地址不合法', 400);
   }
   const base = `${peerUrl.origin}${peerUrl.pathname.replace(/\/+$/, '')}`.replace(/\/api\/chain\/identity$/, '');
 
@@ -405,7 +469,7 @@ router.get('/identity', wrap(async (req, res) => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 8000);
     try {
-      const r = await fetch(url, { headers: { accept: 'application/json' }, signal: ac.signal });
+      const r = await fetch(url, { headers: { accept: 'application/json' }, redirect: 'manual', signal: ac.signal });
       if (!r.ok) return { ok: false, status: r.status };
       const j = await r.json();
       return { ok: true, data: j && j.data ? j.data : j };
@@ -463,16 +527,22 @@ router.get('/identity', wrap(async (req, res) => {
   if (sameGenesis) {
     const top = Math.min(Number(self.tipHeight), Number(peer.tipHeight));
     const probe = async (h) => {
-      const [a, b] = await Promise.all([
-        db.ledgerOne('SELECT block_hash FROM chain_block WHERE block_index = ?', [h]),
-        fetch(`${base}/api/chain/blocks/${h}`, { headers: { accept: 'application/json' } })
-          .then((r) => r.json()).then((j) => (j && j.data && j.data.block) || null)
-          .catch(() => null),
-      ]);
-      const ah = a && a.block_hash;
-      const bh = b && (b.hash || b.block_hash);
-      if (!ah || !bh) return null;
-      return ah === bh ? 'same' : 'diff';
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 5000);
+      try {
+        const [a, b] = await Promise.all([
+          db.ledgerOne('SELECT block_hash FROM chain_block WHERE block_index = ?', [h]),
+          fetch(`${base}/api/chain/blocks/${h}`, { headers: { accept: 'application/json' }, redirect: 'manual', signal: ac.signal })
+            .then((r) => (r.ok ? r.json() : null)).then((j) => (j && j.data && j.data.block) || null)
+            .catch(() => null),
+        ]);
+        const ah = a && a.block_hash;
+        const bh = b && (b.hash || b.block_hash);
+        if (!ah || !bh) return null;
+        return ah === bh ? 'same' : 'diff';
+      } finally {
+        clearTimeout(timer);
+      }
     };
     /* 二分 + 端点校准：先测 tip，再测创世上方第 1 块，都不等则二分定位 */
     const lo0 = 1;
@@ -549,7 +619,7 @@ router.get('/blocks', wrap(async (req, res) => {
 }));
 
 /* 区块详情（含区块内交易） ------------------------------------------- */
-router.get('/blocks/:index', wrap(async (req, res) => {
+router.get('/blocks/:index', authOptional, wrap(async (req, res) => {
   /* 必须先校验高度是合法整数。
    *
    * 原实现直接把 req.params.index 交给 mysql2 绑定。传入 `/blocks/abc` 时
@@ -603,6 +673,8 @@ router.get('/blocks/:index', wrap(async (req, res) => {
     } catch (e) { proposerSigValid = null; }
   }
 
+  const authed = !!req.user || hasValidInternalToken(req);
+
   ok(res, {
     block,
     recomputedHash: recomputed,
@@ -618,7 +690,14 @@ router.get('/blocks/:index', wrap(async (req, res) => {
       nonce: Number(t.nonce),
       gas_fee: Number(t.gas_fee),
       created_at: localFromUtcLiteral(t.created_at),
-      payload: typeof t.payload_json === 'string' ? safeParse(t.payload_json) : t.payload_json,
+      /* 存证明文访问控制（与 GET /api/chain/tx/:txId 同口径）：
+       * 未认证且无内部可信令牌时隐藏 payload / payload_json，保留 tx_id / payload_hash 可验真。 */
+      payload_json: authed ? t.payload_json : null,
+      payload: authed ? (typeof t.payload_json === 'string' ? safeParse(t.payload_json) : t.payload_json) : null,
+      payloadRedacted: !authed,
+      payloadRedactedReason: authed
+        ? null
+        : '存证明文需登录后查看；payload_hash 与 Merkle 根始终公开，可据此独立验真。',
     })),
   });
 }));
@@ -650,7 +729,7 @@ router.get('/txs', wrap(async (req, res) => {
 }));
 
 /* 交易详情（验签 + Merkle 证明） ------------------------------------- */
-router.get('/tx/:txId', wrap(async (req, res) => {
+router.get('/tx/:txId', authOptional, wrap(async (req, res) => {
   const tx = await db.ledgerOne('SELECT * FROM chain_tx WHERE tx_id = ?', [req.params.txId]);
   if (!tx) return fail(res, '交易不存在', 404);
 
@@ -696,13 +775,7 @@ router.get('/tx/:txId', wrap(async (req, res) => {
    * "匿名公众"，是持共享密钥的可信组件（与 /internal/anchor 同一把
    * MINI_ANCHOR_TOKEN），凭 x-internal-token 即可读取明文；定长比较，
    * 不给公众侧新增任何可达性。 */
-  const providedTok = String(req.headers['x-internal-token'] || '');
-  let internalOk = false;
-  if (MINI_ANCHOR_TOKEN && providedTok) {
-    const a = Buffer.from(providedTok);
-    const b = Buffer.from(MINI_ANCHOR_TOKEN);
-    internalOk = a.length === b.length && require('crypto').timingSafeEqual(a, b);
-  }
+  const internalOk = hasValidInternalToken(req);
   const authed = !!req.user || internalOk;
   const payloadOut = authed ? payload : null;
 
@@ -764,6 +837,7 @@ router.get('/validate', wrap(async (req, res) => {
       '④ 由链上交易表重算 Merkle 根，与区块头比对（区块内交易是否被增删改）',
       '⑤ 链下重算绑定：用链下业务明文重算 SHA-256，与链上锚定的 payload_hash 比对'
         + '（链下明细是否被改动而链上锚点未变 —— 这是"链上存证 + 链下存储"结构下唯一的链下完整性出口）',
+      '⑥ 交易发起方 ECDSA(secp256k1) 签名校验：验证交易核心字段（含 payloadHash）未被连带篡改',
     ],
     // 如实披露本次结果是否为缓存复用。缓存键含链数据变更版本号，
     // 因此任何写入（出块 / 篡改 / 修复）都会即时失效，不存在"链已破坏仍报 valid"的窗口。
@@ -778,7 +852,7 @@ router.get('/validate', wrap(async (req, res) => {
  * 第⑤道只重算 chain_tx.payload_json，证明「存证快照没被改」；
  * 本接口证明「业务表里的这一行仍等于上链时的那一份」。
  * 典型用途：监管抽查、审计取证、篡改演练的判定依据。
- * 只读接口，不做任何写入；由监管端、核查端与系统管理端使用。 */
+ * 只读接口，不做任何写入；由监管端与核查端使用。 */
 router.get('/business-binding',
   authRequired, requireRole('REGULATOR', 'VERIFIER'), wrap(async (req, res) => {
     const r = await bizBinding.verifyBusinessBinding({
@@ -786,10 +860,10 @@ router.get('/business-binding',
       sinceBlock: req.query.sinceBlock === undefined ? undefined : Number(req.query.sinceBlock),
       limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
     });
+    await writeLog(req, '链上存证', '业务行绑定核对', req.query.txType || 'ALL', `核对 ${r.checked} 笔，失配 ${r.mismatch} 笔`);
     ok(res, r, r.mismatch
       ? `发现 ${r.mismatch} 处业务行与链上摘要失配（业务库被改动而链上锚点未变）`
       : `已核对 ${r.checked} 笔存证，业务行与链上摘要全部一致`);
-    writeLog(req, 'CHAIN_BIZ_BINDING', `核对 ${r.checked} 笔，失配 ${r.mismatch} 笔`);
   }));
 
 /* 篡改演示 ---------------------------------------------------------- */
@@ -901,7 +975,7 @@ router.get('/anchor/proof', wrap(async (req, res) => {
 router.post('/anchor/run', authRequired, requireRole('REGULATOR'), wrap(async (req, res) => {
   const r = await anchorBatch.createBatch({
     limit: (req.body || {}).limit,
-    actor: req.user && req.user.role === 'REGULATOR' ? 'regulator:system' : 'regulator:system',
+    actor: 'regulator:system',
   });
   if (!r.created) return ok(res, r, r.hint || '当前无可锚定的存证');
   await writeLog(req, '链上存证', '批量锚定',
@@ -925,17 +999,11 @@ router.post('/anchor/run', authRequired, requireRole('REGULATOR'), wrap(async (r
  *   未配置该变量时接口**直接 403 关闭**（安全默认：没有密钥就没有入口），
  *   避免公网任何人都能往链上写存证。
  */
-const MINI_ANCHOR_TOKEN = process.env.MINI_ANCHOR_TOKEN || '';
 router.post('/internal/anchor', wrap(async (req, res) => {
   if (!MINI_ANCHOR_TOKEN) {
     return fail(res, '内部锚定入口未启用（未配置 MINI_ANCHOR_TOKEN）', 403);
   }
-  const provided = String(req.headers['x-internal-token'] || '');
-  const a = Buffer.from(provided);
-  const b = Buffer.from(MINI_ANCHOR_TOKEN);
-  /* 定长比较：避免逐字节提前返回泄露前缀 */
-  const same = a.length === b.length && require('crypto').timingSafeEqual(a, b);
-  if (!same) return fail(res, '内部锚定凭据无效', 403);
+  if (!hasValidInternalToken(req)) return fail(res, '内部锚定凭据无效', 403);
 
   const { txType, bizNo, payload, fromLabel, toLabel } = req.body || {};
   if (!txType) return fail(res, '缺少 txType', 400);
@@ -968,10 +1036,7 @@ router.post('/internal/anchor', wrap(async (req, res) => {
  * 鉴权与 internal/anchor 相同（x-internal-token），未配置则 403 关闭。 */
 router.get('/internal/alerts', wrap(async (req, res) => {
   if (!MINI_ANCHOR_TOKEN) return fail(res, '内部接口未启用（未配置 MINI_ANCHOR_TOKEN）', 403);
-  const provided = String(req.headers['x-internal-token'] || '');
-  const a = Buffer.from(provided);
-  const b = Buffer.from(MINI_ANCHOR_TOKEN);
-  if (a.length !== b.length || !require('crypto').timingSafeEqual(a, b)) {
+  if (!hasValidInternalToken(req)) {
     return fail(res, '内部凭据无效', 403);
   }
   const entId = Number(req.query.entId);

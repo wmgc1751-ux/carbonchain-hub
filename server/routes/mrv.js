@@ -226,8 +226,8 @@ router.post('/activity/bulk', authRequired, requireRole('ENTERPRISE'), wrap(asyn
   ok(res, { entId, year, saved, rejected, details: results.slice(0, 50) });
 }));
 
-/* 复核活动数据（核查端/管理端）—— 双人复核制 */
-router.post('/activity/:id/review', authRequired, requireRole('VERIFIER', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+/* 复核活动数据（核查端/监管端）—— 双人复核制（ADMIN 零业务决策旁路） */
+router.post('/activity/:id/review', authRequired, requireRole('VERIFIER', 'REGULATOR'), wrap(async (req, res) => {
   const id = Number(req.params.id);
   const approve = req.body && req.body.approve !== false;
   const reason = (req.body && req.body.reason) || null;
@@ -280,8 +280,8 @@ router.post('/calc/preview', authRequired, wrap(async (req, res) => {
   ok(res, r);
 }));
 
-/* 核算并落库 */
-router.post('/calc', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'VERIFIER'), wrap(async (req, res) => {
+/* 核算并落库（ADMIN 零业务决策旁路） */
+router.post('/calc', authRequired, requireRole('ENTERPRISE', 'VERIFIER'), wrap(async (req, res) => {
   const b = req.body || {};
   const entId = scopedEntId(req, b.entId);
   if (!entId) return fail(res, '需要 entId', 400);

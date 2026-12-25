@@ -19,7 +19,7 @@
 'use strict';
 
 const express = require('express');
-const { authRequired, requireRole, ok, fail, wrap } = require('../middleware/auth');
+const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 const E = require('../services/evidenceChain');
 
 const router = express.Router();
@@ -52,16 +52,10 @@ router.post('/batch/:batchNo', authRequired, wrap(async (req, res) => {
 
   try {
     const cred = await E.notarizeCalcBatch(batchNo);
-    /* 存证是重要动作，写审计。
-     * ⚠ audit_log 的列是 user_id / username / role / module / action / target / detail，
-     * 不是通用的 actor/action/target —— 按真实结构写。 */
-    await require('../db').query(
-      `INSERT INTO audit_log (user_id, username, role, module, action, target, detail, ip, result, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,NOW())`,
-      [req.user.uid || null, req.user.username || 'system', req.user.role || null,
-        'evidence', 'NOTARIZE', 'calc_batch',
-        `${batchNo} → ${cred.chain ? '区块#' + cred.chain.blockIndex : '未上链：' + cred.chainError}`,
-        req.ip || null, cred.chain ? 'SUCCESS' : 'PARTIAL']);
+    /* 统一经 writeLog -> auditChain.append 入审计哈希链，防止裸 INSERT 产生 entry_hash=NULL 空洞 */
+    await writeLog(req, '核算存证', 'NOTARIZE', 'calc_batch',
+      `${batchNo} → ${cred.chain ? '区块#' + cred.chain.blockIndex : '未上链：' + cred.chainError}`,
+      cred.chain ? 'SUCCESS' : 'PARTIAL');
     ok(res, cred);
   } catch (e) {
     fail(res, e.message, 400);
@@ -145,7 +139,7 @@ router.get('/list', authRequired, wrap(async (req, res) => {
     bizNo: req.query.bizNo,
     limit: req.query.limit,
   });
-  ok(res, rows, { count: rows.length });
+  ok(res, rows);
 }));
 
 module.exports = router;

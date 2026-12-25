@@ -568,6 +568,7 @@ async function buildFormulaProof(p) {
     const c = PD.commit(s.adInt);
     adCommits.push(c.commit);
     adBlinds.push(c.r);
+    s.blind = c.r;
     s.__commit = c.encode;
   }
   const eC = PD.commit(sumE);

@@ -174,7 +174,7 @@ router.get('/cems/emission', wrap(async (req, res) => {
   const rows = await db.query(
     /* 活动水平按「企业+年度」聚合后再 JOIN：enterprise_activity 是一期/二期分行存的，
      * 直接 JOIN 会一对多，把同一家企业的核算结果重复成多行、汇总时翻倍
-     * （2026-10-28 实测：恒能保定 30.87 万被算两次，总量虚增到 103.62 万）。
+     * （2026-10-28 实测：保定焚烧案例 A（ent_zjbd）30.87 万被算两次，总量虚增到 103.62 万）。
      * 这里先 GROUP BY 成一行再关联。 */
     `SELECT c.ent_code, c.ent_name, c.year, c.method,
             c.msw_t, c.factor_tco2_t, c.oxidation, c.total_tco2, c.biogenic_tco2,

@@ -106,10 +106,12 @@ router.post('/rotations', canManage, wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.keyLabel) return fail(res, '缺少 keyLabel', 400);
   try {
+    const requestedBy = String((req.user && req.user.username) || (req.user && req.user.realName) || '').trim();
+    if (!requestedBy) return fail(res, '无法识别当前申请人身份', 401);
     const r = await KM.requestRotation({
       keyLabel: b.keyLabel,
       reason: b.reason,
-      requestedBy: b.requestedBy || (req.user && req.user.name) || (req.user && req.user.username) || 'admin',
+      requestedBy,
     });
     await writeLog(req, 'KEYMGMT', 'ROTATE_REQUEST', `${r.keyLabel} #${r.id}`,
       { id: r.id, keyLabel: r.keyLabel, requestedBy: r.requestedBy });
@@ -120,7 +122,9 @@ router.post('/rotations', canManage, wrap(async (req, res) => {
 /** 复核通过 —— 服务层强制 approved_by ≠ requested_by */
 router.post('/rotations/:id/approve', canManage, wrap(async (req, res) => {
   const b = req.body || {};
-  const approvedBy = b.approvedBy || (req.user && req.user.name) || (req.user && req.user.username);
+  /* 强制取自已验签会话，严禁采信 req.body.approvedBy 冒名绕过双人复核 */
+  const approvedBy = String((req.user && req.user.username) || (req.user && req.user.realName) || '').trim();
+  if (!approvedBy) return fail(res, '无法识别当前复核人身份', 401);
   try {
     const r = await KM.approveRotation(Number(req.params.id), { approvedBy, note: b.note });
     await writeLog(req, 'KEYMGMT', 'ROTATE_APPROVE', `${r.keyLabel} #${r.id}`,
@@ -132,7 +136,9 @@ router.post('/rotations/:id/approve', canManage, wrap(async (req, res) => {
 /** 复核驳回 */
 router.post('/rotations/:id/reject', canManage, wrap(async (req, res) => {
   const b = req.body || {};
-  const approvedBy = b.approvedBy || (req.user && req.user.name) || (req.user && req.user.username);
+  /* 强制取自已验签会话，严禁采信 req.body.approvedBy 冒名绕过双人复核 */
+  const approvedBy = String((req.user && req.user.username) || (req.user && req.user.realName) || '').trim();
+  if (!approvedBy) return fail(res, '无法识别当前复核人身份', 401);
   try {
     const r = await KM.rejectRotation(Number(req.params.id), { approvedBy, note: b.note });
     await writeLog(req, 'KEYMGMT', 'ROTATE_REJECT', `#${r.id}`, { id: r.id, approvedBy });

@@ -211,7 +211,7 @@
         try {
           accounts.value = await App.API.request('GET', '/auth/demo-accounts', null, { noAuth: true });
         } catch (e) {
-          if (e && /关闭/.test(e.message || '')) demoClosed.value = true;
+          if (e && (e.status === 403 || /关闭/.test(e.message || ''))) demoClosed.value = true;
         }
         try {
           dash.value = await App.API.request('GET', '/public/dashboard', null, { noAuth: true });

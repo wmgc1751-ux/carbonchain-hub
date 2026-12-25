@@ -215,12 +215,13 @@ async function anchorAuditBatch(anchorSvc, merkleFn, sha256Fn, batchSize = 500) 
   const row = await db.one('SELECT MAX(to_id) AS lastTo FROM audit_anchor');
   const fromId = Number(row && row.lastTo ? row.lastTo : 0) + 1;
   const rows = await db.query(
-    `SELECT id, username, module, action, target, result, created_at
+    `SELECT id, username, module, action, target, result,
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at_s
        FROM audit_log WHERE id >= ? ORDER BY id ASC LIMIT ?`, [fromId, batchSize]
   );
   if (!rows.length) return null;
   const leaves = rows.map((r) => sha256Fn([r.id, r.username, r.module, r.action, r.target, r.result,
-    String(r.created_at)].join('|')));
+    String(r.created_at_s)].join('|')));
   const root = merkleFn(leaves);
   const toId = rows[rows.length - 1].id;
 

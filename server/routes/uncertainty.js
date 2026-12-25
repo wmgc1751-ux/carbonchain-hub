@@ -7,8 +7,8 @@
  *   读接口：任意已登录角色 —— 不确定度是"报告质量"的公开属性，
  *           监管方、核查方、企业方都应当看得到，藏着反而可疑。
  *   写接口：
- *     · 单企业重算   ENTERPRISE（只能算自己）/ REGULATOR / ADMIN
- *     · 全平台重算   REGULATOR / ADMIN
+ *     · 单企业重算   ENTERPRISE（只能算自己）/ REGULATOR（ADMIN 零业务决策旁路）
+ *     · 全平台重算   REGULATOR
  *     · 报告上链     同上（会写链，须留痕）
  *
  * 端点分组
@@ -41,8 +41,8 @@ function resolveEntId(req, raw) {
   return v === null || Number.isNaN(v) ? null : v;
 }
 
-const canWrite = requireRole('ENTERPRISE', 'REGULATOR', 'ADMIN');
-const canBatch = requireRole('REGULATOR', 'ADMIN');
+const canWrite = requireRole('ENTERPRISE', 'REGULATOR');
+const canBatch = requireRole('REGULATOR');
 
 /** 查询期参数（from/to/level/horizon 等）从 query 透传 */
 function optsOf(req) {

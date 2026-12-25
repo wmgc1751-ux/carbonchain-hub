@@ -70,8 +70,8 @@
   const role = () => (App.Store.user && App.Store.user.role) || '';
   /** 填报活动数据：仅企业（POST /mrv/activity 要求 ENTERPRISE） */
   const canEditActivity = () => role() === 'ENTERPRISE';
-  /** 核算并落库：企业/管理/核查可写，监管端只读（POST /mrv/calc 的 requireRole） */
-  const canWriteCalc = () => ['ENTERPRISE', 'ADMIN', 'VERIFIER'].includes(role());
+  /** 核算并落库：企业/核查可写，管理端与监管端只读（与 ADR-0004 RBAC 矩阵一致） */
+  const canWriteCalc = () => ['ENTERPRISE', 'VERIFIER'].includes(role());
 
   /** 企业选择器（非企业角色可见全部） */
   function useEntPicker() {
@@ -397,8 +397,8 @@
 
         /* 【2026-11-03】必须写清"这个数为什么与总览差几个量级"。
          * /ent/overview 的累计排放来自**上报单**（企业按季度申报的能源消耗），
-         * 本页只算**活动数据台账**里已录入的明细。台账几乎空白时（实测易州恒新
-         * 只有 1 条柴油 10t），本页 29.5 t 与总览 12.1 万 t 会并排出现，
+         * 本页只算**活动数据台账**里已录入的明细。台账几乎空白时（实测部分试点企业
+         * 仅录入 1 条柴油 10t），本页 29.5 t 与总览 12.1 万 t 会并排出现，
          * 读者第一反应是"数据串了"。这里给出两处数字的来源与差额解释。 */
         const crossNote = h('div', {
           style: 'font-size:11.6px;color:var(--tx-3);line-height:1.7;padding:8px 12px;'

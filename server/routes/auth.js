@@ -110,7 +110,7 @@ router.post('/login', loginLimiter, wrap(async (req, res) => {
       '用户管理', '登录', username, '密码校验失败', 'FAIL');
     return fail(res, '账号或密码错误', 401);
   }
-  // 命中旧 SHA256 摘要时，登录成功后透明升级为 scrypt（用户无需感知）
+  // 命中旧 SHA256 摘要时，登录成功后透明升级为跨端兼容的 pbkdf2$（用户无需感知）
   if (v.legacy) {
     try {
       await db.query('UPDATE sys_user SET password = ? WHERE id = ?',

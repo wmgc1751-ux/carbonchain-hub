@@ -89,7 +89,7 @@
    * 创建真实厂区场景。
    *
    * @param {HTMLElement} container
-   * @param {object} plantData  /api/twin/plant/:id 返回的 data
+   * @param {object} plantData  /api/plant3d/mine 返回的 data
    * @param {object} opts
    *   onPick       (structure|null) => void
    *   onFps        (fps) => void

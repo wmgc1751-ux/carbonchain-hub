@@ -67,44 +67,8 @@ router.get('/members', authRequired, wrap(async (req, res) => {
  * ================================================================== */
 router.post('/members', authRequired, wrap(async (req, res) => {
   /* 单账号制（2026-10-31）：一个机构只有一个账号，填报/复核/清缴/授权/管理
-   * 职能全部整合在该账号内 —— 不再允许创建子账号。换人直接改账号资料。 */
+   * 职能全部整合在该账号内 —— 不再允许创建子账号。历史多账号实现见 git 历史。 */
   return fail(res, '单账号模式：每个机构仅保留一个账号，职能已整合，不能新建子账号', 400);
-  /* —— 原多账号逻辑保留在 git 历史与下方注释中，便于回滚 ——
-  if (!req.user.orgId) return fail(res, '当前账号未绑定机构', 400);
-  const duty = req.user.post ? await integrity.postDuty(req.user.post) : null;
-  const canAdmin = !req.user.post || (duty && duty.can_admin);
-  if (!canAdmin) return fail(res, '只有机构管理员可以新建子账号', 403);
-
-  const { username, password, realName, post, certNo } = req.body || {};
-  if (!/^[A-Za-z0-9_]{3,30}$/.test(String(username || ''))) return fail(res, '账号需为 3-30 位字母数字下划线', 400);
-  if (String(password || '').length < 6) return fail(res, '密码至少 6 位', 400);
-  if (!String(realName || '').trim()) return fail(res, '请填写姓名', 400);
-  if (!post) return fail(res, '请指定岗位', 400);
-
-  const pd = await integrity.postDuty(post);
-  if (!pd) return fail(res, `岗位 ${post} 不存在`, 400);
-  if (pd.role_scope !== req.user.role) {
-    return fail(res, `岗位「${pd.label}」属于 ${pd.role_scope} 角色，不能授予 ${req.user.role} 账号`, 400);
-  }
-  /* 专业岗位（核查员）要求证书号，保证可追溯 */
-  if (req.user.role === 'VERIFIER' && /_CLERK|_REVIEWER/.test(post) && !String(certNo || '').trim()) {
-    return fail(res, '核查类岗位需填写执业证书编号', 400);
-  }
-
-  const dup = await db.one('SELECT id FROM sys_user WHERE username = ?', [username]);
-  if (dup) return fail(res, '该账号已被占用', 409);
-
-  const salt = cu.randomSalt(16);
-  const hash = cu.hashPasswordPbkdf2(password, salt);
-  const r = await db.query(
-    `INSERT INTO sys_user (username, password, salt, real_name, role, org_id, org_name,
-                           post, parent_user_id, cert_no, status)
-     VALUES (?,?,?,?,?,?,?,?,?,?,1)`,
-    [username, hash, salt, realName, req.user.role, req.user.orgId, req.user.orgName || req.user.org_name || null,
-      post, req.user.id, certNo || null]
-  );
-  await writeLog(req, '用户管理', '新建子账号', username, `岗位 ${pd.label}（${post}）`, 'SUCCESS');
-  ok(res, { id: r.insertId, username, post, postLabel: pd.label }, '子账号已创建');
 }));
 
 /* ==================================================================

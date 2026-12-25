@@ -10,7 +10,7 @@
  * 权限设计
  *   读接口：任意已登录角色（国际合规信息对外可见，符合"推广价值"的举证需要）
  *   写接口：企业只能操作**自己**的主体（ent_id 强制取自 req.user.orgId，不接受入参覆盖）；
- *           ADMIN 可代为操作（用于演示与代建）
+ *           REGULATOR 可代为操作（ADMIN 遵循零业务决策旁路原则，禁止代写申报包）
  * ------------------------------------------------------------------
  */
 'use strict';
@@ -33,10 +33,10 @@ function resolveEntId(req, raw) {
   return v === null || Number.isNaN(v) ? null : v;
 }
 
-/** 写操作的授权：企业只能写自己，ADMIN 可以写任意（演示/代建） */
+/** 写操作的授权：企业只能写自己，REGULATOR 可指定目标企业（ADMIN 零业务决策旁路，禁止代写） */
 function writableEntId(req, raw) {
   if (req.user.role === 'ENTERPRISE') return Number(req.user.orgId);
-  if (req.user.role === 'ADMIN' || req.user.role === 'REGULATOR') return Number(raw);
+  if (req.user.role === 'REGULATOR') return Number(raw);
   return null;
 }
 

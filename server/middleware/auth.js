@@ -80,7 +80,9 @@ function normalizeClaims(raw) {
   if (c.orgId === undefined && c.entId !== undefined) c.orgId = c.entId;
   if (c.entId === undefined && c.orgId !== undefined) c.entId = c.orgId;
   if (c.realName === undefined && c.name !== undefined) c.realName = c.name;
+  if (c.name === undefined && c.realName !== undefined) c.name = c.realName;
   if (c.orgName === undefined && c.org !== undefined) c.orgName = c.org;
+  if (c.org === undefined && c.orgName !== undefined) c.org = c.orgName;
   return c;
 }
 

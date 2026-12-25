@@ -277,7 +277,7 @@ function randomSalt(len = 16) {
 
 /**
  * 口令摘要：SHA256(salt + password)
- * @deprecated 仅用于兼容历史数据；新口令一律用 hashPasswordScrypt。
+ * @deprecated 仅用于兼容历史数据；新口令一律用 hashPasswordPbkdf2（兼容跨端 WebCrypto）。
  * @param {string} password
  * @param {string} salt
  * @returns {string}
@@ -287,8 +287,9 @@ function hashPassword(password, salt) {
 }
 
 /**
- * 口令摘要（推荐）：scrypt 加盐拉伸，内存硬（N=16384, r=8, p=1）。
- * 相比单轮 SHA256，离线爆破成本提高数个数量级，是现代口令存储的正确做法。
+ * 口令摘要（Node 强拉伸）：scrypt 加盐拉伸，内存硬（N=16384, r=8, p=1）。
+ * 相比单轮 SHA256，离线爆破成本提高数个数量级。
+ * 注：为保证 Node 与 Cloudflare Workers 跨端登录互通，新口令一律优先用下方 hashPasswordPbkdf2（pbkdf2$）。
  * 输出格式：scrypt$<hex>
  */
 function hashPasswordScrypt(password, salt) {

@@ -1030,7 +1030,7 @@
       const err = ref('');
 
       async function load() {
-        try { d.value = await App.API.request('GET', '/chain/blocks/' + props.index, null, { noAuth: true }); err.value = ''; }
+        try { d.value = await App.API.request('GET', '/chain/blocks/' + props.index); err.value = ''; }
         catch (e) { err.value = e.message; }
       }
       onMounted(load);
@@ -1126,7 +1126,7 @@
       const d = ref(null);
       const err = ref('');
       async function load() {
-        try { d.value = await App.API.request('GET', '/chain/tx/' + props.txId, null, { noAuth: true }); err.value = ''; }
+        try { d.value = await App.API.request('GET', '/chain/tx/' + props.txId); err.value = ''; }
         catch (e) { err.value = e.message; }
       }
       onMounted(load);
@@ -1141,10 +1141,18 @@
             if (err.value) return h('div', { class: 'alertbar err' }, [h('x-icon', { name: 'alert', size: 15 }), err.value]);
             if (!d.value) return h('div', { class: 'skel', style: 'height:300px' });
             const t = d.value.tx, v = d.value.verify, m = d.value.merkle;
+            const isRedacted = !!(d.value.payloadRedacted || d.value.payload === null || d.value.payload === undefined);
+            const redactedReason = d.value.payloadRedactedReason || '匿名访客视图已隐藏业务明文快照，链上 payloadHash 与数字签名仍完整公开，可供第三方独立核验。';
             return [
               h('div', { class: 'flex gap-12 mb-16 wrap' }, [
                 h('x-readout', { pass: v.signatureValid, label: 'ECDSA 数字签名验签', detail: v.signatureValid ? 'secp256k1 验签通过' : '验签失败' }),
-                h('x-readout', { pass: v.payloadIntact, label: '业务数据摘要比对', detail: v.payloadIntact ? '快照哈希 = 声明哈希' : '数据已被篡改' }),
+                h('x-readout', {
+                  pass: isRedacted ? v.payloadIntact !== false : v.payloadIntact,
+                  label: isRedacted ? '业务数据摘要锚点' : '业务数据摘要比对',
+                  detail: isRedacted
+                    ? '明文受权限保护 · 链上摘要与签名公开可验'
+                    : (v.payloadIntact ? '快照哈希 = 声明哈希' : '数据已被篡改'),
+                }),
                 m && h('x-readout', { pass: m.verified, label: 'Merkle 存在性证明', detail: m.verified ? '证明通过' : '证明失败' }),
               ]),
 
@@ -1177,8 +1185,23 @@
               ]),
 
               h('div', { class: 'grid g2 mb-16' }, [
-                h('x-card', { title: '链上存证的业务数据快照', sub: '该快照参与 payloadHash 计算，只要业务数据被改动，摘要就对不上' }, {
-                  default: () => h('pre', { class: 'mono-pre' }, JSON.stringify(d.value.payload, null, 2)),
+                h('x-card', { title: '链上存证的业务数据快照', sub: isRedacted ? '当前处于权限脱敏视图，链上摘要（payloadHash）与数字签名仍可供独立核验' : '该快照参与 payloadHash 计算，只要业务数据被改动，摘要就对不上' }, {
+                  default: () => isRedacted
+                    ? h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, [
+                        h('div', { class: 'alertbar warn' }, [
+                          h('x-icon', { name: 'lock', size: 15 }),
+                          h('div', {}, [
+                            h('b', {}, '存证明文已受权限保护'),
+                            h('div', { class: 'tiny mt-6' }, redactedReason),
+                          ]),
+                        ]),
+                        h('div', { class: 'tiny muted', style: 'line-height:1.7' },
+                          '安全说明：为防止未授权抓取企业排放与经营明细，匿名访问仅公开交易号、payloadHash 摘要、数字签名与 Merkle 证明（第三方离线验真能力不受影响）。'),
+                        !App.Store.token && h('div', {}, [
+                          h('button', { class: 'btn sm primary', onClick: () => App.go('/login') }, '登录查看完整存证明文'),
+                        ]),
+                      ])
+                    : h('pre', { class: 'mono-pre' }, JSON.stringify(d.value.payload, null, 2)),
                 }),
                 h('x-card', { title: '跨端联动 · 小程序扫码验真', sub: '零外网依赖纯前端标准 QR 编码，手机端独立复算核验' }, {
                   default: () => h('div', { style: 'display:flex;gap:18px;align-items:center;flex-wrap:wrap' }, [

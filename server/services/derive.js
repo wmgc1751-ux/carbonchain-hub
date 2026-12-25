@@ -138,7 +138,7 @@ async function computeCoverage() {
     const ent = await resolveEnterprise(r.ent_name);
     if (!ent) continue;
     const gasM3 = Number(r.gas || 0);
-    /* 官方处理量按企业名匹配（恒能保定分一期/二期，需按前缀汇总） */
+    /* 官方处理量按企业名匹配（保定焚烧案例 A（ent_zjbd）分一期/二期，需按前缀汇总） */
     const key = normalizeName(r.ent_name);
     const a = act.filter((x) => {
       const n = normalizeName(x.ent_name);

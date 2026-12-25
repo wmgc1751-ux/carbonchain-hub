@@ -229,10 +229,8 @@ function verifyDevice(publicKeyPem, canon, sigRaw, opts = {}) {
  */
 function signAsDevice(privateKeyPem, data, opts = {}) {
   const msg = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-  const pub = crypto.createPublicKey(privateKeyPem).export({ type: 'spki', format: 'der' });
   const za = computeZa(crypto.createPublicKey(privateKeyPem)
     .export({ type: 'spki', format: 'pem' }), opts.id || DEFAULT_ID);
-  void pub;
   return gm.sm2Sign(privateKeyPem, Buffer.concat([za, msg]));
 }
 

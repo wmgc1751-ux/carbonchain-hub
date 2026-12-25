@@ -78,7 +78,7 @@
 
   function useRole() {
     const u = App.Store.user || {};
-    return { isEnt: u.role === 'ENTERPRISE', canWrite: ['ENTERPRISE', 'ADMIN', 'REGULATOR'].includes(u.role), role: u.role };
+    return { isEnt: u.role === 'ENTERPRISE', canWrite: ['ENTERPRISE', 'REGULATOR'].includes(u.role), role: u.role };
   }
 
   /* 步骤渲染（试算过程的逐步代入） */

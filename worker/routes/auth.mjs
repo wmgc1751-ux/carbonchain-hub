@@ -371,10 +371,10 @@ export function attachAuthRoutes(r) {
       { username: 'admin', password: 'admin123', realName: '系统管理员', role: 'ADMIN', roleCn: '管理端', orgName: '碳链通平台运营方', post: null, postCn: null },
       { username: 'reg001', password: '123456', realName: '王振邦', role: 'REGULATOR', roleCn: '监管端', orgName: '省级生态环境厅应对气候变化处', post: 'REG_CLERK', postCn: '监管经办人' },
       { username: 'ver_cz_review', password: '123456', realName: '沧州节能核查复核员', role: 'VERIFIER', roleCn: '核查机构端', orgName: '沧州节能技术服务有限公司', post: 'VER_REVIEWER', postCn: '核查审核员' },
-      { username: 'ent_zjbd', password: '123456', realName: '陈立恒', role: 'ENTERPRISE', roleCn: '企业端', orgName: '河北恒能（保定）环保能源有限公司', post: 'ENT_ADMIN', postCn: '企业管理员' },
-      { username: 'ent_yfkw', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定瑞丰环保电力有限公司', post: 'ENT_ADMIN', postCn: '企业管理员' },
-      { username: 'ent_yxyf', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定易州恒新环保电力有限公司', post: 'ENT_ADMIN', postCn: '企业管理员' },
-      { username: 'ent_zjyls', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '河北恒能（涞水）环保能源有限公司', post: 'ENT_ADMIN', postCn: '企业管理员' },
+      { username: 'ent_zjbd', password: '123456', realName: '陈立恒', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定焚烧案例 A（脱敏主体 ent_zjbd）', post: 'ENT_ADMIN', postCn: '企业管理员' },
+      { username: 'ent_yfkw', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定焚烧案例 B（脱敏主体 ent_yfkw）', post: 'ENT_ADMIN', postCn: '企业管理员' },
+      { username: 'ent_yxyf', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定焚烧案例 C（脱敏主体 ent_yxyf）', post: 'ENT_ADMIN', postCn: '企业管理员' },
+      { username: 'ent_zjyls', password: '123456', realName: '环保负责人', role: 'ENTERPRISE', roleCn: '企业端', orgName: '保定焚烧案例 D（脱敏主体 ent_zjyls）', post: 'ENT_ADMIN', postCn: '企业管理员' },
       { username: 'trader01', password: '123456', realName: '韩雪梅', role: 'TRADER', roleCn: '交易端', orgName: '碳链通碳资产交易中心', post: null, postCn: '代理交易席位' },
     ]);
   });

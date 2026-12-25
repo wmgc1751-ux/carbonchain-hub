@@ -33,7 +33,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const mode = process.argv[2] || 'static';
 
-const DIST = process.env.DIST_DIR || 'D:/AI/WorkBuddy/workspace/dist';
+const DIST = process.env.DIST_DIR || resolve(ROOT, 'dist');
 const STATIC_PORT = Number(process.env.OFFLINE_STATIC_PORT || 8899);
 const FULL_PORT = Number(process.env.OFFLINE_FULL_PORT || 8300);
 const FULL_TCP_PORT = Number(process.env.OFFLINE_TCP_PORT || 9100);
@@ -51,7 +51,7 @@ const MIME = {
 /* ---------- 第 2 层：静态站 ---------- */
 function serveStatic() {
   if (!existsSync(join(DIST, 'index.html'))) {
-    console.error(`✘ dist 不存在或损坏：${DIST}\n  请先跑：node scripts/01-preprocess.mjs（在 D:/AI/WorkBuddy/workspace 下）`);
+    console.error(`✘ dist 不存在或损坏：${DIST}\n  请先跑：npm run pack:static`);
     process.exit(1);
   }
   const server = http.createServer(async (req, res) => {

@@ -392,11 +392,6 @@ function crossCheckWithOpenSSL(d) {
   const octet = (buf) => Buffer.concat([Buffer.from([0x04, buf.length]), buf]);
   const dHex = HEX(d);
   const priv = Buffer.from(dHex, 'hex');
-  const der = seq(
-    derInt(Buffer.from([1])),
-    octet(priv),
-    Buffer.from([0xa0, 0x0a]) /* [0] parameters 占位，下面手工拼 */,
-  );
   /* 手工构造完整结构：SEQUENCE { INTEGER 1, OCTET STRING d, [0] { OID sm2 }, [1] { BIT STRING 公钥 } } */
   const ctx0 = (body) => Buffer.concat([Buffer.from([0xa0, body.length]), body]);
   const ctx1 = (body) => Buffer.concat([Buffer.from([0xa1, body.length]), body]);
