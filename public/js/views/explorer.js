@@ -792,6 +792,29 @@
               class: 'mb-16',
             }, {
               default: () => h('div', {}, [
+                /* 三步攻防可视化状态条 */
+                h('div', { class: 'flex gap-8 wrap mb-16', style: 'align-items:stretch' }, [
+                  h('div', {
+                    style: `flex:1;min-width:190px;padding:9px 12px;border-radius:9px;border:1px solid;font-size:12px;line-height:1.5;${!(panel.value && panel.value.kind === 'tamper' && panel.value.data && panel.value.data.validation && !panel.value.data.validation.valid) ? 'background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.45);color:#6ee7b7' : 'background:rgba(255,255,255,.02);border-color:var(--hair);color:var(--tx-3)'}`,
+                  }, [
+                    h('div', { class: 'mono tiny' }, 'STEP 01 · 基线态'),
+                    h('b', {}, '① 全链完整（七道绿灯）'),
+                  ]),
+                  h('div', {
+                    style: `flex:1;min-width:190px;padding:9px 12px;border-radius:9px;border:1px solid;font-size:12px;line-height:1.5;${(panel.value && panel.value.kind === 'tamper' && panel.value.data && panel.value.data.validation && !panel.value.data.validation.valid) ? 'background:rgba(244,63,94,.14);border-color:rgba(244,63,94,.48);color:#fda4af' : 'background:rgba(255,255,255,.02);border-color:var(--hair);color:var(--tx-3)'}`,
+                  }, [
+                    h('div', { class: 'mono tiny' }, 'STEP 02 · 攻防触发'),
+                    h('b', {}, (panel.value && panel.value.kind === 'tamper' && panel.value.data && panel.value.data.validation && !panel.value.data.validation.valid)
+                      ? `② 已检出篡改（捕获 ${panel.value.data.validation.errors.length} 处异常）`
+                      : '② 注入篡改（红灯精准定位第 N 道校验）'),
+                  ]),
+                  h('div', {
+                    style: `flex:1;min-width:190px;padding:9px 12px;border-radius:9px;border:1px solid;font-size:12px;line-height:1.5;${(panel.value && panel.value.kind === 'repair') ? 'background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.45);color:#6ee7b7' : 'background:rgba(255,255,255,.02);border-color:var(--hair);color:var(--tx-3)'}`,
+                  }, [
+                    h('div', { class: 'mono tiny' }, 'STEP 03 · 共识恢复'),
+                    h('b', {}, (panel.value && panel.value.kind === 'repair') ? '③ 已按共识重算复绿' : '③ 一键还原（重算复绿）'),
+                  ]),
+                ]),
                 /* 能力声明条：本环境关掉了破坏性写接口时，**先说清楚**再置灰按钮。
                  * 之前只有点了才弹 403，看上去像"功能坏了"，实际是安全默认在生效。 */
                 demoOff.value && h('div', { class: 'alertbar warn mb-16' }, [
@@ -831,6 +854,10 @@
                     h('x-icon', { name: 'alert', size: 15 }),
                     busy.value ? '处理中…' : (demoOff.value ? '写入接口已关闭（只读）' : '模拟恶意篡改'),
                   ]),
+                  demoOff.value && h('span', {
+                    class: 'tag t-warn',
+                    style: 'padding:5px 10px;font-size:11.5px',
+                  }, '生产安全默认关闭 · 读校验不受影响'),
                   panel.value && h('button', { class: 'btn chain', disabled: busy.value || demoOff.value, onClick: doRepair }, [
                     h('x-icon', { name: 'refresh', size: 15 }), busy.value ? '修复中…（重算区间较长，请勿关闭页面）' : '按共识重新出块并修复',
                   ]),
@@ -1203,20 +1230,29 @@
                       ])
                     : h('pre', { class: 'mono-pre' }, JSON.stringify(d.value.payload, null, 2)),
                 }),
-                h('x-card', { title: '跨端联动 · 小程序扫码验真', sub: '零外网依赖纯前端标准 QR 编码，手机端独立复算核验' }, {
+                h('x-card', { title: '跨端联动 · 小程序扫码验真', sub: '零外网依赖纯前端标准 QR 编码 · 手机端独立复算核验' }, {
                   default: () => h('div', { style: 'display:flex;gap:18px;align-items:center;flex-wrap:wrap' }, [
-                    h('div', { style: 'padding:12px;background:#ffffff;border-radius:10px;flex:none' }, [
-                      renderQrSvg('CCH:TX:' + t.txId, 200),
+                    h('div', { style: 'padding:14px;background:#ffffff;border-radius:12px;flex:none;box-shadow:0 6px 24px rgba(0,0,0,.28)' }, [
+                      renderQrSvg('CCH:TX:' + t.txId, 212),
                     ]),
-                    h('div', { style: 'flex:1;min-width:200px' }, [
-                      h('div', { class: 'tiny dim mb-8' }, '规范编码串（ISO/IEC 18004）'),
+                    h('div', { style: 'flex:1;min-width:210px' }, [
+                      h('div', { class: 'flex gap-8 wrap mb-8', style: 'align-items:center' }, [
+                        h('span', { class: 'tag t-ok' }, '手机扫码即验'),
+                        h('span', { class: 'tiny dim' }, 'ISO/IEC 18004 规范串'),
+                      ]),
                       h('div', { class: 'hashbox mono tiny mb-12' }, 'CCH:TX:' + t.txId),
-                      h('div', { style: 'font-size:12.4px;line-height:1.7;color:var(--tx-1);margin-bottom:12px' },
-                        '使用「碳链通」微信小程序扫码，可在手机端独立重算 SHA-256 / Merkle 根并与权威链交叉验真'),
-                      h('button', {
-                        class: 'btn sm primary',
-                        onClick: () => App.copyText(t.txId),
-                      }, [h('x-icon', { name: 'copy', size: 13 }), '复制 TxId']),
+                      h('div', { style: 'font-size:12.2px;line-height:1.75;color:var(--tx-1);margin-bottom:12px' },
+                        '① 打开「碳链通」微信小程序「验真」页扫码 → ② 手机本地独立重算 SHA-256 / Merkle 根 → ③ 与权威链逐字节交叉比对。'),
+                      h('div', { class: 'flex gap-8 wrap' }, [
+                        h('button', {
+                          class: 'btn sm primary',
+                          onClick: () => App.copyText(t.txId),
+                        }, [h('x-icon', { name: 'copy', size: 13 }), '复制 TxId']),
+                        h('button', {
+                          class: 'btn sm',
+                          onClick: () => App.copyText('CCH:TX:' + t.txId),
+                        }, '复制扫码串'),
+                      ]),
                     ]),
                   ]),
                 }),

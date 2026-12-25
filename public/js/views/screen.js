@@ -11,12 +11,27 @@
     setup() {
       const d = ref(null);
       const err = ref('');
+      const staleErr = ref('');
+      const lastUpdated = ref('');
       const cd = ref(30);
       let timer = null, tick = null;
 
       async function load() {
-        try { d.value = await App.API.request('GET', '/public/dashboard', null, { noAuth: true }); err.value = ''; }
-        catch (e) { err.value = e.message; }
+        try {
+          d.value = await App.API.request('GET', '/public/dashboard', null, { noAuth: true });
+          err.value = '';
+          staleErr.value = '';
+          cd.value = 30;
+          lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+        } catch (e) {
+          const msg = (e && e.message) || '接口暂不可达';
+          if (d.value) {
+            /* 已有有效视图时平滑保留上次数据并浮现降级横幅，避免大屏突然白屏 */
+            staleErr.value = msg;
+          } else {
+            err.value = msg;
+          }
+        }
       }
 
       onMounted(() => {
@@ -111,8 +126,21 @@
         if (!d.value) return h('div', { class: 'screen' }, [h('div', { class: 'skel', style: 'height:520px' })]);
 
         const k = d.value.kpi, c = d.value.chain;
+        const latestBlock = (d.value.latestBlocks && d.value.latestBlocks[0]) || null;
+        const tipShort = latestBlock && latestBlock.block_hash
+          ? App.fmt.short(latestBlock.block_hash, 10)
+          : (c.tipHash ? App.fmt.short(c.tipHash, 10) : '—');
 
-        return h('div', { class: 'screen' }, [
+        return h('div', { class: 'screen', style: 'font-variant-numeric:tabular-nums' }, [
+          /* 503 / 断连平滑降级横幅（保留上次有效大屏视图不白屏） */
+          staleErr.value && h('div', { class: 'alertbar warn mb-16', style: 'align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px' }, [
+            h('div', { class: 'flex gap-8', style: 'align-items:center' }, [
+              h('x-icon', { name: 'alert', size: 15 }),
+              h('span', {}, `实时刷新受阻（${staleErr.value}），当前平滑保留 ${lastUpdated.value || '最近一次'} 有效视图。`),
+            ]),
+            h('button', { class: 'btn sm', onClick: load }, [h('x-icon', { name: 'refresh', size: 13 }), '重新连接']),
+          ]),
+
           /* 头部 */
           h('div', { class: 'screen-head' }, [
             h('div', { class: 'brand-logo', style: 'width:56px;height:29px' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
@@ -122,9 +150,20 @@
                * 业务数字来自自举仿真业务库，如实声明，不冒充真实企业接入（口径同论文表 6-3）。 */
               h('div', { class: 'sub' }, '数据来源：企业自主申报 + 第三方核查机构核证 + 区块链存证（联盟链权威节点，逐块可复算） · 演示环境：企业与业务数据均为平台自举仿真样本，非真实企业接入'),
             ]),
-            h('div', { class: 'flex gap-8', style: 'margin-left:auto' }, [
-              h('span', { class: 'chip live' }, [h('x-icon', { name: 'chain', size: 14 }), `链高度 ${c.height}`]),
-              h('span', { class: 'chip' }, [h('x-icon', { name: 'clock', size: 14 }), `刷新倒计时 ${cd.value}s`]),
+            h('div', { class: 'flex gap-8 wrap', style: 'margin-left:auto;align-items:center' }, [
+              h('span', { class: 'chip live', title: '权威链最新高度与链顶块哈希短码' }, [
+                h('x-icon', { name: 'chain', size: 14 }),
+                `权威链 #${c.height} · ${tipShort}`,
+              ]),
+              h('span', { class: 'chip', style: 'border-color:rgba(16,185,129,.35);color:#6ee7b7' }, [
+                h('x-icon', { name: 'shield', size: 13 }),
+                'L3 双库物理隔离',
+              ]),
+              h('span', { class: 'chip', title: lastUpdated.value ? '上次同步：' + lastUpdated.value : '' }, [
+                h('x-icon', { name: 'clock', size: 14 }),
+                `${staleErr.value ? '降级保留' : '刷新'} ${cd.value}s`,
+              ]),
+              h('button', { class: 'btn sm ghost', onClick: load, title: '立即刷新大屏实时数据' }, [h('x-icon', { name: 'refresh', size: 13 })]),
               h('button', { class: 'btn sm', onClick: () => App.go('/explorer') }, [h('x-icon', { name: 'block', size: 14 }), '浏览器']),
               h('button', { class: 'btn sm primary', onClick: () => App.go('/login') }, [h('x-icon', { name: 'lock', size: 14 }), '登录']),
             ]),
@@ -162,16 +201,28 @@
           /* 主图区 */
           h('div', { class: 'grid g-3-2 mb-16' }, [
             h('x-card', { title: '碳排放总量与强度趋势', sub: '按报告期汇总 · 排放 tCO₂e / 强度 tCO₂e/万kWh（分母为官方上网电量）' }, {
-              default: () => h('x-chart', { option: trendOption.value, height: 'h300' }),
+              default: () => h('div', {}, [
+                h('x-chart', { option: trendOption.value, height: 'h300' }),
+                h('div', { class: 'tiny dim', style: 'text-align:right;margin-top:6px' },
+                  `口径：实时业务库聚合 · 报告期 ${(d.value.trend && d.value.trend.length) || 0} 期 · 最近同步 ${lastUpdated.value || '—'}`),
+              ]),
             }),
             h('x-card', { title: '行业排放结构', sub: '按国民经济行业分类' }, {
-              default: () => h('x-chart', { option: industryOption.value, height: 'h300' }),
+              default: () => h('div', {}, [
+                h('x-chart', { option: industryOption.value, height: 'h300' }),
+                h('div', { class: 'tiny dim', style: 'text-align:right;margin-top:6px' },
+                  `口径：${d.value.reportYear || '最新'} 年度 · 覆盖 ${k.entCount} 家在营控排企业`),
+              ]),
             }),
           ]),
 
           h('div', { class: 'grid g-3-2 mb-16' }, [
             h('x-card', { title: '区域排放 TOP10', sub: '按省级行政区' }, {
-              default: () => h('x-chart', { option: regionOption.value, height: 'h340' }),
+              default: () => h('div', {}, [
+                h('x-chart', { option: regionOption.value, height: 'h340' }),
+                h('div', { class: 'tiny dim', style: 'text-align:right;margin-top:6px' },
+                  `口径：${d.value.reportYear || '最新'} 年度 · 共覆盖 ${k.regionCount} 个省级行政区`),
+              ]),
             }),
             h('x-card', { title: '链上存证构成', sub: '按业务类型统计上链存证笔数' }, {
               default: () => h('div', { class: 'card-body' }, [
@@ -187,6 +238,8 @@
                   h('span', { class: 'tag t-info' }, 'secp256k1 ECDSA'),
                   h('span', { class: 'tag t-chain' }, 'Merkle Tree'),
                 ]),
+                h('div', { class: 'tiny dim mt-12' },
+                  `口径：权威链账本库实时统计 · 共 ${App.fmt.num(c.totalBlocks)} 块 / ${App.fmt.num(c.totalTxs)} 笔`),
               ]),
             }),
           ]),

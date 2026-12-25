@@ -103,6 +103,34 @@
     ]);
   }
 
+  /** MRV 4 步作业进度指示 + L0~L3 / Q1~Q4 质量等级色标图例 */
+  function mrvWorkflowBar(activeStep) {
+    const steps = [
+      { no: 1, label: '① 活动数据登记' },
+      { no: 2, label: '② 双人复核锁定' },
+      { no: 3, label: '③ 正向核算与存证' },
+      { no: 4, label: '④ 履约清缴' },
+    ];
+    return h('div', { class: 'card mb-12' }, [
+      h('div', { class: 'card-body', style: 'padding:11px 14px;display:flex;flex-direction:column;gap:8px' }, [
+        h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, steps.map((s) => h('span', {
+          style: `padding:4px 10px;border-radius:7px;font-size:12px;border:1px solid;${s.no === activeStep
+            ? 'background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.48);color:#6ee7b7;font-weight:600'
+            : (s.no < activeStep
+              ? 'background:rgba(16,185,129,.06);border-color:rgba(16,185,129,.22);color:var(--tx-1)'
+              : 'background:rgba(255,255,255,.02);border-color:var(--hair);color:var(--tx-3)')}`,
+        }, s.label))),
+        h('div', { class: 'flex gap-8 wrap tiny dim', style: 'align-items:center' }, [
+          h('span', {}, '数据质量分级：'),
+          tierTag('L3'), h('span', {}, '实测计量(Q1)'),
+          tierTag('L2'), h('span', {}, '结算单据(Q2)'),
+          tierTag('L1'), h('span', {}, '折算推算(Q3)'),
+          tierTag('L0'), h('span', {}, '缺省值(Q4·超1%禁履约)'),
+        ]),
+      ]),
+    ]);
+  }
+
   /* ==================================================================
    * 1. 活动数据台账
    * ================================================================== */
@@ -174,11 +202,14 @@
           if (err.value) return h('div', { class: 'card' }, [h('div', { class: 'card-body' }, [h('div', { class: 'mrv-bad' }, err.value)])]);
           if (!data.value) return h('div', { class: 'card' }, [h('div', { class: 'card-body' }, '请选择企业')]);
 
-          const kpis = h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(168px,1fr));margin-bottom:14px' }, [
-            h('x-kpi', { label: '记录数', value: String(data.value.count), sub: '条' }),
-            h('x-kpi', { label: '覆盖月份', value: `${sum.value.coveredMonths || 0}/12`, sub: '满 12 月才构成完整年' }),
-            h('x-kpi', { label: '待复核', value: String(sum.value.pendingReview || 0), sub: '条 SUBMITTED' }),
-            h('x-kpi', { label: 'L0 缺省值', value: String(sum.value.l0Count || 0), sub: '占比 >1% 即不可履约' }),
+          const kpis = h('div', { style: 'font-variant-numeric:tabular-nums' }, [
+            mrvWorkflowBar(1),
+            h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(168px,1fr));margin-bottom:14px' }, [
+              h('x-kpi', { label: '记录数', value: String(data.value.count), sub: '条' }),
+              h('x-kpi', { label: '覆盖月份', value: `${sum.value.coveredMonths || 0}/12`, sub: '满 12 月才构成完整年' }),
+              h('x-kpi', { label: '待复核', value: String(sum.value.pendingReview || 0), sub: '条 SUBMITTED' }),
+              h('x-kpi', { label: 'L0 缺省值', value: String(sum.value.l0Count || 0), sub: '占比 >1% 即不可履约' }),
+            ]),
           ]);
 
           /* 分源汇总表 */
@@ -378,11 +409,14 @@
           ]);
         }
         const u = p.value.uncertainty || {};
-        const kpis = h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(172px,1fr));margin-bottom:14px' }, [
-          h('x-kpi', { label: '排放总量', value: num(p.value.total, 1), sub: 'tCO₂e' }),
-          h('x-kpi', { label: '范围一', value: num(p.value.scope1, 1), sub: 'tCO₂e · 直接' }),
-          h('x-kpi', { label: '范围二', value: num(p.value.scope2, 1), sub: 'tCO₂e · 间接' }),
-          h('x-kpi', { label: 'U95 相对', value: u.u95Rel ? pct(u.u95Rel, 2) : '—', sub: `k=${u.k || '—'}` }),
+        const kpis = h('div', { style: 'font-variant-numeric:tabular-nums' }, [
+          mrvWorkflowBar(3),
+          h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(172px,1fr));margin-bottom:14px' }, [
+            h('x-kpi', { label: '排放总量', value: num(p.value.total, 1), sub: 'tCO₂e' }),
+            h('x-kpi', { label: '范围一', value: num(p.value.scope1, 1), sub: 'tCO₂e · 直接' }),
+            h('x-kpi', { label: '范围二', value: num(p.value.scope2, 1), sub: 'tCO₂e · 间接' }),
+            h('x-kpi', { label: 'U95 相对', value: u.u95Rel ? pct(u.u95Rel, 2) : '—', sub: `k=${u.k || '—'}` }),
+          ]),
         ]);
 
         /* 完整性 / 可履约状态 —— 必须显眼 */
@@ -787,11 +821,14 @@
           };
           const [cls, label] = stateMap[a.state] || ['t-mute', a.state || '—'];
 
-          const kpis = h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(168px,1fr));margin-bottom:14px' }, [
-            h('x-kpi', { label: '核定排放', value: num(eb.value, 1), sub: eb.source === 'VERIFY_REPORT' ? '核查报告认定值' : '平台核算值' }),
-            h('x-kpi', { label: '已抵销', value: num(off.usedForYear, 1), sub: 'tCO₂e · 碳信用' }),
-            h('x-kpi', { label: '可用配额', value: num(q.available, 1), sub: `已分配 ${num(q.allocated, 1)}` }),
-            h('x-kpi', { label: '缺口', value: num(a.gap, 1), sub: a.riskLevel || '' }),
+          const kpis = h('div', { style: 'font-variant-numeric:tabular-nums' }, [
+            mrvWorkflowBar(4),
+            h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(168px,1fr));margin-bottom:14px' }, [
+              h('x-kpi', { label: '核定排放', value: num(eb.value, 1), sub: eb.source === 'VERIFY_REPORT' ? '核查报告认定值' : '平台核算值' }),
+              h('x-kpi', { label: '已抵销', value: num(off.usedForYear, 1), sub: 'tCO₂e · 碳信用' }),
+              h('x-kpi', { label: '可用配额', value: num(q.available, 1), sub: `已分配 ${num(q.allocated, 1)}` }),
+              h('x-kpi', { label: '缺口', value: num(a.gap, 1), sub: a.riskLevel || '' }),
+            ]),
           ]);
 
           const stateCard = h('div', { class: 'card' }, [h('div', { class: 'card-body' }, [

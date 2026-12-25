@@ -212,6 +212,47 @@
                 { label: '结论口径', value: p.available === false ? '数据不足' : (p.priorSafe ? '数据主导' : '先验敏感'), unit: '', tone: p.available === false ? 'amber' : (p.priorSafe ? 'carbon' : 'amber'), icon: 'check', foot: p.available === false ? '观测点不足，无法评估' : (p.priorSafe ? '弱先验自证通过' : '须复核先验取值') },
               ]),
 
+              /* ── 科学严谨性三维摘要卡（门控准入 / NIG 后验 / GUM 合成误差） ── */
+              h('div', { class: 'grid g3 mt-16', style: 'font-variant-numeric:tabular-nums' }, [
+                h('div', { class: 'card' }, [
+                  h('div', { class: 'card-body', style: 'padding:14px 16px' }, [
+                    h('div', { class: 'flex between mb-8', style: 'align-items:center' }, [
+                      h('b', { style: 'font-size:12.8px;color:var(--tx-0)' }, '① 五级准入门控 · 缺口透明披露'),
+                      h('span', { class: ['tag', (g.excludeRate || 0) > 0.15 ? 't-warn' : 't-ok'] }, `保留 ${pct(1 - (g.excludeRate || 0), 1)}`),
+                    ]),
+                    h('div', { style: 'height:6px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden;margin-bottom:8px' }, [
+                      h('div', { style: `height:100%;width:${Math.max(0, Math.min(100, (1 - (g.excludeRate || 0)) * 100)).toFixed(1)}%;background:linear-gradient(90deg,#10b981,#34d399)` }),
+                    ]),
+                    h('div', { class: 'tiny dim', style: 'line-height:1.65' },
+                      `原始 ${App.fmt.num(g.raw || 0)} 条 → 剔除 ${App.fmt.num((g.raw || 0) - (g.kept || 0))} 条 → 有效 ${App.fmt.num(g.kept || 0)} 条；绝不插值掩盖残缺日或离线缺口。`),
+                  ]),
+                ]),
+                h('div', { class: 'card' }, [
+                  h('div', { class: 'card-body', style: 'padding:14px 16px' }, [
+                    h('div', { class: 'flex between mb-8', style: 'align-items:center' }, [
+                      h('b', { style: 'font-size:12.8px;color:var(--tx-0)' }, '② NIG 贝叶斯 95% 后验置信区间'),
+                      h('span', { class: ['tag', p.available === false ? 't-warn' : (p.priorSafe ? 't-ok' : 't-warn')] }, p.available === false ? '观测不足' : (p.priorSafe ? '弱先验稳健' : '先验敏感')),
+                    ]),
+                    h('div', { class: 'mono', style: 'font-size:13.5px;color:#6ee7b7;margin-bottom:6px' },
+                      an ? `[${App.fmt.num(an.low, 0)}, ${App.fmt.num(an.high, 0)}] tCO₂e` : '有效观测不足 3 天，暂不出具区间'),
+                    h('div', { class: 'tiny dim', style: 'line-height:1.65' },
+                      an ? `后验均值 ${App.fmt.num(an.mean, 0)} tCO₂e · 相对半宽 ${rel(relHalf, 2)}（随样本增长自然收敛）。` : '保留门控与覆盖事实，待观测满 3 天自动恢复。'),
+                  ]),
+                ]),
+                h('div', { class: 'card' }, [
+                  h('div', { class: 'card-body', style: 'padding:14px 16px' }, [
+                    h('div', { class: 'flex between mb-8', style: 'align-items:center' }, [
+                      h('b', { style: 'font-size:12.8px;color:var(--tx-0)' }, '③ GUM 误差传播 · 系统项边界'),
+                      h('span', { class: 'tag t-info' }, pr.relativeUncertainty != null ? rel(pr.relativeUncertainty, 2) : '—'),
+                    ]),
+                    h('div', { class: 'mono', style: 'font-size:13.5px;color:#7dd3fc;margin-bottom:6px' },
+                      pr.combinedStd != null ? `合成标准不确定度 ${App.fmt.num(pr.combinedStd, 2)} tCO₂e` : 'GUM 合成相对不确定度 ' + rel(pr.relativeUncertainty, 2)),
+                    h('div', { class: 'tiny dim', style: 'line-height:1.65' },
+                      '包含计量仪表精度、排放因子系统误差等不随采样量缩小的硬下限，双口径交叉可验。'),
+                  ]),
+                ]),
+              ]),
+
               /* ── 门控 + 覆盖度 ── */
               h('div', { class: 'grid mt-16', style: 'grid-template-columns:1.05fr .95fr' }, [
                 h('x-card', {
