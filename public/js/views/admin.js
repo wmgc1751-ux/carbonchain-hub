@@ -59,7 +59,7 @@
           default: () => (err.value
             ? h('x-empty', { title: '总览数据加载失败', sub: err.value, tone: 'danger', retry: true, onRetry: () => load() })
             /* 【缺陷 P1-27】原来这里只有一个 height:220px 的灰条 —— 而 /admin/overview
-             * 要跑一遍全链校验，本机首屏约 5 秒。5 秒里屏幕上一块灰,用户不知道
+     * 要跑一遍全链校验，本机首屏约 5 秒。5 秒里屏幕上一块灰，用户不知道
              * 是在加载还是已经卡死。改为按真实版式铺骨架屏（KPI×4 + 结论行 + 摘要行），
              * 加载完成时版面不会跳动。 */
             : !s ? h('div', { class: 'col gap-16' }, [
@@ -87,7 +87,7 @@
               h('x-readout', { pass: s.validation.valid, label: '全链完整性校验', detail: s.validation.valid ? `校验 ${s.validation.checked} 块全部一致` : `${s.validation.errorCount} 处异常` }),
               h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
                 h('button', { class: 'btn sm', onClick: () => App.go('/reg/system') }, [h('x-icon', { name: 'db', size: 14 }), '查看系统与链自检']),
-                h('span', { class: 'tiny dim' }, `${s.chain.consensus || 'POA'} · 出块均值 ${s.chain.avgMineTime} ms · ${s.runtime.db}`),
+                h('span', { class: 'tiny dim' }, `${s.chain.consensus || 'POA'} 授权共识 · ${s.runtime.db}`),
               ]),
             ])]),
             /* 因子摘要：条目数已在 KPI 里，这里补「生效的是哪一版、最近一次发布锚在哪个块」，

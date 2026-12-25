@@ -977,7 +977,7 @@
                     h('span', { class: 'tiny', style: 'color:var(--tx-1)' }, '链节点运行中'),
                   ]),
                   h('div', { class: 'tiny dim mt-8 mono' }, `H=${App.Store.chain.height} · ${App.Store.chain.difficulty ? '难度 ' + App.Store.chain.difficulty : 'PoA 共识'}`),
-                  h('div', { class: 'tiny dim mono' }, `出块均值 ${App.Store.chain.avgMineTime ? App.Store.chain.avgMineTime + ' ms' : '—'}`),
+                  h('div', { class: 'tiny dim mono' }, 'PoA 授权轮值出块（零挖矿）'),
                   h('div', { class: 'tiny dim mono ellipsis', title: App.Store.chain.tipHash }, App.fmt.short(App.Store.chain.tipHash || '-', 8)),
                 ]) : h('div', { class: 'node-card off' }, [
                   h('div', { class: 'flex gap-8', style: 'align-items:center' }, [

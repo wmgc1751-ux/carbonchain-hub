@@ -52,7 +52,7 @@ const PROVIDERS = [
     id: 'deepseek',
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-flash',
+    model: 'deepseek-chat',
     keys: ['DEEPSEEK_API_KEY'],
     docs: 'https://platform.deepseek.com/',
     note: '中文推理与结构化输出稳定，价格低；碳政策类问题表现好',

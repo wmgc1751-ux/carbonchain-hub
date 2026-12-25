@@ -139,7 +139,7 @@
               ]),
 
               /* 【2026-11-03】必须显式说明"这个年度是本企业的业务年度，不是系统当年"。
-               * 实测河北恒能（易州恒新）只有 2025/2024 上报单，接口 reportYear=2025，
+               * 实测保定脱敏案例（ent_yxyf）只有 2025/2024 上报单，接口 reportYear=2025，
                * 页面 KPI 全部按 2025 出数；若读者以为是"2026 年至今"，会得出
                * "今年排放 10.4 万吨"的完全错误结论。 */
               ...(YEAR.value !== new Date().getFullYear() ? [h('div', {
@@ -415,9 +415,10 @@
                       else App.notify.warn('该上报单尚未上链存证');
                     },
                   }, [h('x-icon', { name: 'shield', size: 13 }), '存证']),
-                  row.status === 'DRAFT' && h('button', {
-                    class: 'btn sm', onClick: (e) => { e.stopPropagation(); submitDraft(row); },
-                  }, '提交'),
+                  (row.status === 'DRAFT' || row.status === 'REJECTED') && h('button', {
+                    class: row.status === 'REJECTED' ? 'btn sm primary' : 'btn sm',
+                    onClick: (e) => { e.stopPropagation(); submitDraft(row); },
+                  }, row.status === 'REJECTED' ? '整改重提' : '提交'),
                 ]),
               }),
               h('x-pager', { page: pager.state.page, pages: pager.state.pages, total: pager.state.total, size: pager.state.size, onChange: pager.goto }),

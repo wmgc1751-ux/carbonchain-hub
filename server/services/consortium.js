@@ -18,6 +18,8 @@ const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 const keystore = require('../blockchain/keystore');
 
+let syncAllInFlight = null;
+
 /** 业务异常：带 HTTP 状态码，避免被全局错误处理统一当作 500 */
 function bizError(message, status = 400) {
   const e = new Error(message);
@@ -187,10 +189,19 @@ async function desyncNode(nodeId, keepHeight) {
 
 /** 全部 ACTIVE 节点同步到最新 */
 async function syncAll() {
-  const nodes = await db.ledgerQuery("SELECT node_id FROM chain_node WHERE status = 'ACTIVE' ORDER BY id");
-  const results = [];
-  for (const n of nodes) results.push(await syncNode(n.node_id));
-  return results;
+  if (syncAllInFlight) return syncAllInFlight;
+  const run = (async () => {
+    const nodes = await db.ledgerQuery("SELECT node_id FROM chain_node WHERE status = 'ACTIVE' ORDER BY id");
+    const results = [];
+    for (const n of nodes) results.push(await syncNode(n.node_id));
+    return results;
+  })();
+  syncAllInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (syncAllInFlight === run) syncAllInFlight = null;
+  }
 }
 
 /**

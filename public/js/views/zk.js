@@ -174,6 +174,63 @@
               ]),
             ]),
 
+            /* 「隐私 vs 可验证」直观双栏对照视图（面向非密码学背景评审） */
+            h('x-card', {
+              title: '「隐私保护」vs「数学可验证」双栏对照',
+              sub: '一眼看懂零知识碳核算的工程价值：商业机密不出厂，监管结论可证伪',
+              class: 'mb-16',
+            }, {
+              default: () => h('div', {
+                class: 'card-body',
+                style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px',
+              }, [
+                h('div', {
+                  style: 'background:var(--bg-0);border:1px solid rgba(6,182,212,.3);border-radius:10px;padding:14px 16px',
+                }, [
+                  h('div', { style: 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px' }, [
+                    h('span', { style: 'font-size:13.4px;font-weight:600;color:#67e8f9' }, '左栏 · 链上公开密文（零明文泄露）'),
+                    h('span', { class: 'zk-pill' }, 'SM2 曲线'),
+                  ]),
+                  h('div', { class: 'zk-step', style: 'padding:7px 0' }, [
+                    h('div', { class: 'no' }, 'C'),
+                    h('div', {}, [
+                      h('div', { class: 'tt' }, 'Pedersen 承诺点（65 字节）'),
+                      h('div', { class: 'dd' }, 'Com(v, r) = v·G + r·H，盲化因子 r 留在企业本地，链上仅见椭圆曲线点坐标。'),
+                    ]),
+                  ]),
+                  h('div', { class: 'zk-step', style: 'padding:7px 0' }, [
+                    h('div', { class: 'no' }, 'R'),
+                    h('div', {}, [
+                      h('div', { class: 'tt' }, '64-bit 范围证明包（约 1.1 KB）'),
+                      h('div', { class: 'dd' }, '链上仅存二进制位承诺与 Fiat–Shamir 挑战响应，绝不含原始产量、能耗或单耗。'),
+                    ]),
+                  ]),
+                ]),
+                h('div', {
+                  style: 'background:var(--bg-0);border:1px solid rgba(16,185,129,.35);border-radius:10px;padding:14px 16px',
+                }, [
+                  h('div', { style: 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px' }, [
+                    h('span', { style: 'font-size:13.4px;font-weight:600;color:#6ee7b7' }, '右栏 · 验证方数学结论（约 11 ms）'),
+                    h('span', { class: 'zk-pill' }, '零信任可证'),
+                  ]),
+                  h('div', { class: 'zk-step', style: 'padding:7px 0' }, [
+                    h('div', { class: 'no' }, '✓'),
+                    h('div', {}, [
+                      h('div', { class: 'tt' }, '非负范围合法（0 ≤ v < 2⁶⁴）'),
+                      h('div', { class: 'dd' }, '无需知道具体数值，即可在数学上排除负数冲抵或整数溢出伪造。'),
+                    ]),
+                  ]),
+                  h('div', { class: 'zk-step', style: 'padding:7px 0' }, [
+                    h('div', { class: 'no' }, '✓'),
+                    h('div', {}, [
+                      h('div', { class: 'tt' }, '同态聚合守恒（ΣCom(vᵢ) = Com(Σvᵢ)）'),
+                      h('div', { class: 'dd' }, '无需解密各车间/各月明细，直接验证分项承诺之和严格等于汇总承诺。'),
+                    ]),
+                  ]),
+                ]),
+              ]),
+            }),
+
             /* 协议流程 */
             h('x-card', { title: '协议流程（5 步）' }, {
               default: () => h('div', { class: 'card-body zk-flow' },

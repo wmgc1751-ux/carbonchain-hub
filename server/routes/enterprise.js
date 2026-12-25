@@ -324,11 +324,14 @@ router.post('/reports', wrap(async (req, res) => {
   ok(res, { reportId, reportNo, total, chain }, submit ? '上报成功，数据已上链存证' : '草稿已保存');
 }));
 
-/** 提交草稿 */
+/** 提交草稿或驳回后整改重提 */
 router.post('/reports/:id/submit', wrap(async (req, res) => {
   const r = await db.one('SELECT * FROM emission_report WHERE id = ? AND ent_id = ?', [req.params.id, entId(req)]);
   if (!r) return fail(res, '上报单不存在', 404);
-  if (r.status !== 'DRAFT') return fail(res, '该上报单已提交，无法重复提交', 400);
+  if (r.status !== 'DRAFT' && r.status !== 'REJECTED') {
+    return fail(res, '该上报单已提交或在核查中，无法重复提交', 400);
+  }
+  const isResubmit = r.status === 'REJECTED';
 
   const ent = await db.one('SELECT * FROM enterprise WHERE id = ?', [entId(req)]);
   const chain = await anchorSvc.anchor({
@@ -338,7 +341,8 @@ router.post('/reports/:id/submit', wrap(async (req, res) => {
     payload: {
       reportNo: r.report_no, entId: entId(req), entName: ent.ent_name, period: r.period,
       scope1: Number(r.scope1_emission), scope2: Number(r.scope2_emission),
-      totalEmission: Number(r.total_emission), intensity: Number(r.intensity), dataSource: r.data_source,
+      totalEmission: Number(r.total_emission), intensity: Number(r.intensity),
+      dataSource: r.data_source, resubmit: isResubmit,
     },
   });
   await db.query(
@@ -346,8 +350,9 @@ router.post('/reports/:id/submit', wrap(async (req, res) => {
     [chain.blockIndex, chain.txId, r.id]
   );
   const task = await assignVerifier(r.id, entId(req), r.year, r.quarter);
-  await writeLog(req, '碳排上报', '提交上报', r.report_no, `排放总量 ${r.total_emission} tCO2e，已上链 #${chain.blockIndex}`);
-  ok(res, { chain, task }, '提交成功，数据已上链存证');
+  await writeLog(req, '碳排上报', isResubmit ? '驳回整改重提' : '提交上报', r.report_no,
+    `排放总量 ${r.total_emission} tCO2e，已上链 #${chain.blockIndex}`);
+  ok(res, { chain, task, resubmit: isResubmit }, isResubmit ? '整改重提成功，已重新上链并派发复核任务' : '提交成功，数据已上链存证');
 }));
 
 /** 为上报表指派第三方核查机构并生成核查任务。

@@ -221,16 +221,15 @@
       });
 
       const quickAsks = ref([
-        '我的配额还够吗？',
-        '原煤的排放因子是多少？',
-        '链上现在多高？账实一致吗？',
-        '最近的核算批次',
-        '钢铁行业的中位数排放',
+        '查询当前高风险企业及依据',
+        '总结最近 5 笔上链存证',
+        '说明平台七道防篡改校验机制',
+        '对比三口径不确定度验证结论',
       ]);
 
       /* LLM 就绪后补充平台外问题示例（展示外部知识能力） */
       function extendQuickAsks() {
-        if (quickAsks.value.length > 5) return;
+        if (quickAsks.value.length > 4) return;
         quickAsks.value.push(
           '什么是欧盟 CBAM？对我企业有什么影响？',
           '全国碳市场扩围到哪些行业了？',
@@ -440,22 +439,29 @@
                 ? h('div', { style: 'margin-top:6px;font-size:11px;color:var(--tx-3);font-family:var(--mono)' },
                   '工具：' + m.tools.join(' · '))
                 : null,
-              /* 数字溯源徽标：把"这句话里的数字有没有出处"变成可见信号。
-               * 全通过 → 绿色 + 通过数；有未命中 → 橙色 + 具体数字。
-               * 这比在回答末尾加一行灰字更有用 —— 灰字会被跳过。 */
+              /* 数字溯源核验（防大模型幻觉）：徽标 + 可折叠核验明细 */
               (m.role === 'ai' && m.done && m.grounding && !m.grounding.skipped)
-                ? h('div', {
-                  title: m.grounding.unverified && m.grounding.unverified.length
-                    ? '未在平台数据中找到出处：' + m.grounding.unverified.map((u) => u.raw).join('、')
-                    : '正文数字均可在平台数据中找到出处',
-                  style: 'margin-top:5px;font-size:11px;font-family:var(--mono);display:inline-block;'
-                    + 'padding:1px 7px;border-radius:999px;border:1px solid '
+                ? h('details', {
+                  style: 'margin-top:7px;font-size:11.2px;border-radius:8px;padding:5px 8px;border:1px solid '
                     + (m.grounding.unverified && m.grounding.unverified.length
-                      ? 'rgba(245,165,36,.45);color:#f5a524;background:rgba(245,165,36,.1)'
-                      : 'rgba(16,185,129,.4);color:#6ee7b7;background:rgba(16,185,129,.1)'),
-                }, m.grounding.unverified && m.grounding.unverified.length
-                  ? `⚠ 数字溯源 ${m.grounding.verified}/${m.grounding.total}（${m.grounding.unverified.length} 个无出处）`
-                  : `✓ 数字溯源 ${m.grounding.verified}/${m.grounding.total} 通过`)
+                      ? 'rgba(245,165,36,.42);background:rgba(245,165,36,.08)'
+                      : 'rgba(16,185,129,.38);background:rgba(16,185,129,.08)'),
+                }, [
+                  h('summary', {
+                    style: 'cursor:pointer;font-family:var(--mono);list-style:none;color:'
+                      + (m.grounding.unverified && m.grounding.unverified.length ? '#f5a524' : '#6ee7b7'),
+                  }, m.grounding.unverified && m.grounding.unverified.length
+                    ? `⚠ 数字溯源核验 ${m.grounding.verified}/${m.grounding.total}（${m.grounding.unverified.length} 个未命中库值 · 点击展开）`
+                    : `✓ 数字溯源核验 ${m.grounding.verified}/${m.grounding.total} 全部命中真实库值（点击展开）`),
+                  h('div', { style: 'margin-top:6px;line-height:1.65;color:var(--tx-2)' }, [
+                    h('div', {}, '核验机制：回复中引用的每个数值均与本次工具查询返回的业务库 / 账本库原始结果逐一比对，防止大模型编造数字。'),
+                    m.backend ? h('div', { class: 'mono', style: 'color:var(--tx-3);margin-top:2px' }, '生成路径：' + m.backend) : null,
+                    (m.grounding.unverified && m.grounding.unverified.length)
+                      ? h('div', { style: 'color:#f5a524;margin-top:3px' },
+                        '未在本次库结果中命中的数值：' + m.grounding.unverified.map((u) => u.raw).join('、'))
+                      : h('div', { style: 'color:#6ee7b7;margin-top:3px' }, '全部数值已核对，无幻觉偏差。'),
+                  ]),
+                ])
                 : null,
             ]))),
 

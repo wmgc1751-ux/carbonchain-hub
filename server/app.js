@@ -220,12 +220,10 @@ app.use('/api/evidence', require('./routes/evidence'));
 /* AI 碳资产顾问：上下文感知 + 真实工具调用 + SSE 流式输出。
  * 不依赖外部 LLM —— 碳数据不能由语言模型编造（见 services/carbonCopilot.js 头部说明）。 */
 app.use('/api/copilot', require('./routes/copilot'));
-/* 真实厂区数字孪生：从 Climate TRACE / EPA 的真实设施数据派生 3D 厂区几何。
- * 公开可读 —— 源数据本身公开，锁在登录后会让「可核验」变成「请相信」。 */
-app.use('/api/twin', require('./routes/twin'));
-/* 四家保定焚烧厂区的 3D 测绘模型：几何逐栋量自卫星影像，排放绑 CEMS 实测。
- * 与 /api/twin 并存 —— 后者几何曾为派生示意已下线，本路由的数据来源
- * 与限制（高度取工程常见值）在返回体里分开标注，不合并成"全部真实"。 */
+/* 注：原 /api/twin（Climate TRACE / EPA 派生示意几何）已随境外数据清退下线，
+ * 前端 /twin 页已全面切换至下方 /api/plant3d，此处不再挂载废弃路由。 */
+/* 四家保定焚烧脱敏案例的 3D 测绘模型：几何逐栋量自卫星影像，排放绑 CEMS 实测。
+ * 数据来源与限制（高度取工程常见值）在返回体里分开标注，不合并成"全部真实"。 */
 app.use('/api/plant3d', require('./routes/plant3d'));
 /* 真实数据层 + 实时运转：EPA GHGRP 真实设施台账 / 行业基准 / 年度趋势 /
  * 宏观真实序列 / 真实性契约 / 秒级实时快照与 SSE 推送。
@@ -240,8 +238,10 @@ app.use('/api', require('./routes/international'));
 /* ---------------- 静态资源 ---------------- */
 app.use(express.static(config.paths.public, { extensions: ['html'] }));
 
-// SPA 兜底
-app.get(/^\/(?!api\/).*/, (req, res) => {
+// SPA 兜底只服务无扩展名的前端路由。缺失的 JavaScript、图片和探针请求
+// （例如 *.php）必须返回 404，不能被 index.html 伪装成 200。
+app.get(/^\/(?!api\/).*/, (req, res, next) => {
+  if (path.extname(req.path)) return next();
   res.sendFile(path.join(config.paths.public, 'index.html'));
 });
 
@@ -374,8 +374,16 @@ async function warmup() {
     // 联盟链：幂等注册初始成员节点，并把各节点链副本同步到最新高度
     try {
       const cons = require('./services/consortium');
+      const syncReplicas = async () => {
+        try {
+          await cons.syncAll();
+        } catch (e) {
+          console.warn('⚠ 联盟节点副本追赶失败：', e.message);
+        }
+      };
+      setInterval(syncReplicas, 30_000).unref();
       await cons.ensureSeed();
-      await cons.syncAll();
+      await syncReplicas();
       const rs = await cons.replicaStatus();
       console.log('🔗 联盟链已就绪：授权节点 %d 个，副本一致节点 %d/%d',
         rs.nodes.filter((n) => n.status === 'ACTIVE').length, rs.consistentNodes, rs.totalNodes);

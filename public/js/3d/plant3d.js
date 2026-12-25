@@ -902,6 +902,13 @@
         setSelected(null);
         if (typeof opts.onPick === 'function') opts.onPick(null);
       },
+      /** 一键预设视角切换（全景 / 主厂房 / 烟囱排放口） */
+      setPreset(key) {
+        if (key === 'overview') { this.reset(); return true; }
+        if (key === 'main-hall') return this.focus('main-hall');
+        if (key === 'stack') return this.focus('stack-1') || this.focus('stack') || this.focus('stack-2');
+        return this.focus(key);
+      },
       /** 切换热力/素色着色 */
       setColorMode(mode) {
         meshes.forEach((mesh) => {

@@ -11,11 +11,11 @@
          排放绑 cems_cn_hourly 逐小时实测报文。
      v4  本版（2026-11-13）。双模式渲染：
        ① 建筑级模型（优先）：/plant3d/mine 返回 buildingModel.url 时，
-          加载 /data/twin/mainhall.json（恒能保定 v2 样板），由
+          加载 /data/twin/mainhall.json（保定案例 A v2 样板），由
           js/3d/building3d.js 渲染建筑构件级几何 —— 幕墙分格/卸料门/雨棚/
           标识/坡道/烟囱/冷却塔等 60+ 构件，每构件带数据来源标注
           （measured/typical/inferred/simplified），点击构件看来源；
-       ② 体块模型（兜底）：尚无建筑级模型的企业（瑞丰/易州/涞水）
+       ② 体块模型（兜底）：尚无建筑级模型的企业（保定案例 B/C/D）
           沿用 v3 的 plant3d.js 方块渲染，口径不变。
      两种模式不合并口径：页面明示当前用的是哪一种。
 
@@ -258,7 +258,7 @@
             h('span', { class: 'tag' }, '厂区模型归属企业账号'),
             h('h3', {}, '本页展示登录企业自己的厂区模型'),
             h('p', {}, this.deny),
-            h('p', {}, '已有建筑级模型的企业（恒能保定）展示建筑构件级孪生；'
+            h('p', {}, '已有建筑级模型的企业（保定案例 A）展示建筑构件级孪生；'
               + '其余企业展示卫星实测体块模型。几何口径见页面内标注。'),
           ]),
         ]);
@@ -296,8 +296,15 @@
         h('div', { class: 'tw3-wrap' }, [
           h('div', { class: 'tw3-stage' }, [
             h('div', { class: 'tw3-canvas', ref: 'canvasRef' }),
-            building && !this.loading ? h('div', { class: 'tw3-presets' },
-              (scenePresets() || []).map((pr) =>
+            !this.loading && p ? h('div', { class: 'tw3-presets' },
+              (building
+                ? (scenePresets() || [])
+                : [
+                  { key: 'overview', name: '全景视角' },
+                  { key: 'main-hall', name: '主厂房' },
+                  { key: 'stack', name: '烟囱排放口' },
+                ]
+              ).map((pr) =>
                 h('button', {
                   class: this.presetKey === pr.key ? 'on' : '',
                   onClick: () => this.preset(pr.key),
@@ -341,8 +348,13 @@
                     ? '卫星影像量测 + 程序化分割（蓝顶主跨 64×108m 等，可复核）'
                     : '卫星影像逐栋量测（z18，0.4655 m/px）')]),
                   h('div', {}, [h('span', { class: 'w' }, '高度'), '：取该类构筑物工程常见值，非实测']),
+                  h('div', {}, [h('span', { class: 'a' }, '脱敏口径'), '：公开案例编号（', f.code || '—', '），不披露真实厂名']),
                   h('div', {}, [h('span', { class: 'a' }, '排放'), '：CEMS 逐小时实测，',
                     String(d.emission ? d.emission.hours.toLocaleString() : 0), ' 条有效小时']),
+                  d.emission && (d.emission.from || d.emission.to) ? h('div', {}, [
+                    h('span', { class: 'a' }, '数据时段'), '：',
+                    String(d.emission.from || '').slice(0, 10), ' ~ ', String(d.emission.to || '').slice(0, 10),
+                  ]) : null,
                 ]),
               ]),
             ]) : null,

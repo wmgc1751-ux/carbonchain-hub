@@ -118,7 +118,9 @@
             h('div', { class: 'brand-logo', style: 'width:56px;height:29px' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
             h('div', {}, [
               h('h1', {}, '碳链通 · 全国碳排放数据公示大屏'),
-              h('div', { class: 'sub' }, '数据来源：企业自主申报 + 第三方核查机构核证 + 区块链存证 · 面向社会公众开放查询'),
+              /* 数据来源与性质（2026-11-19 终评整改）：链上数字来自权威链可逐块复算；
+               * 业务数字来自自举仿真业务库，如实声明，不冒充真实企业接入（口径同论文表 6-3）。 */
+              h('div', { class: 'sub' }, '数据来源：企业自主申报 + 第三方核查机构核证 + 区块链存证（联盟链权威节点，逐块可复算） · 演示环境：企业与业务数据均为平台自举仿真样本，非真实企业接入'),
             ]),
             h('div', { class: 'flex gap-8', style: 'margin-left:auto' }, [
               h('span', { class: 'chip live' }, [h('x-icon', { name: 'chain', size: 14 }), `链高度 ${c.height}`]),
@@ -153,7 +155,7 @@
           h('div', { class: 'grid g4 mb-16' }, [
             h('x-kpi', { label: `${d.value.reportYear || ''} 年度排放总量`, value: App.fmt.num(k.emissionYtd), unit: 'tCO₂e', icon: 'fire', tone: 'carbon', foot: `已纳入 ${k.reportCount} 份上报单` }),
             h('x-kpi', { label: '核查通过率', value: k.verifiedRate, unit: '%', icon: 'shield', tone: 'sky', foot: '第三方机构核证结论' }),
-            h('x-kpi', { label: '区块高度', value: App.fmt.num(c.height), icon: 'block', tone: 'chain', foot: `${c.totalBlocks} 个区块 · 平均出块 ${c.avgMineTime ? c.avgMineTime + 'ms' : '—'}${c.mineTimeSamples ? `（${c.mineTimeSamples} 个真实出块样本）` : ''}` }),
+            h('x-kpi', { label: '区块高度', value: App.fmt.num(c.height), icon: 'block', tone: 'chain', foot: `${c.totalBlocks} 个区块 · PoA 授权轮值出块` }),
             h('x-kpi', { label: '链上存证总数', value: App.fmt.num(c.totalTxs), unit: '笔', icon: 'chain', tone: 'violet', foot: '核算结果可信存证' }),
           ]),
 

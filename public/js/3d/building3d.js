@@ -5,7 +5,7 @@
      · plant3d.js 按 services/plantGeometry.js 的实测 footprint 画"体块"，
        覆盖保定四家（尚无建筑立面细节）——仍是未建模企业的兜底渲染器；
      · 本文件渲染"建筑级模型"：立面构件级几何（幕墙分格/卸料门/雨棚/
-       标识/勒脚/落水管/坡道/烟囱/冷却塔…），当前只有恒能保定一家，
+       标识/勒脚/落水管/坡道/烟囱/冷却塔…），当前仅保定案例 A 一家，
        由 /plant3d/mine 返回体里的 buildingModel.url 指向
        /data/twin/mainhall.json（tools/model-mainhall.mjs 生成的同一份
        几何，与 GLB 导出同源）。
@@ -31,7 +31,7 @@
     simplified: '简化表达',
   };
 
-  /* 预设机位（名称与页面按钮一致；坐标随恒能保定 v2 布局） */
+  /* 预设机位（名称与页面按钮一致；坐标随保定案例 A v2 布局） */
   const PRESETS = [
     { key: 'overview', name: '鸟瞰全景', pos: [220, 150, 230], tgt: [-8, 12, -20] },
     { key: 'entrance', name: '入口近景', pos: [128, 5.5, -6], tgt: [94, 7, 0] },

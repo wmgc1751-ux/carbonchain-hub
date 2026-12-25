@@ -688,13 +688,15 @@
     setup() {
       injectStyle();
       const picker = useEntPicker();
-      const year = ref(new Date().getFullYear());
+      const curYear = new Date().getFullYear();
+      const years = [curYear, curYear - 1, curYear - 2];
+      const year = ref(curYear);
       const st = ref(null);
       const list = ref([]);
       const busy = ref(false);
       const err = ref('');
 
-      async function load() {
+      async function load(autoFallback = false) {
         if (!picker.entId.value) return;
         err.value = '';
         try {
@@ -702,6 +704,19 @@
             App.API.get('/settlement/surrender/status', { entId: picker.entId.value, year: year.value }),
             App.API.get('/settlement/surrender', { entId: picker.entId.value, year: year.value }).catch(() => ({ items: [] })),
           ]);
+          if (autoFallback && year.value === curYear && s && s.assessment && s.assessment.state === 'NO_BASIS') {
+            const prevY = curYear - 1;
+            const [sPrev, lPrev] = await Promise.all([
+              App.API.get('/settlement/surrender/status', { entId: picker.entId.value, year: prevY }).catch(() => null),
+              App.API.get('/settlement/surrender', { entId: picker.entId.value, year: prevY }).catch(() => ({ items: [] })),
+            ]);
+            if (sPrev && sPrev.assessment && sPrev.assessment.state !== 'NO_BASIS') {
+              year.value = prevY;
+              st.value = sPrev;
+              list.value = (lPrev && lPrev.items) || [];
+              return;
+            }
+          }
           st.value = s; list.value = (l && l.items) || [];
         } catch (e) { err.value = e.message; st.value = null; }
       }
@@ -735,16 +750,24 @@
         finally { busy.value = false; }
       }
 
-      onMounted(async () => { await picker.loadEnts(); await load(); });
-      watch(() => picker.entId.value, load);
+      onMounted(async () => { await picker.loadEnts(); await load(true); });
+      watch(() => picker.entId.value, () => load(true));
 
       return () => h('x-page', {
         title: '履约与清缴',
         desc: '碳市场闭环的最后一环：核定排放 → 扣抵销 → 应缴配额 → 实际清缴 → 出具凭证 → 上链存证。配额若不消耗，碳价就没有意义。',
       }, {
-        actions: () => [entSelect(picker),
+        actions: () => [
+          entSelect(picker),
+          h('select', {
+            class: 'inp sm',
+            style: 'width:104px',
+            value: year.value,
+            onChange: (e) => { year.value = Number(e.target.value); load(false); },
+          }, years.map((y) => h('option', { value: y }, `${y} 年度`))),
           h('button', { class: 'btn sm', onClick: prepare, disabled: busy.value }, '生成清缴单'),
-          h('button', { class: 'btn sm primary', onClick: execute, disabled: busy.value }, '执行清缴')],
+          h('button', { class: 'btn sm primary', onClick: execute, disabled: busy.value }, '执行清缴'),
+        ],
         default: () => {
           if (err.value) return h('div', { class: 'card' }, [h('div', { class: 'card-body' }, [h('div', { class: 'mrv-bad' }, err.value)])]);
           if (!st.value) return h('div', { class: 'card' }, [h('div', { class: 'card-body' }, '加载中…')]);

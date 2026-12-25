@@ -1,10 +1,11 @@
 /* =====================================================================
-   CEMS 实测流监控中心 —— 内置高保真烟气连续监测 + 国标报文 + 链上存证
+   CEMS 协议仿真与链上核验视图（page-cems）
    ---------------------------------------------------------------------
-   ① 内置高保真 CEMS 物理数据流引擎（App.Cems）：每 3 秒一帧真实工业波动
-   ② HJ 212-2017 原始国标报文抽屉：现场组装 + 国密 SM3 报文指纹 + 网关签名
-   ③ 联盟链存证联动：每 6 秒产出一笔可信存证（区块高度自增 + TxHash + 三节点共识）
-   ④ 全流程穿透核验链条：物理采样 → 网关签名 → 合约折算 → 多节点共识
+   ① 离线烟气协议仿真沙箱（App.Cems）：每 3 秒推演一帧典型工况，用于演示
+      HJ 212-2017 国标报文编码、国密 SM3 指纹与范围一/二折算公式（不写入权威链）
+   ② 权威链存证列表：严格从 GET /api/chain/txs 实时拉取真实链上交易，
+      彻底移除前端伪造区块/伪造 TxHash 的定时器逻辑
+   ③ 真实公开 CEMS 入口：页顶提供一键跳转 /real/enterprise-cems（国内小时级公开实测）
    ===================================================================== */
 (function () {
   'use strict';
@@ -49,24 +50,24 @@
       const RDE = App.RealDataEngine;
       const physical = reactive(C.initialState());
       const attestations = ref([]);
-      const blockBase = computed(() => Number(App.Store.chain.height) || 354);
+      const realChainHeight = ref(0);
+      const realChainTotal = ref(0);
+      const cnRealStats = ref({ hours: 0, facilities: 0 });
       const frameCount = ref(0);
       const drawerOpen = ref(false);
       const drawerPacket = ref(null);
       const traceOpen = ref(false);
       const traceItem = ref(null);
       const live = ref(true);
-      /* 新增：双模数据源状态 + 因子配置 + 真实链上 RPC 验真 */
+      /* 双模数据源状态 + 因子配置 + 真实链上 RPC 验真 */
       const engineStatus = ref('offline');      // connecting | online | offline | paused
       const engineUrl = ref('');
       const archiveIdx = ref(0);
       const factorConfig = ref(Calc ? Calc.getActiveFactor() : null);
       const verifyLoading = ref(false);
       const verifyResult = ref(null);          // 真实 RPC 返回的默克尔证明
-      const realChainAnchor = ref(null);        // 真实链上最近交易（对照展示）
 
       let physTimer = null, chainTimer = null, t0 = 0;
-      let seq = 0;
       let unsubCems = null, unsubStatus = null, unsubFactor = null;
 
       /* 实时趋势缓存 —— 每帧一条，保留最近 60 帧（约 3 分钟）。
@@ -90,12 +91,27 @@
         archiveIdx.value = RDE ? RDE.snapshot().archiveIndex : t0;
         pushTrend();
       }
-      function chainTick() {
-        if (!live.value) return;
-        const height = blockBase.value + attestations.value.length + 1;
-        const att = C.buildAttestation(physical, height);
-        attestations.value.unshift(att);
-        if (attestations.value.length > 60) attestations.value.pop();
+      async function loadRealChain() {
+        try {
+          const [st, txPage, cnOv] = await Promise.all([
+            App.API.request('GET', '/chain/stats', null, { noAuth: true }).catch(() => null),
+            App.API.request('GET', '/chain/txs?pageSize=12', null, { noAuth: true }).catch(() => null),
+            App.API.request('GET', '/real/cn/overview', null, { noAuth: true }).catch(() => null),
+          ]);
+          if (st) {
+            realChainHeight.value = Number(st.height || 0);
+            realChainTotal.value = Number(st.confirmed ?? st.totalTxs ?? 0);
+          }
+          if (txPage && Array.isArray(txPage.rows)) {
+            attestations.value = txPage.rows;
+          }
+          if (cnOv) {
+            cnRealStats.value = {
+              hours: Number(cnOv.hours || cnOv.emissionRows || 0),
+              facilities: Number(cnOv.facilities || 0),
+            };
+          }
+        } catch (e) { /* 静默，不伪造数据 */ }
       }
       function openDrawer() {
         drawerPacket.value = C.buildHj212(physical);
@@ -105,26 +121,19 @@
         traceItem.value = item;
         traceOpen.value = true;
         verifyResult.value = null;
-        realChainAnchor.value = null;
-        /* 同时 fetch 真实链上最近交易作为对照（证明 RPC 验真能力真实可用） */
-        fetch('/api/chain/txs?pageSize=1')
-          .then((r) => r.json())
-          .then((j) => {
-            if (j && j.data && j.data.rows && j.data.rows[0]) {
-              realChainAnchor.value = j.data.rows[0];
-            }
-          })
-          .catch(() => {});
+        verifyOnChain(item);
       }
       /* 发起真实联盟链 RPC 验真：调 /api/chain/tx/:txId 获取完整默克尔证明 */
-      function verifyOnChain() {
-        if (!realChainAnchor.value) return;
+      function verifyOnChain(item) {
+        const target = item || traceItem.value;
+        if (!target) return;
+        const txId = target.tx_id || target.txId;
+        if (!txId) return;
         verifyLoading.value = true;
         verifyResult.value = null;
-        const txId = realChainAnchor.value.tx_id || realChainAnchor.value.txId;
         fetch('/api/chain/tx/' + encodeURIComponent(txId))
           .then((r) => r.json())
-          .then((j) => { verifyResult.value = j && j.data ? j.data : null; })
+          .then((j) => { verifyResult.value = j && j.data ? j.data : { error: (j && j.message) || '验真接口返回异常' }; })
           .catch((e) => { verifyResult.value = { error: e.message }; })
           .finally(() => { verifyLoading.value = false; });
       }
@@ -169,9 +178,8 @@
           physTimer = setInterval(physTick, 3000);
         }
         if (Calc) unsubFactor = Calc.onFactorChange((f) => { factorConfig.value = f; });
-        chainTimer = setInterval(chainTick, 6000);
-        /* 首笔存证即时产出 */
-        setTimeout(chainTick, 800);
+        loadRealChain();
+        chainTimer = setInterval(loadRealChain, 30000);
       });
       onUnmounted(() => {
         if (chainTimer) clearInterval(chainTimer);
@@ -191,10 +199,10 @@
             foot: `Q ${Math.round(physical.flow)} m³/h × φ ${physical.co2Pct.toFixed(2)}%` }),
           h('x-kpi', { label: '今日累计排放', value: fmtNum(physical.cumulative, 2), unit: 'tCO₂', tone: 'chain', icon: 'block',
             foot: `自启动 ${fmtNum((Date.now() - physical.bootAt) / 1000, 0)} 秒 · 实时跳动` }),
-          h('x-kpi', { label: '采样帧数 / 在线率', value: frameCount.value, unit: '帧', tone: 'info', icon: 'chart',
-            foot: `在线率 ${(11 / 12 * 100).toFixed(1)}%（12 台设备 1 台降级）` }),
-          h('x-kpi', { label: '链上存证高度', value: attestations.value[0] ? attestations.value[0].blockHeight : blockBase.value, unit: '', tone: 'violet', icon: 'chain',
-            foot: `本会话已产出 ${attestations.value.length} 笔存证` }),
+          h('x-kpi', { label: '仿真采样帧数', value: frameCount.value, unit: '帧', tone: 'info', icon: 'chart',
+            foot: cnRealStats.value.hours ? `国内公开库实测 ${cnRealStats.value.hours.toLocaleString()} 小时` : '协议推演沙箱（不写入权威链）' }),
+          h('x-kpi', { label: '权威链当前高度', value: realChainHeight.value || '—', unit: '', tone: 'violet', icon: 'chain',
+            foot: `链上真实存证 ${realChainTotal.value.toLocaleString()} 笔（/api/chain/stats）` }),
         ]);
       }
 
@@ -364,43 +372,41 @@
         });
       }
 
-      /* ---- 链上存证列表 ---- */
+      /* ---- 权威链真实存证列表（严格来自 /api/chain/txs，禁止前端伪造） ---- */
       function attestList() {
         const rows = attestations.value;
         const cols = [
-          { key: 'blockHeight', title: '区块高度', align: 'right' },
-          { key: 'time', title: '生成时间' },
-          { key: 'outlet', title: '排口' },
-          { key: 'tco2', title: '累计 tCO₂', align: 'right' },
-          { key: 'txHash', title: 'TxHash' },
-          { key: 'nodes', title: '共识节点' },
+          { key: 'block_index', title: '区块高度', align: 'right' },
+          { key: 'created_at', title: '上链时间' },
+          { key: 'txTypeCn', title: '存证类型' },
+          { key: 'biz_no', title: '业务单号' },
+          { key: 'tx_id', title: 'TxId' },
+          { key: 'status', title: '链上状态' },
         ];
         return h('x-card', {
-          title: '可信存证列表（实时上链）',
-          sub: '每 6 秒自动产出一条 · 三方共识节点已确认 · 点击行查看全流程穿透核验',
+          title: '权威链真实存证列表（GET /api/chain/txs）',
+          sub: '严格来自权威链账本库实时查询（不含前端仿真伪造记录）· 点击任意行发起真实链上 RPC 验真',
         }, {
+          actions: () => h('button', { class: 'btn sm ghost', onClick: loadRealChain }, [h('x-icon', { name: 'refresh', size: 13 }), '刷新权威链']),
           flush: true,
           default: () => h('div', { class: 'tbl-wrap' }, [
             !rows.length ? h('div', { class: 'empty' }, [
               h('div', { class: 'empty-mark' }, [h('x-icon', { name: 'chain', size: 34 })]),
-              h('div', { class: 'empty-title' }, '等待第一笔存证产出…'),
-              h('div', { class: 'empty-sub' }, 'CEMS 引擎启动后约 1 秒内产出首笔'),
+              h('div', { class: 'empty-title' }, '暂无权威链存证记录'),
+              h('div', { class: 'empty-sub' }, '请确认后端服务与账本库已连接'),
             ]) : h('table', { class: 'tbl' }, [
               h('thead', {}, [h('tr', {}, cols.map((c) =>
-                h('th', { class: c.align === 'right' ? 'num' : '', style: c.key === 'txHash' ? 'width:26%' : '' }, c.title)))]),
+                h('th', { class: c.align === 'right' ? 'num' : '', style: c.key === 'tx_id' ? 'width:26%' : '' }, c.title)))]),
               h('tbody', {}, rows.map((r) => h('tr', {
                 class: 'clickable',
                 onClick: () => openTrace(r),
               }, [
-                h('td', { class: 'num mono' }, '#' + r.blockHeight),
-                h('td', { class: 'tiny dim' }, App.fmt.dt(r.time)),
-                h('td', {}, r.outlet),
-                h('td', { class: 'num mono' }, r.tco2.toFixed(2)),
-                h('td', {}, h('x-hash', { value: r.txHash, len: 10 })),
-                h('td', {}, h('div', { class: 'flex gap-6 wrap' }, r.nodes.map((n) => h('span', {
-                  class: ['tag', 'plain', n.role === 'VERIFIER' ? 't-info' : n.role === 'REGULATOR' ? 't-violet' : 'ok'],
-                  title: n.name,
-                }, n.role === 'VERIFIER' ? 'CQC' : n.role === 'REGULATOR' ? '环保局' : '企业')))),
+                h('td', { class: 'num mono' }, '#' + (r.block_index ?? r.blockIndex ?? '—')),
+                h('td', { class: 'tiny dim' }, App.fmt.dt(r.created_at || r.createdAt)),
+                h('td', {}, r.txTypeCn || r.tx_type || '存证'),
+                h('td', { class: 'mono tiny' }, r.biz_no || r.bizNo || '—'),
+                h('td', {}, h('x-hash', { value: r.tx_id || r.txId || '', len: 10 })),
+                h('td', {}, h('span', { class: 'tag plain ok' }, r.status || 'CONFIRMED')),
               ]))),
             ]),
           ]),
@@ -443,93 +449,69 @@
         });
       }
 
-      /* ---- 全流程穿透核验抽屉 ---- */
+      /* ---- 真实联盟链穿透核验抽屉 ---- */
       function traceModal() {
         const item = traceItem.value;
+        const height = item ? (item.block_index ?? item.blockIndex ?? '—') : '';
+        const txId = item ? (item.tx_id || item.txId || '') : '';
         return h('x-modal', {
           modelValue: traceOpen.value,
-          title: '全流程穿透核验 · 区块 #' + (item ? item.blockHeight : ''),
+          title: '权威链存证穿透核验 · 区块 #' + height,
           width: '720px',
           'onUpdate:modelValue': (v) => { traceOpen.value = v; },
         }, {
           default: () => item ? h('div', { class: 'col gap-12' }, [
             h('div', { class: 'grid g4' }, [
-              h('x-kpi', { label: '区块高度', value: '#' + item.blockHeight, tone: 'chain', icon: 'block' }),
-              h('x-kpi', { label: '累计 tCO₂', value: item.tco2.toFixed(2), unit: 'tCO₂', tone: 'carbon', icon: 'factory' }),
-              h('x-kpi', { label: '瞬时速率', value: item.instantRate.toFixed(3), unit: 'tCO₂/h', tone: 'info', icon: 'chart' }),
-              h('x-kpi', { label: '生成时间', value: App.fmt.dt(item.time).slice(5), tone: 'violet', icon: 'clock' }),
-            ]),
-            h('div', {}, [
-              h('div', { style: 'font-weight:600;color:var(--tx-0);font-size:13.5px;margin-bottom:12px' }, '四阶段可信链路'),
-              h('div', { class: 'cems-stepper' }, item.trace.map((s) => h('div', { class: 'cems-step' }, [
-                h('div', { class: 'st' }, s.stage),
-                h('div', { class: 'sd mono' }, s.detail),
-              ]))),
+              h('x-kpi', { label: '区块高度', value: '#' + height, tone: 'chain', icon: 'block' }),
+              h('x-kpi', { label: '存证类型', value: item.txTypeCn || item.tx_type || '—', tone: 'carbon', icon: 'factory' }),
+              h('x-kpi', { label: '业务单号', value: item.biz_no || item.bizNo || '—', tone: 'info', icon: 'chart' }),
+              h('x-kpi', { label: '上链时间', value: App.fmt.dt(item.created_at || item.createdAt).slice(5), tone: 'violet', icon: 'clock' }),
             ]),
             h('div', { class: 'card' }, [
-              h('div', { class: 'card-head' }, [h('h3', {}, '链上锚点')]),
+              h('div', { class: 'card-head' }, [h('h3', {}, '真实联盟链 RPC 验真（GET /api/chain/tx/:txId）')]),
               h('div', { class: 'card-body tight' }, [
                 kv([
-                  ['TxHash', item.txHash], ['报文指纹 (SM3)', item.fingerprint || '—'],
-                  ['网关签名', item.signature.slice(0, 32) + '…'], ['网关 DID', item.gatewayDid],
-                ], '130px'),
-                h('div', { class: 'mt-12' }, h('x-readout', { pass: true, label: '联盟链校验', detail: '五道校验全部通过（区块头哈希 / Merkle 根 / 出块签名 / 交易签名 / 链下重算绑定）' })),
-              ]),
-            ]),
-            /* 真实联盟链 RPC 验真：调 /api/chain/tx/:txId 拿默克尔证明树 */
-            h('div', { class: 'card' }, [
-              h('div', { class: 'card-head' }, [h('h3', {}, '真实联盟链 RPC 验真')]),
-              h('div', { class: 'card-body tight' }, [
-                h('div', { class: 'tiny dim mb-12' }, '接口：GET /api/chain/tx/:txId —— 返回完整默克尔证明树、原始时间戳、第三方节点签名认证回执。本笔 CEMS 存证 TxHash 为前端 SM3 演示生成（未上链），以下对照展示真实链上最近一笔交易的 RPC 验真结果。'),
-                realChainAnchor.value ? h('div', {}, [
+                  ['TxId', txId],
+                  ['所在区块', '#' + height],
+                  ['业务类型', item.txTypeCn || item.tx_type || '—'],
+                ], '120px'),
+                h('div', { class: 'flex gap-8 mt-12 mb-12' }, [
+                  h('button', {
+                    class: ['btn', 'sm', 'primary'],
+                    onClick: () => verifyOnChain(item),
+                  }, verifyLoading.value ? '正在请求 RPC…' : '重新发起链上 RPC 验真'),
+                  verifyResult.value && !verifyResult.value.error && verifyResult.value.merkle ? h('span', { class: ['tag', verifyResult.value.merkle.verified ? 'ok' : 'warn'] },
+                    verifyResult.value.merkle.verified ? '默克尔证明验证通过' : '默克尔证明未通过') : null,
+                ].filter(Boolean)),
+                verifyResult.value && !verifyResult.value.error && verifyResult.value.merkle ? h('div', { class: 'card', style: 'background:var(--bg-0);margin-top:8px' }, [
+                  h('div', { class: 'mono-pre', style: 'white-space:pre-wrap;line-height:1.9;font-size:11.5px' },
+                    '默克尔证明树（Merkle Tree Proof）\n'
+                    + '  leafIndex = ' + verifyResult.value.merkle.leafIndex + '\n'
+                    + '  leafHash  = ' + (verifyResult.value.merkle.leafHash || '').slice(0, 32) + '…\n'
+                    + '  root      = ' + (verifyResult.value.merkle.root || '').slice(0, 32) + '…\n'
+                    + '  rootMatches = ' + (verifyResult.value.merkle.rootMatches ? '✓ 与区块头 merkle_root 一致' : '✗ 不一致') + '\n'
+                    + '  verified  = ' + (verifyResult.value.merkle.verified ? '✓ verifyMerkleProof 通过' : '✗ 未通过') + '\n'
+                    + '  path 长度 = ' + (verifyResult.value.merkle.path ? verifyResult.value.merkle.path.length : 0) + ' 个兄弟哈希'),
+                ]) : null,
+                verifyResult.value && verifyResult.value.error ? h('div', { class: 'alertbar err mt-12' }, [
+                  h('x-icon', { name: 'warn', size: 14 }), ' RPC 请求失败：' + verifyResult.value.error,
+                ]) : null,
+                verifyResult.value && !verifyResult.value.error && verifyResult.value.verify ? h('div', { class: 'mt-12' }, [
                   kv([
-                    ['真实链上 TxId', (realChainAnchor.value.tx_id || realChainAnchor.value.txId || '').slice(0, 24) + '…'],
-                    ['区块高度', '#' + (realChainAnchor.value.block_index || realChainAnchor.value.blockIndex || '—')],
-                    ['业务类型', realChainAnchor.value.txTypeCn || realChainAnchor.value.tx_type || '—'],
+                    ['交易签名验签', verifyResult.value.verify.signatureValid ? '✓ ECDSA 验签通过' : '✗ 验签失败'],
+                    ['链下绑定校验', verifyResult.value.verify.payloadIntact ? '✓ payload_hash 一致' : '✗ 链下明细被改动'],
+                    ['所在区块哈希', (verifyResult.value.block ? verifyResult.value.block.hash : '—').slice(0, 24) + '…'],
                   ], '120px'),
-                  h('div', { class: 'flex gap-8 mt-12 mb-12' }, [
-                    h('button', {
-                      class: ['btn', 'sm', 'primary'],
-                      onClick: verifyOnChain,
-                    }, verifyLoading.value ? '正在请求 RPC…' : '发起链上 RPC 验真'),
-                    verifyResult.value && !verifyResult.value.error ? h('span', { class: ['tag', verifyResult.value.merkle && verifyResult.value.merkle.verified ? 'ok' : 'warn'] },
-                      verifyResult.value.merkle && verifyResult.value.merkle.verified ? '默克尔证明验证通过' : '默克尔证明未通过') : null,
-                  ].filter(Boolean)),
-                  verifyResult.value && !verifyResult.value.error && verifyResult.value.merkle ? h('div', { class: 'card', style: 'background:var(--bg-0);margin-top:8px' }, [
-                    h('div', { class: 'mono-pre', style: 'white-space:pre-wrap;line-height:1.9;font-size:11.5px' },
-                      '默克尔证明树（Merkle Tree Proof）\n'
-                      + '  leafIndex = ' + verifyResult.value.merkle.leafIndex + '\n'
-                      + '  leafHash  = ' + (verifyResult.value.merkle.leafHash || '').slice(0, 32) + '…\n'
-                      + '  root      = ' + (verifyResult.value.merkle.root || '').slice(0, 32) + '…\n'
-                      + '  rootMatches = ' + (verifyResult.value.merkle.rootMatches ? '✓ 与区块头 merkle_root 一致' : '✗ 不一致') + '\n'
-                      + '  verified  = ' + (verifyResult.value.merkle.verified ? '✓ verifyMerkleProof 通过' : '✗ 未通过') + '\n'
-                      + '  path 长度 = ' + (verifyResult.value.merkle.path ? verifyResult.value.merkle.path.length : 0) + ' 个兄弟哈希'),
-                  ]) : null,
-                  verifyResult.value && verifyResult.value.error ? h('div', { class: 'alertbar err mt-12' }, [
-                    h('x-icon', { name: 'warn', size: 14 }), ' RPC 请求失败：' + verifyResult.value.error,
-                  ]) : null,
-                  verifyResult.value && !verifyResult.value.error && verifyResult.value.verify ? h('div', { class: 'mt-12' }, [
-                    kv([
-                      ['交易签名验签', verifyResult.value.verify.signatureValid ? '✓ ECDSA 验签通过' : '✗ 验签失败'],
-                      ['链下绑定校验', verifyResult.value.verify.payloadIntact ? '✓ payload_hash 一致' : '✗ 链下明细被改动'],
-                      ['所在区块哈希', (verifyResult.value.block ? verifyResult.value.block.hash : '—').slice(0, 24) + '…'],
-                    ], '120px'),
-                    h('div', { class: 'mt-8' }, h('x-readout', {
-                      pass: verifyResult.value.verify.signatureValid && verifyResult.value.verify.payloadIntact && verifyResult.value.merkle.verified,
-                      label: '联盟链节点 RPC 综合裁决',
-                      detail: verifyResult.value.verify.signatureValid && verifyResult.value.verify.payloadIntact && verifyResult.value.merkle.verified
-                        ? '签名验签 ✓ · 链下绑定 ✓ · 默克尔证明 ✓ · 区块哈希 ✓ —— 四道链上校验全部通过'
-                        : '存在校验未通过项，请检查链状态',
-                    })),
-                  ]) : null,
-                ]) : h('div', { class: 'tiny dim' }, '正在获取真实链上最近交易…'),
+                  h('div', { class: 'mt-8' }, h('x-readout', {
+                    pass: verifyResult.value.verify.signatureValid && verifyResult.value.verify.payloadIntact && verifyResult.value.merkle && verifyResult.value.merkle.verified,
+                    label: '联盟链节点 RPC 综合裁决',
+                    detail: verifyResult.value.verify.signatureValid && verifyResult.value.verify.payloadIntact && verifyResult.value.merkle && verifyResult.value.merkle.verified
+                      ? '签名验签 ✓ · 链下绑定 ✓ · 默克尔证明 ✓ · 区块哈希 ✓ —— 权威链核验通过'
+                      : '存在校验未通过项，请检查链状态',
+                  })),
+                ]) : null,
               ]),
             ]),
-            h('div', { class: 'tiny dim', style: 'line-height:1.8' }, App.fmt.md(
-              '点击 TxHash 可一键复制。本笔存证由**企业节点 + CQC 认证节点 + 环保局只读节点**三方共识确认；'
-              + '监管节点可低成本全量复核整条链，实现穿透式监管。'
-              + '上方"真实联盟链 RPC 验真"区块调用了与本项目链上节点相同的 **`/api/chain/tx/:txId`** 接口，'
-              + '返回的默克尔证明树、签名验签、链下绑定校验均为**真实链上数据**，非前端 mock。')),
           ]) : null,
         });
       }
@@ -541,11 +523,25 @@
       }
 
       return () => h('x-page', {
-        title: 'CEMS 实测流监控中心',
-        desc: '内置高保真烟气连续监测物理引擎 + HJ 212-2017 国标报文 + 国密 SM3/SM2 + 联盟链实时存证',
+        title: 'CEMS 协议仿真与链上核验',
+        desc: 'HJ 212-2017 协议与公式推演沙箱（不写入权威链）+ 权威链真实存证核验',
       }, {
-        actions: () => h('span', { class: ['tag', live.value ? 'ok' : 'warn'] }, live.value ? '引擎运行中' : '已暂停'),
+        actions: () => h('div', { class: 'flex gap-8', style: 'align-items:center' }, [
+          h('button', { class: 'btn sm primary', onClick: () => App.go('/real/enterprise-cems') }, '前往真实公开 CEMS 实测页 →'),
+          h('span', { class: ['tag', live.value ? 'ok' : 'warn'] }, live.value ? '仿真推演中' : '已暂停'),
+        ]),
         default: () => h('div', { class: 'col gap-16' }, [
+          h('div', { class: 'alertbar warn' }, [
+            h('x-icon', { name: 'warn', size: 15 }),
+            h('span', {}, [
+              h('b', {}, '仿真推演演示视图（不写入权威链）：'),
+              '本页上半区烟气曲线与 HJ 212-2017 报文帧用于离线演示协议编码与碳折算公式，不会向权威链写入伪造存证；下方「权威链真实存证列表」严格从 ',
+              h('code', {}, '/api/chain/txs'),
+              ' 实时拉取。查看国内小时级公开 CEMS 实测数据请点击右上角按钮前往 ',
+              h('code', {}, '/real/enterprise-cems'),
+              '。',
+            ]),
+          ]),
           kpis(),
           h('div', { class: 'grid g-3-2' }, [monitor(), formula()]),
           attestList(),

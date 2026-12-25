@@ -186,11 +186,11 @@
       caveat: '这是**范围二口径**的全国电网平均排放因子，与"区域电网基准线排放因子（OM/BM）"'
         + '和"电力碳足迹因子（生命周期）"是三种不同口径，不可混用。',
     },
-    NATURAL_GAS: { key: 'NATURAL_GAS', cn: '天然气', value: _fNG.value, unit: _fNG.unit, scope: '范围一', cite: _fNG.cite, traceLevel: _fNG.traceLevel, src: 'GB/T 46053-2025 附录A + 《省级温室气体清单编制指南(试行)》' },
-    RAW_COAL: { key: 'RAW_COAL', cn: '原煤', value: _fCoal.value, unit: _fCoal.unit, scope: '范围一', cite: _fCoal.cite, traceLevel: _fCoal.traceLevel, src: 'GB/T 46053-2025 附录A + 《省级温室气体清单编制指南(试行)》' },
-    COKE: { key: 'COKE', cn: '焦炭', value: _fCoke.value, unit: _fCoke.unit, scope: '范围一', cite: _fCoke.cite, traceLevel: _fCoke.traceLevel, src: 'GB/T 46053-2025 附录A + 《省级温室气体清单编制指南(试行)》' },
-    DIESEL: { key: 'DIESEL', cn: '柴油', value: _fDiesel.value, unit: _fDiesel.unit, scope: '范围一', cite: _fDiesel.cite, traceLevel: _fDiesel.traceLevel, src: 'GB/T 46053-2025 附录A（低位发热量取自《中国能源统计年鉴2023》）' },
-    FUEL_OIL: { key: 'FUEL_OIL', cn: '燃料油', value: _fFuelOil.value, unit: _fFuelOil.unit, scope: '范围一', cite: _fFuelOil.cite, traceLevel: _fFuelOil.traceLevel, src: 'GB/T 46053-2025 附录A（低位发热量取自《中国能源统计年鉴2023》）' },
+    NATURAL_GAS: { key: 'NATURAL_GAS', cn: '天然气', value: _fNG.value, unit: _fNG.unit, scope: '范围一', cite: _fNG.cite, traceLevel: _fNG.traceLevel, src: 'GB/T 32150-2025 + 《省级温室气体清单编制指南(试行)》 + 《中国能源统计年鉴2023》' },
+    RAW_COAL: { key: 'RAW_COAL', cn: '原煤', value: _fCoal.value, unit: _fCoal.unit, scope: '范围一', cite: _fCoal.cite, traceLevel: _fCoal.traceLevel, src: 'GB/T 32150-2025 + 《省级温室气体清单编制指南(试行)》 + 《中国能源统计年鉴2023》' },
+    COKE: { key: 'COKE', cn: '焦炭', value: _fCoke.value, unit: _fCoke.unit, scope: '范围一', cite: _fCoke.cite, traceLevel: _fCoke.traceLevel, src: 'GB/T 32150-2025 + 《省级温室气体清单编制指南(试行)》 + 《中国能源统计年鉴2023》' },
+    DIESEL: { key: 'DIESEL', cn: '柴油', value: _fDiesel.value, unit: _fDiesel.unit, scope: '范围一', cite: _fDiesel.cite, traceLevel: _fDiesel.traceLevel, src: 'GB/T 32150-2025 + 《省级温室气体清单编制指南(试行)》 + 《中国能源统计年鉴2023》' },
+    FUEL_OIL: { key: 'FUEL_OIL', cn: '燃料油', value: _fFuelOil.value, unit: _fFuelOil.unit, scope: '范围一', cite: _fFuelOil.cite, traceLevel: _fFuelOil.traceLevel, src: 'GB/T 32150-2025 + 《省级温室气体清单编制指南(试行)》 + 《中国能源统计年鉴2023》' },
     STEAM: {
       key: 'STEAM', cn: '外购热力（蒸汽折算）', value: 0.1100, unit: 'tCO₂/GJ', scope: '范围二',
       cite: null, traceLevel: 'C',

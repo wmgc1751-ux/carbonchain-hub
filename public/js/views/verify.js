@@ -984,23 +984,23 @@
                 ]),
               ])]),
             }),
-            h('x-card', { title: '共识机制：PoA（本平台）vs PoW（公有链）', sub: '联盟链用实名可追责换取工业场景所需的吞吐与确定性时延' }, {
+            h('x-card', { title: '共识机制：PoA（本平台）vs PoW（公有链）', sub: '离线纯内存微基准对比（不推算线上并发 TPS，口径同论文表 7-2）' }, {
               default: () => h('div', {}, [
                 h('x-chart', { option: benchBlockOption.value, height: 'h240' }),
                 h('div', { class: 'grid g2 mt-16' }, [
-                  kpi({ label: 'PoA 出块', value: bp.poa.msPerBlock, unit: 'ms/块', tone: 'ok', icon: 'chain', foot: `${App.fmt.num(bp.poa.tps)} TPS（${bp.txPerBlock} 交易/块）` }),
-                  kpi({ label: 'PoW 难度 4 出块', value: bp.powComparison[3].avgMineMs, unit: 'ms/块', tone: 'warn', icon: 'alert', foot: `期望尝试 ${App.fmt.num(bp.powComparison[3].avgAttempts)} 次` }),
+                  kpi({ label: 'PoA 离线计算基准', value: bp.poa.msPerBlock, unit: 'ms/块', tone: 'ok', icon: 'chain', foot: `纯内存微基准（${bp.txPerBlock} 交易/块，不推算线上 TPS）` }),
+                  kpi({ label: 'PoW 难度 4 对比', value: bp.powComparison[3].avgMineMs, unit: 'ms/块', tone: 'warn', icon: 'alert', foot: `期望尝试 ${App.fmt.num(bp.powComparison[3].avgAttempts)} 次` }),
                 ]),
                 h('div', { class: 'tiny dim mt-16', style: 'line-height:1.85' }, App.fmt.md(bp.powNote)),
               ]),
             }),
           ]),
 
-          h('x-card', { title: '全链构建与校验（1000 块 × 10 交易 = 10,000 笔存证）', sub: '构建 = 逐笔签名 + Merkle 建根 + 出块签名；校验 = 全量重算' }, {
+          h('x-card', { title: '全链构建与校验（1000 块 × 10 交易 = 10,000 笔存证）', sub: '离线纯内存微基准：构建 = 逐笔签名 + Merkle 建根 + 出块签名；校验 = 全量重算（不推算线上 TPS）' }, {
             default: () => h('div', {}, [
               h('div', { class: 'grid g4 mb-16' }, [
                 kpi({ label: '数据规模', value: App.fmt.num(ch.txTotal) + ' 笔', unit: '', tone: 'info', icon: 'db', foot: App.fmt.bytes(ch.totalSizeBytes) }),
-                kpi({ label: '构建吞吐', value: App.fmt.num(ch.build.tps), unit: 'TPS', tone: 'chain', icon: 'trade', foot: `${ch.build.msPerBlock} ms/块` }),
+                kpi({ label: '离线构建速率', value: App.fmt.num(ch.build.tps), unit: '笔/秒', tone: 'chain', icon: 'trade', foot: `纯内存微基准（${ch.build.msPerBlock} ms/块，非线上 TPS）` }),
                 kpi({ label: '全链校验吞吐', value: App.fmt.num(ch.verify.blocksPerSec), unit: '块/秒', tone: 'violet', icon: 'verify', foot: `${App.fmt.num(ch.verify.txSigVerified)} 笔验签 + ${App.fmt.num(ch.verify.txPayloadBindingChecked)} 笔链下重算绑定` }),
                 kpi({ label: '检出错误', value: ch.verify.errorsFound, unit: '个', tone: ch.verify.pass ? 'ok' : 'err', icon: 'shield', foot: ch.verify.pass ? '校验通过（零错误）' : '存在异常' }),
               ]),
@@ -1321,11 +1321,12 @@
               const rd = t.realData || {};
               return h('div', { class: 'col gap-8' }, [
                 h('div', { class: 'grid g4 mb-16' }, [
-                  kpi({ label: '真实接入批次', value: rd.realBatches === null || rd.realBatches === undefined ? '—' : rd.realBatches, unit: '批', tone: rd.realBatches > 0 ? 'ok' : 'warn', icon: 'db', foot: 'batch_no 以 RCEMS- 开头' }),
-                  kpi({ label: '真实读数', value: rd.realReadings === null || rd.realReadings === undefined ? '—' : rd.realReadings, unit: '条', tone: rd.realReadings > 0 ? 'ok' : 'warn', icon: 'iot' }),
+                  kpi({ label: '设备直报批次', value: rd.realBatches === null || rd.realBatches === undefined ? '—' : rd.realBatches, unit: '批', tone: rd.realBatches > 0 ? 'ok' : 'warn', icon: 'db', foot: 'batch_no 以 RCEMS- 开头' }),
+                  kpi({ label: '设备直报读数', value: rd.realReadings === null || rd.realReadings === undefined ? '—' : rd.realReadings, unit: '条', tone: rd.realReadings > 0 ? 'ok' : 'warn', icon: 'iot' }),
                   kpi({ label: '模拟读数', value: rd.modeledReadings === null || rd.modeledReadings === undefined ? '—' : rd.modeledReadings, unit: '条', tone: 'info', icon: 'alert', foot: '平台自举生成，非任何设备上报' }),
                   kpi({ label: '第三方复算包', value: rd.recomputePackage ? '已生成' : '未生成', unit: '', tone: rd.recomputePackage ? 'ok' : 'warn', icon: 'verify' }),
                 ]),
+                rd.publicCems ? h('div', { class: 'tiny dim mb-16' }, `另有 ${rd.publicCems.enterprises} 家企业的 ${rd.publicCems.readings} 条有效公开小时数据（${rd.publicCems.batches} 批），来源为河北省污染源自动监控信息公开系统，不计入设备直报。`) : null,
                 rd.realBatches > 0
                   ? h('div', { class: 'alertbar ok' }, [h('x-icon', { name: 'check', size: 15 }),
                     h('span', {}, `已接入 ${rd.realBatches} 批真实企业 CEMS 数据（${rd.realReadings} 条），可按批次导出复算包交第三方独立核验`)])

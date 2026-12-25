@@ -67,6 +67,29 @@ function demoOnly(req, res, next) {
   next();
 }
 
+/**
+ * GET /api/chain/demo-capability —— 演示写接口的能力声明（只读、公开）
+ *
+ * 为什么要有这么一条：guard 只会在**点击之后**以 403 告知关闭，前端却始终渲染
+ * 一个可点的"模拟恶意篡改"按钮——用户点一次、弹一次"已关闭"，等于把安全默认
+ * 说成了功能故障（2026-12-05 截图即为此）。把能力作为**可查询的事实**暴露出来，
+ * 前端就能在渲染时决定：按钮可点 / 置灰 + 说明原因。
+ *
+ * 只回三件事：开没开、为什么、怎么开。不回环境变量清单、不回服务器信息。
+ */
+router.get('/demo-capability', (req, res) => {
+  ok(res, {
+    enabled: DEMO,
+    mode: DEMO ? 'open' : 'closed',
+    /* 会被这条开关控制的写接口，供前端/文档对齐，避免"关了一半"的错觉 */
+    scope: ['POST /api/chain/tamper', 'POST /api/chain/repair', 'POST /api/chain/repair-payload', 'POST /api/chain/mine'],
+    reason: DEMO
+      ? '当前进程显式开启 CHAIN_DEMO=true（或运行于非生产环境），破坏性演示写接口对本环境的访问者开放。'
+      : '生产环境安全默认：篡改/修复/手动出块属于破坏性写操作，默认不对公网开放；读数与全链校验不受影响。',
+    enableHint: '在部署机的 .env 中设置 CHAIN_DEMO=true 并重启进程；仅在答辩/教学演示环境开启，演示完毕请改回 false。',
+  });
+});
+
 /* 信任模型面板（院审意见①②③④的对外可核验出口） --------------------
  * 为什么需要这个接口：评审指出「声明与证据不对等」——平台声称
  * "链库分离 / 管理员无法篡改 / 数字有出处"，但评审现场没有任何一条
@@ -80,9 +103,8 @@ function demoOnly(req, res, next) {
  *                        文件缺失时如实返回 null，不编造）；
  *   ④ metrics        —— 指标溯源台账的关键条目（存证笔数 / PoA 倍数 /
  *                       设备数等全部来自台账，台账缺证时为 null）；
- *   ⑤ deployMode     —— 部署形态的如实声明：云端=静态资产与 API 分属不同
- *                       托管产品（**托管层**拆分），本地=同端口合并托管；
- *                       两者运行时同为单一进程，共用同一套 API 契约。
+ *   ⑤ deployMode     —— 部署形态的如实声明：线上权威应用运行于阿里云 ECS，
+ *                       Nginx 反向代理至单一 Node 进程，进程同时提供 API 与静态资源。
  *                       ⚠ 本平台**不采用**"前后端分离架构"这一表述：前端是
  *                       运行期编译的 Vue、无独立构建产物，谈不上架构层分离。
  *
@@ -224,10 +246,24 @@ router.get('/trust-model', wrap(async (req, res) => {
        FROM cems_reading`
     );
     const pkgPath = path.join(config.paths.root, 'tools', 'out', 'third-party-recompute.json');
+    const publicCems = await db.one(
+      `SELECT COUNT(*) AS readings,
+              COUNT(DISTINCT batch_no) AS batches,
+              COUNT(DISTINCT ent_name) AS enterprises
+         FROM cems_cn_hourly
+        WHERE is_valid = 1`
+    );
     realData = {
       realBatches: Number(r.real_batches) || 0,
       realReadings: Number(r.real_readings) || 0,
       modeledReadings: Number(r.modeled_readings) || 0,
+      publicCems: {
+        batches: Number(publicCems.batches) || 0,
+        readings: Number(publicCems.readings) || 0,
+        enterprises: Number(publicCems.enterprises) || 0,
+        table: 'cems_cn_hourly',
+        provenance: 'REAL_CEMS_CN',
+      },
       recomputePackage: fs.existsSync(pkgPath),
       recomputePackageAt: fs.existsSync(pkgPath)
         ? (() => { try { return JSON.parse(fs.readFileSync(pkgPath, 'utf8')).generatedAt; } catch { return null; } })()
@@ -258,25 +294,26 @@ router.get('/trust-model', wrap(async (req, res) => {
    * 契约是否一致（contract）——让读者不可能再把它们混成一句话。 */
   const deployMode = {
     cloud: !!config.isCloud,
+    authority: config.isProd && !config.isCloud ? 'aliyun-ecs' : null,
     runtime: {
       model: 'single-process',
-      statement: '单一 Node 进程同时提供 REST API（/api/**）与前端静态资源（/）—— 本地与线上运行形态一致',
+      statement: '单一 Node 进程同时提供 REST API（/api/**）与前端静态资源（/）',
       apiBase: './api（相对路径，同源请求，无需跨域）',
       frontendBuild: '无独立构建产物：运行期编译的 Vue 3（vue.global.prod.js）+ 原生 JS 视图',
     },
     assetHosting: {
-      separated: !!config.isCloud,
-      statement: config.isCloud
-        ? '线上托管分离：静态资产由 Cloudflare Pages 托管，API 由 Workers / Render 承载 —— 这是**托管层**的拆分，不是应用架构的拆分'
-        : '本地同端口托管：Express 一个端口同时返回静态资产与 API',
+      separated: false,
+      statement: config.isProd && !config.isCloud
+        ? '线上权威应用部署于阿里云香港 ECS；Nginx 反向代理到 Node 进程，由该进程提供 API 与静态资源'
+        : '当前 Node 进程同时提供 API 与静态资源',
     },
     contract: {
       consistent: true,
-      statement: '两种托管形态共用同一套 API 契约与同一份前端代码，接口路径不随部署形态变化',
+      statement: '前端与 API 共用同一套接口契约',
     },
-    /* 一句话总结，供页面直接引用 —— 避免各处自行拼装出互相矛盾的说法 */
-    oneLine: '单一 Node 进程提供全部 API 与静态资源；线上按托管产品拆成静态与 API 两个入口，'
-      + '共用同一套 API 契约。**本平台不采用"前后端分离架构"这一说法。**',
+    oneLine: config.isProd && !config.isCloud
+      ? '线上权威链运行于阿里云香港 ECS；Nginx 反向代理到单一 Node 进程，业务库与账本库分属不同 MySQL 实例（L3）。'
+      : '当前 Node 进程同时提供 REST API 与前端静态资源。',
   };
 
   ok(res, {
@@ -303,26 +340,11 @@ router.get('/stats', wrap(async (req, res) => {
   const size = await db.ledgerOne(
     `SELECT IFNULL(SUM(size_bytes),0) AS s, IFNULL(SUM(tx_count),0) AS t FROM chain_block`
   );
-  /* 原实现是 enterprise LEFT JOIN chain_tx 的跨库 JOIN —— 账本库独立成实例后
-   * 该语句不可能成立。改为两段取回、应用层归并（企业表仅数十行，代价可忽略）。 */
-  const ents = await db.query(
-    'SELECT id, ent_name AS name, wallet_address AS address FROM enterprise'
-  );
-  const txPerAddr = await db.ledgerQuery(
-    'SELECT from_address AS address, COUNT(*) AS cnt FROM chain_tx GROUP BY from_address'
-  );
-  const cntOf = new Map(txPerAddr.map((r) => [r.address, Number(r.cnt)]));
-  const holders = ents
-    .map((e) => ({ name: e.name, address: e.address, cnt: cntOf.get(e.address) || 0 }))
-    .sort((a, b) => b.cnt - a.cnt)
-    .slice(0, 10);
-
   ok(res, {
     ...stats,
     byBizType: byBiz.map((b) => ({ ...b, typeCn: TX_TYPE_CN[b.type] || b.type, cnt: Number(b.cnt) })),
     totalSize: Number(size.s),
     totalTxInBlocks: Number(size.t),
-    topAccounts: holders,
   });
 }));
 

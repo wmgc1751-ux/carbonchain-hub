@@ -120,13 +120,13 @@
       governs: '能源折标准煤系数、平均低位发热量',
     },
     {
-      id: 'GBT-46053-2025',
-      short: 'GB/T 46053-2025',
-      title: '温室气体减排量评估技术规范（附录A 相关参数推荐值）',
+      id: 'GBT-32150-2025',
+      short: 'GB/T 32150-2025',
+      title: '工业企业温室气体排放核算和报告通则',
       issuer: '国家市场监督管理总局、国家标准化管理委员会',
-      issuedAt: '2025',
-      ref: 'GB/T 46053-2025 附录 A',
-      governs: '不同燃料燃烧的热值与加权平均 CO₂ 排放因子（低位发热量取《中国能源统计年鉴2023》）',
+      issuedAt: '2025-12-31',
+      ref: 'GB/T 32150-2025（2026-07-01 实施）',
+      governs: '工业企业温室气体排放核算与报告的术语、边界、核算方法和报告要求',
     },
     {
       id: 'GBT-24067-2024',
@@ -409,23 +409,23 @@
    * @property {string[]} cites   来源
    */
   const fuelFactors = [
-    // ---- 来自 GB/T 46053-2025 附录 A（低位发热量取《中国能源统计年鉴2023》，
+    // ---- 依据 GB/T 32150-2025 的核算框架，低位发热量取《中国能源统计年鉴2023》，
     //      单位热值含碳量取《省级温室气体清单指南(试行)》）----
-    { code: 'RAW_COAL', cn: '原煤', unit: 't', ncv: 20.908, cc: 0.02637, of: 0.94, ef: 1900.3, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'], srcNote: '《中国能源统计年鉴2023》低位发热量 + 省级清单指南含碳量' },
-    { code: 'COKE', cn: '焦炭', unit: 't', ncv: 28.435, cc: 0.02950, of: 0.93, ef: 2860.4, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'CRUDE_OIL', cn: '原油', unit: 't', ncv: 41.816, cc: 0.02010, of: 0.98, ef: 3022.9, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'FUEL_OIL', cn: '燃料油', unit: 't', ncv: 41.816, cc: 0.02110, of: 0.98, ef: 3173.3, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'GASOLINE', cn: '汽油', unit: 't', ncv: 43.070, cc: 0.01890, of: 0.98, ef: 2927.7, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'KEROSENE', cn: '煤油', unit: 't', ncv: 43.070, cc: 0.01960, of: 0.98, ef: 3036.1, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'DIESEL', cn: '柴油', unit: 't', ncv: 42.652, cc: 0.02020, of: 0.98, ef: 3098.7, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'] },
-    { code: 'LPG', cn: '液化石油气', unit: 't', ncv: 50.179, cc: 0.01720, of: 0.98, ef: 3101.3, traceLevel: 'B', cites: ['GBT-46053-2025'] },
-    { code: 'REFINERY_GAS', cn: '炼厂干气', unit: 't', ncv: 45.998, cc: 0.01820, of: 0.98, ef: 3011.9, traceLevel: 'B', cites: ['GBT-46053-2025'] },
-    { code: 'NATURAL_GAS', cn: '天然气', unit: '万Nm³', ncv: 389.31, cc: 0.01530, of: 0.99, ef: 21622.0, traceLevel: 'B', cites: ['GBT-46053-2025', 'PROV-GHG-2011'], srcNote: '÷10⁴ 得 2.1622 kgCO₂/Nm³' },
-    // ---- 来自减排项目口径 GB/T 46053-2025 / 区域电网 OM 计算说明（数值略有差异，
+    { code: 'RAW_COAL', cn: '原煤', unit: 't', ncv: 20.908, cc: 0.02637, of: 0.94, ef: 1900.3, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'], srcNote: '《中国能源统计年鉴2023》低位发热量 + 省级清单指南含碳量' },
+    { code: 'COKE', cn: '焦炭', unit: 't', ncv: 28.435, cc: 0.02950, of: 0.93, ef: 2860.4, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'CRUDE_OIL', cn: '原油', unit: 't', ncv: 41.816, cc: 0.02010, of: 0.98, ef: 3022.9, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'FUEL_OIL', cn: '燃料油', unit: 't', ncv: 41.816, cc: 0.02110, of: 0.98, ef: 3173.3, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'GASOLINE', cn: '汽油', unit: 't', ncv: 43.070, cc: 0.01890, of: 0.98, ef: 2927.7, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'KEROSENE', cn: '煤油', unit: 't', ncv: 43.070, cc: 0.01960, of: 0.98, ef: 3036.1, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'DIESEL', cn: '柴油', unit: 't', ncv: 42.652, cc: 0.02020, of: 0.98, ef: 3098.7, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'LPG', cn: '液化石油气', unit: 't', ncv: 50.179, cc: 0.01720, of: 0.98, ef: 3101.3, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'REFINERY_GAS', cn: '炼厂干气', unit: 't', ncv: 45.998, cc: 0.01820, of: 0.98, ef: 3011.9, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'] },
+    { code: 'NATURAL_GAS', cn: '天然气', unit: '万Nm³', ncv: 389.31, cc: 0.01530, of: 0.99, ef: 21622.0, traceLevel: 'B', cites: ['GBT-32150-2025', 'PROV-GHG-2011'], srcNote: '÷10⁴ 得 2.1622 kgCO₂/Nm³' },
+    // ---- 来自减排项目口径的燃料参数 / 区域电网 OM 计算说明（数值略有差异，
     //      因其低位发热量年份与含碳量取值来源不同；两者均为真实值，须按场景选用）----
-    { code: 'ANTHRACITE', cn: '无烟煤', unit: 't', ncv: 26.7, cc: 0.02749, of: 0.94, ef: 2529.8, traceLevel: 'B', cites: ['GBT-46053-2025'], scenario: 'CCER 减排项目口径' },
-    { code: 'BITUMINOUS', cn: '一般烟煤', unit: 't', ncv: 19.5701, cc: 0.02618, of: 0.93, ef: 1747.1, traceLevel: 'B', cites: ['GBT-46053-2025'], scenario: 'CCER 减排项目口径' },
-    { code: 'COKE_PROJ', cn: '焦炭（减排项目口径）', unit: 't', ncv: 28.4352, cc: 0.02942, of: 0.93, ef: 2852.7, traceLevel: 'B', cites: ['GBT-46053-2025'], scenario: 'CCER 减排项目口径' },
+    { code: 'ANTHRACITE', cn: '无烟煤', unit: 't', ncv: 26.7, cc: 0.02749, of: 0.94, ef: 2529.8, traceLevel: 'B', cites: ['PROV-GHG-2011', 'NCSC-2024-GRID-BL'], scenario: 'CCER 减排项目口径' },
+    { code: 'BITUMINOUS', cn: '一般烟煤', unit: 't', ncv: 19.5701, cc: 0.02618, of: 0.93, ef: 1747.1, traceLevel: 'B', cites: ['PROV-GHG-2011', 'NCSC-2024-GRID-BL'], scenario: 'CCER 减排项目口径' },
+    { code: 'COKE_PROJ', cn: '焦炭（减排项目口径）', unit: 't', ncv: 28.4352, cc: 0.02942, of: 0.93, ef: 2852.7, traceLevel: 'B', cites: ['PROV-GHG-2011', 'NCSC-2024-GRID-BL'], scenario: 'CCER 减排项目口径' },
     // ---- 蒸汽：无统一国标缺省值，须按供热方实测或合同约定，故标注为示例值 ----
     { code: 'STEAM', cn: '外购蒸汽', unit: 'GJ', ncv: 1.0, cc: 0, of: 0, ef: 0.1100, traceLevel: 'C', cites: [], srcNote: '蒸汽无全国统一缺省排放因子。本值为常见工程取值（0.11 tCO₂/GJ），正式核算须采用供热单位实测值或合同约定值。' },
   ];
@@ -612,8 +612,8 @@
       traceLevel: 'A', cite: 'GHGP-CORP', purpose: '范围一/二/三划分的国际通用定义',
     },
     {
-      code: 'GB/T 32150-2015', cn: '工业企业温室气体排放核算和报告通则',
-      kind: '国标', level: '通则', issuer: '国家标准委', issuedAt: '2015',
+      code: 'GB/T 32150-2025', cn: '工业企业温室气体排放核算和报告通则',
+      kind: '国标', level: '通则', issuer: '国家标准委', issuedAt: '2025（2026-07-01 实施）',
       traceLevel: 'A', purpose: '国内企业温室气体核算通则',
     },
     {
@@ -628,20 +628,15 @@
       traceLevel: 'A', cite: 'GBT-2589-2020', purpose: '折标准煤系数与平均低位发热量',
     },
     {
-      code: 'GB/T 46053-2025', cn: '温室气体减排量评估技术规范',
-      kind: '国标', level: '方法学', issuer: '市场监管总局、国家标准委', issuedAt: '2025',
-      traceLevel: 'A', cite: 'GBT-46053-2025', purpose: '减排量评估；附录A 给出燃料热值与排放因子推荐值',
+      code: 'IPCC 2006 Guidelines', cn: '2006 年 IPCC 国家温室气体清单指南',
+      kind: '国际方法学', level: '基础方法', issuer: 'IPCC', issuedAt: '2006',
+      traceLevel: 'A', cite: 'IPCC-2006-V2', purpose: '缺省排放因子、碳氧化率与不确定度区间',
     },
     {
       code: 'ISO 14040 / 14044', cn: '生命周期评价 原则与框架 / 要求与指南',
       kind: '国际标准', level: '基础方法', issuer: 'ISO', issuedAt: '2006',
       traceLevel: 'A', purpose: 'LCA 方法基础，ISO 14067 与 GB/T 24067 均以其为方法依据',
       note: '国标对应版本为 GB/T 24040、GB/T 24044，GB/T 24067-2024 明确采用与其一致的方式。',
-    },
-    {
-      code: 'IPCC 2006 Guidelines', cn: '2006 年 IPCC 国家温室气体清单指南',
-      kind: '国际方法学', level: '基础方法', issuer: 'IPCC', issuedAt: '2006',
-      traceLevel: 'A', cite: 'IPCC-2006-V2', purpose: '缺省法排放因子、不确定度区间、碳氧化率',
     },
   ];
 

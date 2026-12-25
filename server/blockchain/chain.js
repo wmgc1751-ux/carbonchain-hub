@@ -499,6 +499,11 @@ class Blockchain {
 
       this.blocks.push(block);
       this._bumpRev(); // 新区块入链 → 全链校验缓存失效
+      try {
+        await require('../services/consortium').syncAll();
+      } catch (e) {
+        console.warn('⚠ 联盟节点副本同步失败：', e.message);
+      }
       return block;
     } finally {
       this.mining = false;
@@ -610,13 +615,15 @@ class Blockchain {
   }
 
   /**
-   * 全链校验（五道校验，逐层递进）：
+   * 全链校验（七道递进中的前六道，逐层递进）：
    *   ① 区块头哈希重算          —— 链上区块内容是否被改
    *   ② 出块签名 / PoW / 出块资格 —— 是否由获授权节点出块、区块头是否被改
    *   ③ 前向引用 prevHash       —— 链是否断裂、区块是否被抽换
    *   ④ Merkle 根重算           —— 区块内交易是否被增删
    *   ⑤ 链下重算绑定            —— 链下业务明文是否仍与链上锚定摘要一致
+   *   ⑥ 交易发起方签名校验       —— 见下方 (6) 标注处
    * 前四道只覆盖链上字段；第五道是"链上存证 + 链下存储"架构下唯一的链下完整性出口。
+   * 第七道「业务行绑定对账」由 server/services/bizBinding.js 提供，不在本函数内。
    * @param {object} opts { fromIndex } 仅校验某高度之后
    * @returns {Promise<object>} { valid, checkedBlocks, height, coverage, errors }
    */

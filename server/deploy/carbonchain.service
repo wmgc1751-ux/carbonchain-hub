@@ -1,0 +1,17 @@
+[Unit]
+Description=CarbonChain Hub platform
+After=network.target mysql.service mysqld-ledger.service
+Requires=mysql.service mysqld-ledger.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/carbonchain-hub
+EnvironmentFile=/opt/carbonchain-hub/.env
+ExecStart=/usr/bin/node server/scripts/start-prod.js
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/carbonchain.log
+StandardError=append:/var/log/carbonchain.log
+
+[Install]
+WantedBy=multi-user.target

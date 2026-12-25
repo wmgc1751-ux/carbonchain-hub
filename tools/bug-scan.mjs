@@ -165,13 +165,14 @@ function apiExists(callPath) {
   for (const bp of normalizedBackend) {
     const bpParts = bp.split('/').filter(Boolean);
     const cpParts = base.split('/').filter(Boolean);
-    if (bpParts.length !== cpParts.length) continue;
     let match = true;
-    for (let i = 0; i < bpParts.length; i++) {
+    for (let i = 0; i < Math.min(bpParts.length, cpParts.length); i++) {
       if (bpParts[i] === '*' || bpParts[i] === cpParts[i]) continue;
       match = false; break;
     }
-    if (match) return true;
+    /* 前端把动态段写成 `${id}` 时静态扫描只能得到前缀 /tx/；
+     * 后面仅剩通配段的注册路由应视为匹配，而不是误报“后端未注册”。 */
+    if (match && bpParts.slice(cpParts.length).every((part) => part === '*')) return true;
   }
   return false;
 }
@@ -212,7 +213,8 @@ console.log('\n【4】App 命名空间死引用');
   const defined = new Set(['views','components','h','API','Store','Router','go','define','resolve',
     'fmt','notify','toast','copyText','debounce','usePager','cache','staticNote','chartBase',
     'catAxis','valAxis','areaGrad','useChart','PALETTE','vue','dict','DICT','routeAccess',
-    'Twin3D','Plant3D','Copilot','SM3','Nucleus','Industry','Sources','Bench','Cems',
+    'Twin3D','Plant3D','Building3D','Copilot','SM3','Nucleus','Industry','Sources','Bench','Cems',
+    'confirm',
     'RealDataEngine','CarbonCalculator','ContractAccounting','StaticApi','DataLayer']);
   for (const f of jsFiles) {
     const s = fs.readFileSync(f, 'utf8');

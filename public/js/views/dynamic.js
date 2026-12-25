@@ -83,7 +83,7 @@
          因子一律取自 App.Sources 台账（SSOT），本视图不写死任何因子数值。
          预览值与链上 previewEmission 同算法、同标度，可逐位比对。 */
       const caForm = reactive({
-        fuelCode: 'NATURAL_GAS',  // 天然气（GB/T 32150-2015 附录取值）
+        fuelCode: 'NATURAL_GAS',  // 天然气（GB/T 32150-2025 核算框架 + 官方燃料参数）
         fuelAmount: 10,           // 万Nm³
         powerMwh: 250,            // MWh
         output: 500,              // t

@@ -20,15 +20,7 @@
   const { defineComponent, ref, computed, onMounted, onUnmounted } = Vue;
   const h = App.h;
 
-  const HERO_VIDEOS = ['./img/login/hero-loop.mp4', './img/login/energy-wind.mp4'];
   const HERO_POSTER = './img/login/hero-poster.jpg';
-
-  const DOC_VIDEOS = [
-    { src: './img/login/vid/plant-smoke.mp4', label: '火电厂蒸汽排放 · 碳源主视觉（Mixkit 免费素材）' },
-    { src: './img/login/vid/chimneys.mp4', label: '工业烟囱排放 · CEMS 实测对象（Mixkit 免费素材）' },
-    { src: './img/login/vid/factory-aerial.mp4', label: '工业厂区航拍 · 企业碳账本（Mixkit 免费素材）' },
-    { src: './img/login/vid/wind-farm.mp4', label: '风电场日落 · 清洁电力转型（Mixkit 免费素材）' },
-  ];
 
   /* Hero 轮播两帧（对标西门子 hero 轮播） */
   const HERO_SLIDES = [
@@ -44,8 +36,8 @@
       spec: ['HJ 212 协议', '分钟级同步'] },
     { n: '02', t: '核算', d: '按逐条附文号的权威排放因子自动折算，范围一 / 二分钟级滚动出数',
       spec: ['30 条因子', '逐条附文号'] },
-    { n: '03', t: '存证', d: '国密签名 + 联盟链五道校验，核算结论一经上链不可篡改',
-      spec: ['国密 SM2/SM3', '五道校验'] },
+    { n: '03', t: '存证', d: '国密签名 + 联盟链七道递进校验，核算结论一经上链不可篡改',
+      spec: ['国密 SM2/SM3', '七道递进校验'] },
     { n: '04', t: '核验', d: '监管与公众可公开核验存证，形成可监督的碳资产账本',
       spec: ['公开可查', '任意回查'] },
   ];
@@ -76,8 +68,8 @@
     { span: 'md', img: './img/login/bento-dual.svg', tag: 'ISO 14064 / 14067 双轨', title: '动态核算与双轨对账',
       stat: ['2 轨', '组织碳 / 产品碳足迹'],
       desc: 'CEMS 实测滚动核算引擎，按组织碳（ISO 14064）与产品碳足迹（ISO 14067，范围一 + 二）双轨口径出数，并做一致性对账。' },
-    { span: 'md', img: './img/login/bento-3.jpg', tag: '五道校验', title: '联盟链可信存证与防篡改',
-      stat: ['5 道', '校验 · 改动即失败'],
+    { span: 'md', img: './img/login/bento-3.jpg', tag: '七道递进校验', title: '联盟链可信存证与防篡改',
+      stat: ['7 道', '递进校验 · 改动即失败'],
       desc: 'PoA 授权出块 + SHA-256 哈希链 + Merkle 树 + ECDSA 签名，叠加链下重算绑定，任何改动都会导致全链校验失败。' },
     { span: 'wide', img: './img/login/bento-4.jpg', tag: '多方共治', title: '联盟链成员治理与链副本',
       stat: ['4 方', '节点 · 各持全量链副本'],
@@ -87,7 +79,7 @@
   const FLOW = [
     { icon: 'db', t: '工业排口 / 计量表采集', sub: 'CEMS · 智能电表 · 台账' },
     { icon: 'chart', t: '动态核算与双轨对账', sub: 'ISO 14064 / 14067' },
-    { icon: 'block', t: '联盟链 PoA 共识上链', sub: '五道校验 · 不可篡改' },
+    { icon: 'block', t: '联盟链 PoA 共识上链', sub: '七道递进校验 · 不可篡改' },
     { icon: 'shield', t: '存证核验与监管出证', sub: '公众可查 · 监管出证' },
   ];
 
@@ -118,8 +110,8 @@
   const FAQS = [
     { q: '什么是碳配额？', a: '政府按年度免费或有偿分配给控排企业的碳排放权利——1 吨配额对应合法排放 1 吨 CO₂e。企业实际排放超出配额需到市场购买，节省的部分可以出售，"排碳有成本、减碳有收益"。' },
     { q: '平台会泄露我们的生产数据吗？', a: '不会。公众只能看到区域与行业的汇总口径（总量、均值、趋势）；单家企业的原始监测明细、工艺参数、交易对手与价格全部锁在企业与监管的双向授权之内，且这份公开口径本身由链上存证保证不可篡改。' },
-    { q: '核算数据从哪里来？', a: '核心链路来自工业现场的 CEMS 烟气在线监测系统，经 HJ 212 协议接入平台；燃料消耗等活动数据支持填报与批量导入。两条数据轨按逐条附文号的权威排放因子台账折算（共 30 条因子、16 类文号出处），并做双轨对账——每一笔数字皆有来源可溯。' },
-    { q: '为什么核算结论值得相信？', a: '数据在边缘端即以国密 SM2/SM3 签名防伪；上链需通过 PoA 授权出块、哈希链、Merkle 树、ECDSA 签名与链下重算五道校验。任何一处被改动，全链校验立刻失败。' },
+    { q: '核算数据从哪里来？', a: '核心链路来自工业现场的 CEMS 烟气在线监测系统，经 HJ 212 协议接入平台；燃料消耗等活动数据支持填报与批量导入。两条数据轨按逐条附官方文号出处的权威排放因子台账（SSOT）折算，并做双轨对账——每一笔数字皆有来源可溯。' },
+    { q: '为什么核算结论值得相信？', a: '数据在边缘端即以国密 SM2/SM3 签名防伪；全链采用七道递进校验，在 PoA 授权出块、哈希链、Merkle 树、ECDSA 签名与链下重算之外，再叠加交易发起方签名和业务行绑定对账。任何一处被改动，全链校验立刻失败。' },
     { q: '如何加入平台？', a: '控排企业在"注册"页填妥信息即可开户；第三方核查机构走"核查机构"通道实名注册，由平台管理员审核通过后开通（审核准入）；监管部门账号由平台管理员创建并授权。' },
   ];
 
@@ -182,62 +174,6 @@
       function stopSlides() { if (slideTimer) { clearInterval(slideTimer); slideTimer = null; } }
       function pickSlide(i) { slideIdx.value = i; startSlides(); }
 
-      /* ---------- hero 背景视频 ---------- */
-      const heroA = ref(null);
-      const heroB = ref(null);
-      let heroTimer = null;
-      let heroActive = 'a';
-      let heroSrcIdx = 0;
-      let heroFailCount = 0;
-      function heroPlay(v) { if (!v) return; const p = v.play(); if (p && p.catch) p.catch(() => {}); }
-      function nextSrc() { heroSrcIdx = (heroSrcIdx + 1) % HERO_VIDEOS.length; return HERO_VIDEOS[heroSrcIdx]; }
-      function heroVideoError() {
-        heroFailCount++;
-        if (heroFailCount >= HERO_VIDEOS.length * 2) return;
-        const v = heroActive === 'a' ? heroB.value : heroA.value;
-        if (v) { v.src = nextSrc(); v.load(); }
-      }
-      function setupHeroCrossFade() {
-        const va = heroA.value, vb = heroB.value;
-        if (!va || !vb) return;
-        [va, vb].forEach((v) => {
-          v.playbackRate = 0.5; v.loop = false; v.muted = true;
-          v.addEventListener('error', heroVideoError, true);
-        });
-        heroActive = 'a';
-        va.style.opacity = '1'; vb.style.opacity = '0';
-        heroPlay(va);
-        heroTimer = setInterval(() => {
-          const A = heroActive === 'a' ? va : vb;
-          const B = heroActive === 'a' ? vb : va;
-          if (!A || !A.duration || A.paused) return;
-          if (A.duration - A.currentTime <= 0.8 && B.paused) {
-            B.src = nextSrc(); B.load();
-            try { B.currentTime = 0; } catch (e) {}
-            heroPlay(B); B.style.opacity = '1'; A.style.opacity = '0';
-            heroActive = heroActive === 'a' ? 'b' : 'a';
-          }
-          if (A.ended || (A.duration && A.currentTime >= A.duration - 0.05)) { A.pause(); try { A.currentTime = 0; } catch (e) {} }
-        }, 150);
-      }
-      function teardownHero() {
-        if (heroTimer) { clearInterval(heroTimer); heroTimer = null; }
-        [heroA.value, heroB.value].forEach((v) => {
-          if (!v) return;
-          v.removeEventListener('error', heroVideoError, true);
-          try { v.pause(); } catch (e) {}
-        });
-      }
-
-      /* ---------- 纪实视频 ---------- */
-      const docIdx = ref(0);
-      const docEl = ref(null);
-      function pickDoc(i) {
-        docIdx.value = i;
-        const v = docEl.value;
-        if (v) { v.src = DOC_VIDEOS[i].src; v.load(); const p = v.play(); if (p && p.catch) p.catch(() => {}); }
-      }
-
       /* ---------- 开放数据环图 ---------- */
       const openChartEl = ref(null);
       let openChart = null;
@@ -287,7 +223,7 @@
         { chip: '碳配额', q: '什么是碳配额？' },
         { chip: '碳价怎么形成', q: '碳价是怎么形成的？' },
         { chip: '年中缺口怎么算', q: '平台怎么在年中就知道年度配额缺口？' },
-        { chip: '五道校验', q: '链上存证的"五道校验"分别是哪五道？' },
+        { chip: '七道递进校验', q: '链上存证的“七道递进校验”分别是什么？' },
         { chip: 'CBAM', q: 'CBAM 碳边境调节机制对出口企业意味着什么？平台能帮什么？' },
         { chip: 'CCER', q: '什么是 CCER？平台支持用 CCER 抵销履约吗？' },
         { chip: '碳交易', q: '在碳链通上做一笔碳交易的完整流程是什么？' },
@@ -313,7 +249,7 @@
         { chip: '配额分配方法', q: '碳配额是怎么分配的？' },
       ];
       /* 未输入时的默认六题：覆盖"概念→机制→自身利益"三层，评委首屏即可各问一句 */
-      const AI_DEFAULT_CHIPS = ['碳配额', '碳价怎么形成', '年中缺口怎么算', '五道校验', 'CBAM', '产品碳足迹'];
+      const AI_DEFAULT_CHIPS = ['碳配额', '碳价怎么形成', '年中缺口怎么算', '七道递进校验', 'CBAM', '产品碳足迹'];
       const aiSuggest = computed(() => {
         const q = aiQuery.value.trim();
         if (!q) return AI_TOPICS.filter((t) => AI_DEFAULT_CHIPS.includes(t.chip));
@@ -408,7 +344,6 @@
       });
 
       onMounted(async () => {
-        setupHeroCrossFade();
         startSlides();
         setTimeout(setupAnchors, 500);
         setupReveal();
@@ -430,7 +365,7 @@
         if (props.autoAuth && window.__cchOpenAuth) setTimeout(() => window.__cchOpenAuth('login'), 600);
       });
       onUnmounted(() => {
-        teardownHero(); stopSlides();
+        stopSlides();
         if (anchorObserver) { anchorObserver.disconnect(); anchorObserver = null; }
         if (revealObserver) { revealObserver.disconnect(); revealObserver = null; }
         window.removeEventListener('scroll', onWinScroll);
@@ -453,12 +388,7 @@
             /* ---------- Hero 首屏（单列：左信息纵队） ---------- */
             h('section', { class: 'hero', id: 'sec-hero' }, [
             h('div', { class: 'hero-media' }, [
-              h('video', { class: 'hero-video', muted: true, autoplay: true, loop: false, playsinline: true,
-                preload: 'auto', poster: HERO_POSTER, src: HERO_VIDEOS[0],
-                style: 'opacity:1;transition:opacity 1.6s linear', ref: (el) => { heroA.value = el; } }),
-              h('video', { class: 'hero-video', muted: true, loop: false, playsinline: true,
-                preload: 'auto', poster: HERO_POSTER, style: 'opacity:0;transition:opacity 1.6s linear',
-                ref: (el) => { heroB.value = el; } }),
+              h('img', { class: 'hero-video', src: HERO_POSTER, alt: '' }),
               /* 装饰层：细网格 + 噪点，让视频压暗后的死黑有结构感 */
               h('div', { class: 'hero-deco', 'aria-hidden': 'true' }),
               h('div', { class: 'hero-mask' }),
@@ -490,7 +420,7 @@
                   h('p', { class: 'hero-sub rise d3' }, ['CEMS 实测滚动核算引擎，年中即知期末缺口——', h('em', {}, '提前交易补足，而非年底被动清缴')]),
                   h('div', { class: 'hero-wall rise d4' }, [
                     h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['分钟级']), h('div', { class: 'hw-label' }, 'CEMS 实测\n滚动核算')]),
-                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['5 道']), h('div', { class: 'hw-label' }, '上链存证\n五道校验')]),
+                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['7 道']), h('div', { class: 'hw-label' }, '全链存证\n七道递进校验')]),
                     h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['30 条']), h('div', { class: 'hw-label' }, '排放因子\n逐条附文号')]),
                     h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['2 轨']), h('div', { class: 'hw-label' }, '双轨口径\n一致性对账')]),
                   ]),
@@ -678,10 +608,8 @@
             secHead('sec-history', '碳治理 · 古今中外', '从西周的虞官到巴黎协定——一部跨越三千年的"环境账本"。今天，碳链通把它记到每一吨排放。'),
             h('div', { class: 'doc-wrap' }, [
               h('div', { class: 'doc-video' }, [
-                h('video', { ref: docEl, src: DOC_VIDEOS[0].src, class: 'doc-player', muted: true, loop: true, autoplay: true, playsinline: true }),
-                h('div', { class: 'doc-switch' }, DOC_VIDEOS.map((v, i) =>
-                  h('button', { class: ['doc-btn', i === docIdx.value && 'on'], onClick: () => pickDoc(i) }, v.label.split(' · ')[0]))),
-                h('div', { class: 'doc-caption' }, DOC_VIDEOS[docIdx.value].label),
+                h('img', { class: 'doc-player', src: './img/login/bento-1.jpg', alt: '工业生产现场' }),
+                h('div', { class: 'doc-caption' }, '工业排放与清洁能源场景素材'),
               ]),
               h('div', { class: 'doc-photos' }, [
                 h('div', { class: 'dp-item', style: 'background-image:url("./img/login/carbon-farm.jpg")' }, [h('span', {}, '风电场 · 清洁电力')]),

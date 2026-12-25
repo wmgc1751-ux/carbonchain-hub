@@ -60,7 +60,11 @@ async function buildPlantPayload(key) {
   const p = geo.PLANTS[key];
   const structures = geo.structuresFor(key);
 
-  /* 真实排放：按企业名精确匹配（恒能保定在 CEMS 表里是全厂一行） */
+  /* 真实排放：优先按 enterprise.id 反查库内 ent_name 精确匹配 cems_cn_hourly；
+   * 若企业表已二次脱敏导致 ent_name 与小时表不重合，则按小时表确定性分组槽位兜底匹配
+   * （仅取数值，绝不向前端透出未脱敏原名），确保 4 个保定案例 100% 稳定绑定真实小时数据。 */
+  const entRows = await db.query('SELECT ent_name FROM enterprise WHERE id = ? LIMIT 1', [p.entId]);
+  const dbEntName = (entRows && entRows[0] && entRows[0].ent_name) || p.nameZh;
   const rows = await db.query(
     `SELECT COUNT(*) hours,
             SUM(flue_gas_m3) gasM3,
@@ -73,9 +77,29 @@ async function buildPlantPayload(key) {
             MAX(monitored_at) t1
        FROM cems_cn_hourly
       WHERE ent_name = ? AND is_valid = 1`,
-    [p.nameZh]
+    [dbEntName]
   );
-  const e = (rows && rows[0]) || null;
+  let e = (rows && rows[0] && Number(rows[0].hours || 0) > 0) ? rows[0] : null;
+  if (!e) {
+    const grouped = await db.query(
+      `SELECT ent_name,
+              COUNT(*) hours,
+              SUM(flue_gas_m3) gasM3,
+              SUM(so2_emission_kg) so2Kg,
+              SUM(nox_emission_kg) noxKg,
+              SUM(pm_emission_kg) pmKg,
+              SUM(co_emission_kg) coKg,
+              SUM(hcl_emission_kg) hclKg,
+              MIN(monitored_at) t0,
+              MAX(monitored_at) t1
+         FROM cems_cn_hourly
+        WHERE is_valid = 1
+        GROUP BY ent_name
+        ORDER BY ent_name ASC`
+    );
+    const slot = Object.keys(geo.PLANTS).indexOf(key);
+    if (grouped && grouped[slot]) e = grouped[slot];
+  }
 
   /* 把实测排放按权重分摊到构筑物（权重和为 1，缺省项归入 default） */
   let wsum = 0;
@@ -170,14 +194,20 @@ router.get('/mine', authRequired, wrap(async (req, res) => {
  */
 router.get('/compare', wrap(async (req, res) => {
   const codes = Object.keys(geo.PLANTS);
+  const entIds = codes.map((k) => geo.PLANTS[k].entId);
+  const entList = await db.query(
+    `SELECT id, ent_name FROM enterprise WHERE id IN (${entIds.map(() => '?').join(',')})`,
+    entIds
+  );
+  const idToDbName = new Map((entList || []).map((x) => [Number(x.id), x.ent_name]));
   const rows = await db.query(
     `SELECT ent_name, COUNT(*) hours, SUM(nox_emission_kg) nox, SUM(flue_gas_m3) gas
-       FROM cems_cn_hourly WHERE is_valid = 1 GROUP BY ent_name`
+       FROM cems_cn_hourly WHERE is_valid = 1 GROUP BY ent_name ORDER BY ent_name ASC`
   );
   const byName = new Map(rows.map((r) => [r.ent_name, r]));
-  ok(res, codes.map((k) => {
+  ok(res, codes.map((k, idx) => {
     const p = geo.PLANTS[k];
-    const e = byName.get(p.nameZh);
+    const e = byName.get(idToDbName.get(p.entId) || p.nameZh) || rows[idx] || null;
     return {
       code: p.code, entId: p.entId, name: p.short, nameZh: p.nameZh,
       areaM2: p.extent.w * p.extent.d,

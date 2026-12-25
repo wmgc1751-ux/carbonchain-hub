@@ -2,7 +2,7 @@
   "name": "carbonchain-hub",
   "version": "1.0.0",
   "private": true,
-  "description": "碳链通 CarbonChainHub —— 面向工业场景的联盟链碳资产动态核算可信存证平台（自研许可制联盟链 + 国密算法套件 SM2/SM3 + CEMS 实测滚动动态核算 + 五道校验可信存证 + 企业/核查/监管/管理多角色协同）",
+  "description": "碳链通 CarbonChainHub —— 面向工业场景的联盟链碳资产动态核算可信存证平台（自研许可制联盟链 + 国密算法套件 SM2/SM3 + CEMS 实测滚动动态核算 + 七道递进校验可信存证 + 企业/核查/监管/管理多角色协同）",
   "main": "server/app.js",
   "scripts": {
     "initdb": "node server/scripts/init-db.js",
@@ -38,6 +38,8 @@
     "verify:llm": "node tools/llm-selftest.mjs",
     "llm:doctor": "node tools/llm-doctor.mjs",
     "verify:ui": "node tools/_probe-mrv-ui.mjs",
+    "wz:probe": "node server/scripts/wz-api-probe.js",
+    "wz:matrix": "node server/scripts/wz-secret-matrix.js",
     "regression": "node tools/full-regression.mjs",
     "surrender": "node tools/run-surrender.mjs",
     "surrender:apply": "node tools/run-surrender.mjs --execute",

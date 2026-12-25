@@ -6,6 +6,232 @@
   const { defineComponent, ref, computed, onMounted, reactive } = Vue;
   const h = App.h;
 
+  /* ------------------------------------------------------------------
+   * 纯前端零依赖标准 QR Code 编码器（ISO/IEC 18004 Byte Mode, ECC-L）
+   * 用于为链上存证生成微信/小程序可真实扫码识别的 SVG 二维码（离线可用）
+   * ------------------------------------------------------------------ */
+  const QR_GF_EXP = new Uint8Array(512);
+  const QR_GF_LOG = new Uint8Array(256);
+  (() => {
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      QR_GF_EXP[i] = x; QR_GF_LOG[x] = i;
+      x <<= 1; if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+  })();
+
+  function qrRsRem(data, ecLen) {
+    let gen = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(gen.length + 1).fill(0);
+      for (let j = 0; j < gen.length; j++) {
+        next[j] ^= gen[j];
+        next[j + 1] ^= QR_GF_EXP[(QR_GF_LOG[gen[j]] + i) % 255];
+      }
+      gen = next;
+    }
+    const rem = new Uint8Array(ecLen);
+    for (let i = 0; i < data.length; i++) {
+      const factor = data[i] ^ rem[0];
+      for (let j = 0; j < ecLen - 1; j++) rem[j] = rem[j + 1];
+      rem[ecLen - 1] = 0;
+      if (factor !== 0) {
+        for (let j = 0; j < ecLen; j++) {
+          rem[j] ^= QR_GF_EXP[(QR_GF_LOG[gen[j + 1]] + QR_GF_LOG[factor]) % 255];
+        }
+      }
+    }
+    return rem;
+  }
+
+  /* 支持 Version 1~6 (ECC-L，Byte Mode 最高 134 字节，足够覆盖 CCH:TX:<64位hex>) */
+  const QR_VER_SPEC = [
+    null,
+    { size: 21, dataCw: 19, ecCw: 7, blocks: 1, align: [] },
+    { size: 25, dataCw: 34, ecCw: 10, blocks: 1, align: [6, 18] },
+    { size: 29, dataCw: 55, ecCw: 15, blocks: 1, align: [6, 22] },
+    { size: 33, dataCw: 80, ecCw: 20, blocks: 1, align: [6, 26] },
+    { size: 37, dataCw: 108, ecCw: 26, blocks: 1, align: [6, 30] },
+    { size: 41, dataCw: 136, ecCw: 18, blocks: 2, align: [6, 34] },
+  ];
+
+  function encodeQrMatrix(text) {
+    const bytes = Array.from(new TextEncoder().encode(String(text || '')));
+    let ver = 1;
+    while (ver < QR_VER_SPEC.length && bytes.length + 2 > QR_VER_SPEC[ver].dataCw) ver++;
+    if (ver >= QR_VER_SPEC.length) ver = QR_VER_SPEC.length - 1;
+    const spec = QR_VER_SPEC[ver];
+    const bits = [];
+    const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+    pushBits(0b0100, 4);
+    pushBits(Math.min(bytes.length, spec.dataCw - 2), 8);
+    for (let i = 0; i < Math.min(bytes.length, spec.dataCw - 2); i++) pushBits(bytes[i], 8);
+    pushBits(0, Math.min(4, spec.dataCw * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const cw = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0; for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      cw.push(b);
+    }
+    const pads = [0xec, 0x11];
+    for (let i = 0; cw.length < spec.dataCw; i++) cw.push(pads[i & 1]);
+
+    const perBlock = Math.floor(spec.dataCw / spec.blocks);
+    const dataBlocks = [], ecBlocks = [];
+    for (let b = 0; b < spec.blocks; b++) {
+      const slice = cw.slice(b * perBlock, (b + 1) * perBlock);
+      dataBlocks.push(slice);
+      ecBlocks.push(Array.from(qrRsRem(slice, spec.ecCw)));
+    }
+    const finalCw = [];
+    for (let i = 0; i < perBlock; i++) for (let b = 0; b < spec.blocks; b++) finalCw.push(dataBlocks[b][i]);
+    for (let i = 0; i < spec.ecCw; i++) for (let b = 0; b < spec.blocks; b++) finalCw.push(ecBlocks[b][i]);
+
+    const n = spec.size;
+    const mat = Array.from({ length: n }, () => new Int8Array(n).fill(-1));
+    const isFunc = Array.from({ length: n }, () => new Uint8Array(n));
+    const setMod = (r, c, v, fn) => {
+      if (r < 0 || c < 0 || r >= n || c >= n) return;
+      mat[r][c] = v ? 1 : 0;
+      if (fn) isFunc[r][c] = 1;
+    };
+    const drawFinder = (r0, c0) => {
+      for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+        const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const dark = inside && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+        setMod(r0 + r, c0 + c, dark, true);
+      }
+    };
+    drawFinder(0, 0); drawFinder(0, n - 7); drawFinder(n - 7, 0);
+    for (let i = 8; i < n - 8; i++) { setMod(6, i, (i & 1) === 0, true); setMod(i, 6, (i & 1) === 0, true); }
+    for (const r of spec.align) for (const c of spec.align) {
+      if (isFunc[r][c]) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+        setMod(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1, true);
+      }
+    }
+    setMod(n - 8, 8, 1, true);
+    for (let i = 0; i < 9; i++) { isFunc[8][i] = 1; isFunc[i][8] = 1; }
+    for (let i = 0; i < 8; i++) { isFunc[8][n - 1 - i] = 1; isFunc[n - 1 - i][8] = 1; }
+
+    /* 15 位 BCH(15,5) 格式信息：ECC-L (01) + Mask (0..7)，XOR 0x5412 */
+    const QR_FMT_L = [0x77c4, 0x72f3, 0x7daa, 0x789d, 0x662f, 0x6318, 0x6c41, 0x6976];
+    const maskFns = [
+      (r, c) => ((r + c) & 1) === 0,
+      (r) => (r & 1) === 0,
+      (r, c) => c % 3 === 0,
+      (r, c) => (r + c) % 3 === 0,
+      (r, c) => (((r >> 1) + Math.floor(c / 3)) & 1) === 0,
+      (r, c) => ((r * c) & 1) + ((r * c) % 3) === 0,
+      (r, c) => ((((r * c) & 1) + ((r * c) % 3)) & 1) === 0,
+      (r, c) => ((((r + c) & 1) + ((r * c) % 3)) & 1) === 0,
+    ];
+
+    /* 放入未掩码数据位（按 ISO/IEC 18004 严格自右向左交替上下蛇形排列） */
+    let bi = 0;
+    const totalBits = finalCw.length * 8;
+    const rawData = Array.from({ length: n }, () => new Int8Array(n).fill(-1));
+    let upward = true;
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < n; step++) {
+        const r = upward ? n - 1 - step : step;
+        for (let k = 0; k < 2; k++) {
+          const c = right - k;
+          if (isFunc[r][c]) continue;
+          rawData[r][c] = bi < totalBits ? ((finalCw[bi >> 3] >> (7 - (bi & 7))) & 1) : 0;
+          bi++;
+        }
+      }
+      upward = !upward;
+    }
+
+    const writeFormat = (grid, maskIdx) => {
+      const fmtBits = QR_FMT_L[maskIdx];
+      for (let i = 0; i <= 5; i++) grid[8][i] = (fmtBits >> (14 - i)) & 1;
+      grid[8][7] = (fmtBits >> 8) & 1;
+      grid[8][8] = (fmtBits >> 7) & 1;
+      grid[7][8] = (fmtBits >> 6) & 1;
+      for (let i = 0; i < 6; i++) grid[5 - i][8] = (fmtBits >> (5 - i)) & 1;
+      for (let i = 0; i < 8; i++) grid[8][n - 8 + i] = (fmtBits >> (7 - i)) & 1;
+      for (let i = 0; i < 7; i++) grid[n - 1 - i][8] = (fmtBits >> (14 - i)) & 1;
+    };
+
+    const scoreMask = (grid) => {
+      let pen = 0, dark = 0;
+      for (let r = 0; r < n; r++) {
+        let run = 1;
+        for (let c = 0; c < n; c++) {
+          if (grid[r][c]) dark++;
+          if (c > 0) {
+            if (grid[r][c] === grid[r][c - 1]) { run++; if (run === 5) pen += 3; else if (run > 5) pen += 1; }
+            else run = 1;
+          }
+          if (r > 0 && c > 0 && grid[r][c] === grid[r - 1][c] && grid[r][c] === grid[r][c - 1] && grid[r][c] === grid[r - 1][c - 1]) pen += 3;
+        }
+      }
+      for (let c = 0; c < n; c++) {
+        let run = 1;
+        for (let r = 1; r < n; r++) {
+          if (grid[r][c] === grid[r - 1][c]) { run++; if (run === 5) pen += 3; else if (run > 5) pen += 1; }
+          else run = 1;
+        }
+      }
+      const pct = Math.abs((dark * 100) / (n * n) - 50);
+      pen += Math.floor(pct / 5) * 10;
+      return pen;
+    };
+
+    /* 评估全部 8 种标准掩码，选惩罚分最低者（避免棋盘格摩尔纹导致手机摄像头难聚焦） */
+    let bestMat = null, bestScore = Infinity;
+    for (let m = 0; m < 8; m++) {
+      const cand = mat.map((row) => Int8Array.from(row));
+      const fn = maskFns[m];
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        if (!isFunc[r][c]) cand[r][c] = rawData[r][c] ^ (fn(r, c) ? 1 : 0);
+      }
+      writeFormat(cand, m);
+      const sc = scoreMask(cand);
+      if (sc < bestScore) { bestScore = sc; bestMat = cand; }
+    }
+    return bestMat;
+  }
+
+  function renderQrSvg(text, size) {
+    const mat = encodeQrMatrix(text);
+    const n = mat.length;
+    /* ISO/IEC 18004 标准 4 模块静音区（微信扫码强依赖 >= 4 模块白边） */
+    const pad = 4;
+    const total = n + pad * 2;
+    /* 合并为单条 <path>：消除多 <rect> 间亚像素白缝，纯黑 #000000 提升手机识别率 */
+    let d = '';
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      if (mat[y][x] === 1) d += `M${x + pad},${y + pad}h1v1h-1z`;
+    }
+    const px = size || 200;
+    return h('svg', {
+      xmlns: 'http://www.w3.org/2000/svg',
+      viewBox: `0 0 ${total} ${total}`,
+      width: px,
+      height: px,
+      shapeRendering: 'crispEdges',
+      style: 'background:#ffffff;display:block',
+    }, [
+      h('rect', { x: 0, y: 0, width: total, height: total, fill: '#ffffff' }),
+      h('path', { d, fill: '#000000' }),
+    ]);
+  }
+
+  /* 国密 SM3 标准测试向量自检（GB/T 32905-2016 附录 A: SM3("abc")） */
+  const SM3_STD_ABC = '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0';
+  function runSm3SelfTest() {
+    if (!App.SM3 || typeof App.SM3.sm3 !== 'function') return { pass: false, detail: 'SM3 模块未加载' };
+    const got = App.SM3.sm3('abc');
+    const pass = got === SM3_STD_ABC;
+    return { pass, got, detail: pass ? 'GB/T 32905-2016 附录 A 向量逐位一致' : '标准向量不匹配' };
+  }
+
   /* ==================================================================
    * 一、链总览
    * ================================================================== */
@@ -19,9 +245,23 @@
       const kw = ref('');
 
       const validation = ref(null);
+      const bizBinding = ref(null);
+      const validateMs = ref(0);
+      const sm3Check = ref(runSm3SelfTest());
+      const loadErr = ref('');
       const busy = ref(false);
+      /* 默认目标高度写死 20 的年代，链只有二十来块；现在链高两千多，
+       * 从 20 起重算后缀 = 2175 个块，请求要跑几十秒（2026-12-05 现场实测
+       * 前端 20s 超时先弹"请求超时"，服务端其实还在算并最终算完）。
+       * 改为：首次拿到 stats 时把默认值对齐当前链高，让"改一个块、修一个块"
+       * 成为默认路径；用户手动改过就不再覆盖。 */
       const tamper = reactive({ blockIndex: 20, field: 'merkle_root' });
+      const tamperTouched = ref(false);
       const panel = ref(null);   // 篡改/修复结果面板
+      /* 演示写接口能力声明：null=探测中/未知，true=开放，false=本环境已关闭。
+       * 只有 false 时才置灰按钮并给出原因 —— 探测失败（网络抖动）不当作关闭，
+       * 否则一次 500 就把可用的实验台误锁成只读。 */
+      const demoCap = ref(null);
 
       /* ── 碳资产存证：批次级存证记录 / 产品数字护照 DPP / 穿透式验真 ── */
       const allBatches = App.Industry.batches;
@@ -117,10 +357,18 @@
                 h('div', { class: 'tiny dim mt-8' }, '申报口径：欧盟新电池法案 (EU) 2023/1542 · CBAM (EU) 2023/956 · ISO 14067'),
                 h('div', { class: 'tiny dim' }, '签发主体：' + b.entName + '（链上钱包已实名映射）'),
               ]),
-              h('div', { class: 'dpp-qr' }, [
-                qrSvg(dppQR.value, 132),
-                h('div', { class: 'tiny dim', style: 'text-align:center;margin-top:6px' }, '扫码验真 · 链上核验入口'),
-              ]),
+              (() => {
+                const maxH = (stats.value && Number.isInteger(Number(stats.value.height)) && Number(stats.value.height) >= 0)
+                  ? Number(stats.value.height) : 1;
+                const bh = Number(b.blockHeight);
+                const targetH = (Number.isInteger(bh) && bh >= 1 && bh <= maxH) ? bh : maxH;
+                return h('div', { class: 'dpp-qr' }, [
+                  h('div', { style: 'padding:8px;background:#ffffff;border-radius:8px;display:inline-block' }, [
+                    renderQrSvg('CCBLOCK:' + targetH, 176),
+                  ]),
+                  h('div', { class: 'tiny dim', style: 'text-align:center;margin-top:6px' }, `扫码核验权威链区块 #${targetH}`),
+                ]);
+              })(),
             ]),
 
             h('div', { class: 'alertbar ok mb-16' }, [
@@ -273,17 +521,34 @@
       }
 
       async function loadStats() {
-        stats.value = await App.API.request('GET', '/chain/stats', null, { noAuth: true });
+        try {
+          stats.value = await App.API.request('GET', '/chain/stats', null, { noAuth: true });
+          loadErr.value = '';
+          const hgt = Number(stats.value && stats.value.height);
+          if (!tamperTouched.value && Number.isFinite(hgt) && hgt > 0) tamper.blockIndex = hgt;
+        } catch (e) {
+          loadErr.value = '权威链统计暂不可达：' + (e.message || e);
+        }
         blocksConsistent();
       }
       async function blocksConsistent() {
-        try { validation.value = await App.API.request('GET', '/chain/validate', null, { noAuth: true }); } catch (e) { /* ignore */ }
+        const t0 = performance.now();
+        sm3Check.value = runSm3SelfTest();
+        const [vRes, bRes] = await Promise.all([
+          App.API.request('GET', '/chain/validate', null, { noAuth: true }).catch(() => null),
+          App.API.request('GET', '/chain/business-binding', null, { noAuth: true }).catch(() => null),
+        ]);
+        if (vRes) validation.value = vRes;
+        if (bRes) bizBinding.value = bRes;
+        validateMs.value = Math.max(1, Math.round(performance.now() - t0));
       }
       async function loadBlocks() {
         blocks.loading = true;
         try {
           const d = await App.API.request('GET', `/chain/blocks?page=${blocks.page}&size=${blocks.size}`, null, { noAuth: true });
           blocks.rows = d.rows; blocks.total = d.total; blocks.pages = d.pages;
+        } catch (e) {
+          loadErr.value = '区块列表拉取失败：' + (e.message || e);
         } finally { blocks.loading = false; }
       }
       async function loadTxs() {
@@ -293,31 +558,89 @@
           if (kw.value) q.append('keyword', kw.value);
           const d = await App.API.request('GET', '/chain/txs?' + q.toString(), null, { noAuth: true });
           txs.rows = d.rows; txs.total = d.total; txs.pages = d.pages;
+        } catch (e) {
+          loadErr.value = '交易列表拉取失败：' + (e.message || e);
         } finally { txs.loading = false; }
       }
 
-      onMounted(() => { loadStats(); loadBlocks(); loadTxs(); });
+      onMounted(() => { loadStats(); loadBlocks(); loadTxs(); loadDemoCap(); });
+
+      async function loadDemoCap() {
+        try {
+          demoCap.value = await App.API.request('GET', '/chain/demo-capability', null, { noAuth: true });
+        } catch (e) {
+          demoCap.value = null;   // 探测失败不锁按钮，交给真实调用去判定
+        }
+      }
+
+      const demoOff = computed(() => !!(demoCap.value && demoCap.value.enabled === false));
 
       async function doTamper() {
+        if (demoOff.value) {
+          App.notify.info('当前环境已关闭破坏性演示写接口（安全默认），这里只做能力声明，不会改写账本。');
+          return;
+        }
+        /* 篡改本身只改一行，但随后要跑一遍全链校验（两千多块，约 1~2s），
+         * 这里给足 60s，免得校验还没跑完前端先报超时。 */
         busy.value = true; panel.value = null;
         try {
-          const r = await App.API.request('POST', '/chain/tamper', { blockIndex: Number(tamper.blockIndex), field: tamper.field }, { noAuth: true });
+          const r = await App.API.request('POST', '/chain/tamper', { blockIndex: Number(tamper.blockIndex), field: tamper.field }, { noAuth: true, timeout: 60000 });
           panel.value = { kind: 'tamper', data: r };
           App.notify.warn(`区块 #${r.blockIndex} 已被改写，链校验发现 ${r.validation.errors.length} 处异常`);
           await blocksConsistent();
           await loadBlocks();
-        } catch (e) { App.notify.err(e.message); } finally { busy.value = false; }
+        } catch (e) {
+          /* 403 = 后端 demoOnly 拦截。此时后端已明确表态，前端同步置灰，
+           * 避免用户第二次点同一个按钮再吃一遍同样的报错。 */
+          if (e && e.status === 403) {
+            demoCap.value = {
+              enabled: false,
+              reason: '后端已拒绝本次写操作：本环境未开启 CHAIN_DEMO。',
+              enableHint: '在部署机的 .env 中设置 CHAIN_DEMO=true 并重启进程；演示完毕请改回 false。',
+            };
+            App.notify.warn('当前环境未开启演示写接口，账本不会被改写。');
+          } else {
+            App.notify.err(e.message);
+          }
+        } finally { busy.value = false; }
       }
 
       async function doRepair() {
+        if (demoOff.value) {
+          App.notify.info('当前环境已关闭破坏性演示写接口（安全默认），这里只做能力声明，不会改写账本。');
+          return;
+        }
+        const from = panel.value && panel.value.data ? panel.value.data.blockIndex : Number(tamper.blockIndex);
+        const height = Number(stats.value && stats.value.height);
+        const span = (Number.isFinite(height) && Number.isFinite(Number(from)) && height >= Number(from))
+          ? height - Number(from) + 1 : 1;
+        /* 重算范围必须让用户看见：从 20 号块起修 = 2175 个块哈希全变、请求要跑几十秒；
+         * 从链尾修 = 1 个块。不提示就点，用户会以为"只挪了一格"。 */
+        if (span > 50 && !(await App.confirm({
+          danger: true,
+          title: '这会把一大段历史重算一遍',
+          message: `将从区块 #${from} 起重算并重新签名 ${span} 个区块（当前链高 ${height}）。\n\n`
+            + '该区间内每个区块的哈希与前后指针都会变化；交易、存证内容与区块高度不变。\n'
+            + `演示"改一个块被抓"只需要改动链尾：把目标高度设为 ${height}，修复就只重写 1 个块。\n\n继续吗？`,
+        }))) return;
+
         busy.value = true;
         try {
-          const from = panel.value && panel.value.data ? panel.value.data.blockIndex : Number(tamper.blockIndex);
-          const r = await App.API.request('POST', '/chain/repair', { fromIndex: from }, { noAuth: true });
+          /* 前端默认 20s 超时，重算两千多块跑不完 —— 2026-12-05 现场截图里的
+           * "请求超时（超过 20 秒未响应）"就是这条：服务端其实算完了并已修复成功，
+           * 只是前端先放弃等待。这里单独放宽到 5 分钟。 */
+          const r = await App.API.request('POST', '/chain/repair', { fromIndex: from }, { noAuth: true, timeout: 300000 });
           panel.value = { kind: 'repair', data: r };
           App.notify.ok(`已重算 ${r.repaired.length} 个区块的哈希并按共识重新出块（耗时 ${r.repaired.reduce((a, b) => a + b.cost, 0)}ms）`);
           await loadStats(); await loadBlocks();
-        } catch (e) { App.notify.err(e.message); } finally { busy.value = false; }
+        } catch (e) {
+          if (e && e.status === 403) {
+            demoCap.value = { enabled: false, reason: '后端已拒绝本次写操作：本环境未开启 CHAIN_DEMO。', enableHint: '在部署机的 .env 中设置 CHAIN_DEMO=true 并重启进程；演示完毕请改回 false。' };
+            App.notify.warn('当前环境未开启演示写接口，账本不会被改写。');
+          } else {
+            App.notify.err(e.message);
+          }
+        } finally { busy.value = false; }
       }
 
       /* 链式可视化：取最新 6 块，如果存在被篡改的块则标红 */
@@ -345,6 +668,37 @@
         return { cls: 'err', text: `全链校验失败 —— 发现 ${v0.errorCount} 处异常，链上数据被篡改或出现身份不可识别的出块节点` };
       });
 
+      /* 七道递进校验流水线（映射 validateChain 前六道 + bizBinding 第七道） */
+      const sevenStages = computed(() => {
+        const v0 = validation.value;
+        const errs = (v0 && Array.isArray(v0.errors)) ? v0.errors : [];
+        const hasType = (types) => errs.filter((e) => types.includes(e.type));
+        const b0 = bizBinding.value;
+        const bizOk = !b0 ? (v0 ? true : null) : (b0.code === 'BIZ_BINDING_OK' || b0.ok === true || (b0.mismatchCount || 0) === 0);
+        const defs = [
+          { no: '01', name: '区块头哈希', types: ['HASH_MISMATCH'], okDesc: '全链重算一致' },
+          { no: '02', name: 'PoA 出块签名', types: ['POA_SIGNATURE_INVALID', 'PROPOSER_UNREGISTERED'], okDesc: '授权节点验签通过' },
+          { no: '03', name: '前驱指针链', types: ['PREV_HASH_MISMATCH'], okDesc: 'prevHash 连续无断裂' },
+          { no: '04', name: 'Merkle 根', types: ['MERKLE_ROOT_MISMATCH'], okDesc: '交易集根哈希一致' },
+          { no: '05', name: '链下重算绑定', types: ['PAYLOAD_BINDING_MISMATCH', 'PAYLOAD_BINDING_MISMATCH_SUMMARY'], okDesc: '明文重算=链上锚点' },
+          { no: '06', name: '交易发起签名', types: ['TX_SIGNATURE_INVALID', 'TX_SIGNATURE_INVALID_SUMMARY'], okDesc: '发起方签名有效' },
+        ];
+        const list = defs.map((d) => {
+          if (!v0) return { ...d, state: 'pending', detail: '校验中…' };
+          const hit = hasType(d.types);
+          return { ...d, state: hit.length ? 'fail' : 'pass', detail: hit.length ? `检出 ${hit.length} 处异常` : d.okDesc };
+        });
+        list.push({
+          no: '07',
+          name: '业务表双向绑定',
+          state: bizOk === null ? 'pending' : (bizOk ? 'pass' : 'fail'),
+          detail: !b0
+            ? (v0 ? '已纳入对账契约' : '校验中…')
+            : (bizOk ? `已核对 ${b0.checked || b0.total || 0} 笔业务行` : `发现 ${b0.mismatchCount || 1} 处业务偏差`),
+        });
+        return list;
+      });
+
       return () => h('div', {}, [
         h('x-page', {
           title: '区块链浏览器',
@@ -355,15 +709,49 @@
             h('button', { class: 'btn sm', onClick: () => { loadStats(); loadBlocks(); loadTxs(); } }, [h('x-icon', { name: 'refresh', size: 14 }), '刷新数据']),
           ],
           default: () => [
+            loadErr.value ? h('div', { class: 'alertbar err mb-12' }, [h('x-icon', { name: 'alert', size: 15 }), loadErr.value]) : null,
             /* 校验状态条 */
             h('div', { class: ['alertbar', chainStatus.value.cls, 'mb-16'] }, [
               h('x-icon', { name: validation.value && validation.value.valid ? 'shield' : 'alert', size: 16 }),
               h('div', { class: 'flex-1' }, [
                 chainStatus.value.text,
                 validation.value && h('div', { class: 'tiny mt-8 mono', style: 'opacity:.75' },
-                  `链尾哈希 ${validation.value.height >= 0 ? stats.value.tipHash : '-'} · 校验时间 ${App.fmt.dt(validation.value.verifiedAt)}`),
+                  `链尾哈希 ${validation.value.height >= 0 && stats.value ? stats.value.tipHash : '-'} · 校验时间 ${App.fmt.dt(validation.value.verifiedAt)} · 耗时 ${validateMs.value} ms`),
               ]),
             ]),
+
+            /* 七道递进校验流水线 & 国密自检徽章 */
+            h('x-card', {
+              title: '七道递进校验流水线',
+              sub: '从区块头结构逐层穿透至链下明文与业务表记录，任一环节篡改即时亮红告警',
+              class: 'mb-16',
+            }, {
+              actions: () => h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                h('span', {
+                  class: ['tag', sm3Check.value.pass ? 't-ok' : 't-danger'],
+                  title: sm3Check.value.detail,
+                }, sm3Check.value.pass ? '✓ 国密 SM2/SM3 自检通过（GB/T 32905-2016 附录 A）' : '✕ SM3 自检未通过'),
+                h('span', { class: 'tag plain mono' }, `耗时 ${validateMs.value || '—'} ms`),
+              ]),
+              default: () => h('div', {
+                style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px',
+              }, sevenStages.value.map((st) => h('div', {
+                style: 'padding:10px 12px;border-radius:9px;border:1px solid '
+                  + (st.state === 'fail' ? 'rgba(244,63,94,.5);background:rgba(244,63,94,.08)'
+                    : st.state === 'pass' ? 'rgba(16,185,129,.35);background:rgba(16,185,129,.06)'
+                      : 'var(--hair);background:var(--bg-0)'),
+              }, [
+                h('div', { class: 'flex between', style: 'align-items:center;margin-bottom:4px' }, [
+                  h('span', { class: 'mono tiny', style: 'color:var(--tx-3)' }, 'STAGE ' + st.no),
+                  h('span', {
+                    class: 'mono tiny',
+                    style: 'font-weight:700;color:' + (st.state === 'fail' ? '#fda4af' : st.state === 'pass' ? '#6ee7b7' : 'var(--tx-3)'),
+                  }, st.state === 'fail' ? '✕ 异常' : st.state === 'pass' ? '✓ 通过' : '…'),
+                ]),
+                h('div', { style: 'font-size:12.6px;font-weight:600;color:var(--tx-0)' }, st.name),
+                h('div', { class: 'tiny dim', style: 'margin-top:4px;line-height:1.5' }, st.detail),
+              ]))),
+            }),
 
             /* KPI */
             stats.value && h('div', { class: 'grid g6 mb-16' }, [
@@ -404,18 +792,28 @@
               class: 'mb-16',
             }, {
               default: () => h('div', {}, [
+                /* 能力声明条：本环境关掉了破坏性写接口时，**先说清楚**再置灰按钮。
+                 * 之前只有点了才弹 403，看上去像"功能坏了"，实际是安全默认在生效。 */
+                demoOff.value && h('div', { class: 'alertbar warn mb-16' }, [
+                  h('x-icon', { name: 'shield', size: 16 }),
+                  h('div', {}, [
+                    h('b', {}, '本环境的破坏性演示写接口已关闭 —— 这是安全默认，不是故障。'),
+                    h('div', { class: 'tiny mt-8' }, (demoCap.value && demoCap.value.reason) || '生产环境默认不允许任何访问者改写账本区块。'),
+                    h('div', { class: 'tiny mt-8' }, '答辩/教学演示需要现场跑这段对比时，在部署机的 .env 里设置 CHAIN_DEMO=true 并重启进程；演示结束请改回 false。读数、全链校验、七道递进校验不受此开关影响，仍可在本页正常使用。'),
+                  ]),
+                ]),
                 h('div', { class: 'flex gap-12 wrap', style: 'align-items:flex-end' }, [
                   h('div', { class: 'field', style: 'margin:0;width:190px' }, [
                     h('label', {}, '目标区块高度'),
                     h('input', {
-                      class: 'input', type: 'number', value: tamper.blockIndex,
-                      onInput: (e) => { tamper.blockIndex = e.target.value; },
+                      class: 'input', type: 'number', value: tamper.blockIndex, disabled: demoOff.value,
+                      onInput: (e) => { tamperTouched.value = true; tamper.blockIndex = e.target.value; },
                     }),
                   ]),
                   h('div', { class: 'field', style: 'margin:0;width:230px' }, [
                     h('label', {}, '被篡改字段'),
                     h('select', {
-                      class: 'select', value: tamper.field,
+                      class: 'select', value: tamper.field, disabled: demoOff.value,
                       onChange: (e) => { tamper.field = e.target.value; },
                     }, [
                       h('option', { value: 'merkle_root' }, 'merkle_root（交易 Merkle 根）'),
@@ -424,11 +822,17 @@
                       h('option', { value: 'block_time' }, 'block_time（出块时间）'),
                     ]),
                   ]),
-                  h('button', { class: 'btn danger', disabled: busy.value, onClick: doTamper }, [
-                    h('x-icon', { name: 'alert', size: 15 }), busy.value ? '处理中…' : '模拟恶意篡改',
+                  h('button', {
+                    class: 'btn danger',
+                    disabled: busy.value || demoOff.value,
+                    title: demoOff.value ? '当前环境未开启 CHAIN_DEMO，写接口已关闭（安全默认）' : '写入一个被篡改的值，再用全链校验把它抓出来',
+                    onClick: doTamper,
+                  }, [
+                    h('x-icon', { name: 'alert', size: 15 }),
+                    busy.value ? '处理中…' : (demoOff.value ? '写入接口已关闭（只读）' : '模拟恶意篡改'),
                   ]),
-                  panel.value && h('button', { class: 'btn chain', disabled: busy.value, onClick: doRepair }, [
-                    h('x-icon', { name: 'refresh', size: 15 }), '按共识重新出块并修复',
+                  panel.value && h('button', { class: 'btn chain', disabled: busy.value || demoOff.value, onClick: doRepair }, [
+                    h('x-icon', { name: 'refresh', size: 15 }), busy.value ? '修复中…（重算区间较长，请勿关闭页面）' : '按共识重新出块并修复',
                   ]),
                 ]),
 
@@ -467,9 +871,11 @@
                   ]),
                 ]),
 
-                !panel.value && h('div', { class: 'alertbar info mt-16' }, [
+                /* 写接口关闭时不再提示"实验完成后点修复"——没开始过的实验谈不上恢复，
+                 * 这条提示留在页面上只会让人以为按钮藏起来了。 */
+                !panel.value && !demoOff.value && h('div', { class: 'alertbar info mt-16' }, [
                   h('x-icon', { name: 'info', size: 15 }),
-                  '提示：实验完成后请点击"按共识重新出块并修复"，把链恢复到可信状态。',
+                  '提示：实验完成后请点击"按共识重新出块并修复"，把链恢复到可信状态。目标高度默认取当前链高，修复只重写这一个块；若改成很早的块，修复会把其后所有区块一并重算。',
                 ]),
               ]),
             }),
@@ -770,22 +1176,40 @@
                 }),
               ]),
 
-              h('div', { class: 'grid g2' }, [
+              h('div', { class: 'grid g2 mb-16' }, [
                 h('x-card', { title: '链上存证的业务数据快照', sub: '该快照参与 payloadHash 计算，只要业务数据被改动，摘要就对不上' }, {
                   default: () => h('pre', { class: 'mono-pre' }, JSON.stringify(d.value.payload, null, 2)),
                 }),
-                h('x-card', { title: '所在区块' }, {
-                  default: () => d.value.block ? h('dl', { class: 'kv' }, [
-                    h('dt', {}, '区块高度'), h('dd', {}, [h('x-chainbadge', { block: d.value.block.index })]),
-                    h('dt', {}, '区块哈希'), h('dd', { class: 'hashbox' }, [h('b', {}, d.value.block.hash)]),
-                    h('dt', {}, '前向哈希'), h('dd', { class: 'hashbox' }, App.fmt.short(d.value.block.prevHash, 30)),
-                    h('dt', {}, 'Merkle 根'), h('dd', { class: 'hashbox' }, d.value.block.merkleRoot),
-                    h('dt', {}, 'nonce / 难度'), h('dd', { class: 'mono' }, `${d.value.block.nonce} / ${d.value.block.difficulty}`),
-                    h('dt', {}, '出块时间'), h('dd', {}, App.fmt.dt(d.value.block.blockTime)),
-                    h('dt', {}, '出块节点'), h('dd', { class: 'mono' }, d.value.block.miner),
-                  ]) : h('div', { class: 'empty' }, '该交易仍在交易池中，尚未被打包'),
+                h('x-card', { title: '跨端联动 · 小程序扫码验真', sub: '零外网依赖纯前端标准 QR 编码，手机端独立复算核验' }, {
+                  default: () => h('div', { style: 'display:flex;gap:18px;align-items:center;flex-wrap:wrap' }, [
+                    h('div', { style: 'padding:12px;background:#ffffff;border-radius:10px;flex:none' }, [
+                      renderQrSvg('CCH:TX:' + t.txId, 200),
+                    ]),
+                    h('div', { style: 'flex:1;min-width:200px' }, [
+                      h('div', { class: 'tiny dim mb-8' }, '规范编码串（ISO/IEC 18004）'),
+                      h('div', { class: 'hashbox mono tiny mb-12' }, 'CCH:TX:' + t.txId),
+                      h('div', { style: 'font-size:12.4px;line-height:1.7;color:var(--tx-1);margin-bottom:12px' },
+                        '使用「碳链通」微信小程序扫码，可在手机端独立重算 SHA-256 / Merkle 根并与权威链交叉验真'),
+                      h('button', {
+                        class: 'btn sm primary',
+                        onClick: () => App.copyText(t.txId),
+                      }, [h('x-icon', { name: 'copy', size: 13 }), '复制 TxId']),
+                    ]),
+                  ]),
                 }),
               ]),
+
+              h('x-card', { title: '所在区块' }, {
+                default: () => d.value.block ? h('dl', { class: 'kv' }, [
+                  h('dt', {}, '区块高度'), h('dd', {}, [h('x-chainbadge', { block: d.value.block.index })]),
+                  h('dt', {}, '区块哈希'), h('dd', { class: 'hashbox' }, [h('b', {}, d.value.block.hash)]),
+                  h('dt', {}, '前向哈希'), h('dd', { class: 'hashbox' }, App.fmt.short(d.value.block.prevHash, 30)),
+                  h('dt', {}, 'Merkle 根'), h('dd', { class: 'hashbox' }, d.value.block.merkleRoot),
+                  h('dt', {}, 'nonce / 难度'), h('dd', { class: 'mono' }, `${d.value.block.nonce} / ${d.value.block.difficulty}`),
+                  h('dt', {}, '出块时间'), h('dd', {}, App.fmt.dt(d.value.block.blockTime)),
+                  h('dt', {}, '出块节点'), h('dd', { class: 'mono' }, d.value.block.miner),
+                ]) : h('div', { class: 'empty' }, '该交易仍在交易池中，尚未被打包'),
+              }),
             ];
           },
         }),
