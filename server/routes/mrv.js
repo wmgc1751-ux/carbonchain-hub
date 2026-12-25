@@ -25,6 +25,7 @@ const db = require('../db');
 const calcEngine = require('../services/calcEngine');
 const methodology = require('../services/methodology');
 const uq = require('../services/uq');
+const docIngest = require('../services/docIngest');
 
 const router = express.Router();
 
@@ -501,6 +502,61 @@ router.get('/quality', authRequired, wrap(async (req, res) => {
 /* 不确定度自检（公开）—— 任何人可验证 GUM / MC / 闸门实现 */
 router.get('/quality/uq-selftest', wrap(async (req, res) => {
   ok(res, uq.selfTest());
+}));
+
+/* ==================================================================================
+ * 五、ADR-0007 多模态单据 AI 自动取证抽取与上链入账
+ * ================================================================================== */
+
+/* 获取内置脱敏标准样单（电费结算单 + 燃煤入厂质检单） */
+router.get('/ingest-doc/samples', authRequired, wrap(async (req, res) => {
+  ok(res, { items: docIngest.getSampleDocuments() });
+}));
+
+/* 解析单据 + 计算原件 SHA-256 + 正向预演碳排（严禁 ADMIN 旁路） */
+router.post('/ingest-doc/parse', authRequired, requireRole('ENTERPRISE', 'VERIFIER'), wrap(async (req, res) => {
+  const b = req.body || {};
+  try {
+    const r = await docIngest.parseDocument({
+      fileName: b.fileName,
+      mimeType: b.mimeType,
+      contentText: b.contentText,
+      contentBase64: b.contentBase64,
+    });
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/* 确认入账至 MRV activity_data（待双人复核）并锚定 FILE_ANCHOR 上链（仅 ENTERPRISE 本人防 IDOR） */
+router.post('/ingest-doc/commit', authRequired, requireRole('ENTERPRISE'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const entId = Number(req.user.orgId);
+  if (!entId) return fail(res, '当前企业账号未绑定主体', 403);
+  try {
+    const r = await docIngest.commitDocumentToMrv({
+      entId,
+      user: req.user,
+      fileName: b.fileName,
+      sourceSha256: b.sourceSha256,
+      period: b.period,
+      sourceType: b.sourceType,
+      code: b.code,
+      quantity: b.quantity,
+      unit: b.unit,
+      extractorMode: b.extractorMode,
+      evidenceSummary: b.evidenceSummary,
+      voucherNo: b.voucherNo,
+      labReportNo: b.labReportNo,
+      measuredNcv: b.measuredNcv,
+    });
+    await writeLog(req, 'MRV_DOC_INGEST', '单据AI取证入账上链', r.docNo,
+      `${b.fileName} (${r.sourceSha256.slice(0, 12)}…) → ${r.period} ${r.sourceCode} ${r.quantity} ${r.unit}，区块 #${r.chain.blockIndex}`);
+    ok(res, r, `单据已锚定原件哈希并入账待复核（区块 #${r.chain.blockIndex}）`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
 }));
 
 module.exports = router;

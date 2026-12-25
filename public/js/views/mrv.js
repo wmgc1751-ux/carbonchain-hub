@@ -149,6 +149,141 @@
       const form = reactive({ month: new Date().getMonth() + 1, sourceCode: 'COAL', quantity: '', dataOrigin: 'L3', voucherNo: '', remark: '' });
       const editCode = ref('');
 
+      /* ── ADR-0007：多模态单据 AI 自动取证入账（原件上链） ── */
+      const canParseDoc = computed(() => ['ENTERPRISE', 'VERIFIER'].includes(role()));
+      const canCommitDoc = computed(() => role() === 'ENTERPRISE');
+      const docBusy = ref(false);
+      const docCommitBusy = ref(false);
+      const docSamples = ref([]);
+      const docParsed = ref(null);
+      const docCommitRes = ref(null);
+      const docErr = ref('');
+      const docDraft = reactive({
+        fileName: '',
+        sourceSha256: '',
+        period: '',
+        sourceType: '',
+        code: '',
+        quantity: '',
+        unit: '',
+        extractorMode: '',
+        evidenceSummary: '',
+      });
+
+      async function parseDocPayload(payload) {
+        docBusy.value = true; docErr.value = ''; docCommitRes.value = null;
+        try {
+          const r = await App.API.post('/mrv/ingest-doc/parse', payload);
+          docParsed.value = r;
+          docDraft.fileName = r.fileName || payload.fileName || '';
+          docDraft.sourceSha256 = r.sourceSha256 || '';
+          docDraft.period = r.period || `${year.value}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+          docDraft.sourceType = r.sourceType || '';
+          docDraft.code = r.code || '';
+          docDraft.quantity = r.normalizedValue !== undefined && r.normalizedValue !== null
+            ? String(r.normalizedValue)
+            : (r.activityValue !== undefined && r.activityValue !== null ? String(r.activityValue) : '');
+          docDraft.unit = r.normalizedUnit || r.unit || '';
+          docDraft.extractorMode = r.extractorMode || 'deterministic-rule';
+          docDraft.evidenceSummary = (r.evidenceSnippets || []).slice(0, 3).join(' | ');
+          App.notify.ok(`单据取证完成：${docDraft.fileName}（SHA-256 已生成）`);
+        } catch (e) {
+          docParsed.value = null;
+          docErr.value = (e && e.message) || '单据取证解析失败';
+          App.notify.err(docErr.value);
+        } finally {
+          docBusy.value = false;
+        }
+      }
+
+      function onDocFileChange(e) {
+        const input = e && e.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+        const isText = /\.(csv|txt|json)$/i.test(file.name)
+          || /^text\//i.test(file.type || '')
+          || file.type === 'application/json';
+        const reader = new FileReader();
+        reader.onerror = () => { docErr.value = '读取本地文件失败'; App.notify.err(docErr.value); };
+        reader.onload = () => {
+          if (isText) {
+            parseDocPayload({
+              fileName: file.name,
+              mimeType: file.type || 'text/plain',
+              contentText: String(reader.result || ''),
+            });
+          } else {
+            const raw = String(reader.result || '');
+            const idx = raw.indexOf(',');
+            const contentBase64 = idx >= 0 ? raw.slice(idx + 1) : raw;
+            parseDocPayload({
+              fileName: file.name,
+              mimeType: file.type || 'application/octet-stream',
+              contentBase64,
+            });
+          }
+          input.value = '';
+        };
+        if (isText) reader.readAsText(file, 'utf-8');
+        else reader.readAsDataURL(file);
+      }
+
+      async function loadDemoSample(kind) {
+        docBusy.value = true; docErr.value = '';
+        try {
+          if (!docSamples.value.length) {
+            const list = await App.API.get('/mrv/ingest-doc/samples');
+            docSamples.value = Array.isArray(list) ? list : ((list && (list.samples || list.items)) || []);
+          }
+          const arr = docSamples.value;
+          if (!arr.length) throw new Error('未获取到内置演示样单');
+          let sample = null;
+          if (kind === 'power') {
+            sample = arr.find((s) => /电|power|txt/i.test(`${s.id || ''} ${s.title || ''} ${s.fileName || ''}`)) || arr[0];
+          } else {
+            sample = arr.find((s) => /煤|coal|csv/i.test(`${s.id || ''} ${s.title || ''} ${s.fileName || ''}`)) || arr[1] || arr[0];
+          }
+          await parseDocPayload({
+            fileName: sample.fileName || (kind === 'power' ? '电费结算单.txt' : '燃煤质检与消耗单.csv'),
+            mimeType: sample.mimeType || (kind === 'power' ? 'text/plain' : 'text/csv'),
+            contentText: sample.contentText,
+            contentBase64: sample.contentBase64,
+          });
+        } catch (e) {
+          docBusy.value = false;
+          docErr.value = (e && e.message) || '加载演示样单失败';
+          App.notify.err(docErr.value);
+        }
+      }
+
+      async function commitDoc() {
+        if (!canCommitDoc.value || !docParsed.value) return;
+        const qty = Number(docDraft.quantity);
+        if (!Number.isFinite(qty) || qty <= 0) { App.notify.err('请确认有效的活动数据数量'); return; }
+        docCommitBusy.value = true; docErr.value = '';
+        try {
+          const r = await App.API.post('/mrv/ingest-doc/commit', {
+            fileName: docDraft.fileName,
+            sourceSha256: docDraft.sourceSha256,
+            period: docDraft.period,
+            sourceType: docDraft.sourceType,
+            code: docDraft.code,
+            quantity: qty,
+            unit: docDraft.unit,
+            extractorMode: docDraft.extractorMode,
+            evidenceSummary: docDraft.evidenceSummary || undefined,
+          });
+          docCommitRes.value = r;
+          App.notify.ok(`原件已锚定区块 #${(r.chain && r.chain.blockIndex) ?? '—'} 并提交双人复核`);
+          await load();
+        } catch (e) {
+          docErr.value = (e && e.message) || '原件上链入账失败';
+          App.notify.err(docErr.value);
+        } finally {
+          docCommitBusy.value = false;
+        }
+      }
+
       async function load() {
         if (!picker.entId.value) return;
         loading.value = true; err.value = '';
@@ -310,7 +445,149 @@
             }),
           });
 
-          return h('div', {}, [kpis, srcTable, formCard, detailTable]);
+          /* ADR-0007：AI 单据取证入账（原件上链）卡片（ENTERPRISE/VERIFIER 可解析，仅 ENTERPRISE 可提交入账，ADMIN 前置隐藏） */
+          const docIngestCard = canParseDoc.value ? h('x-card', {
+            title: 'AI 单据取证入账（原件上链 · FILE_ANCHOR）',
+            sub: '上传电费单/燃煤质检单/票据原件 → 自动计算 SHA-256 指纹 + 双模诚实抽取 + 正向预演 → 锚定权威链并强制进入双人复核',
+            class: 'mb-14',
+          }, {
+            actions: () => [
+              h('button', {
+                class: 'btn sm',
+                disabled: docBusy.value,
+                onClick: () => loadDemoSample('power'),
+              }, '一键加载演示电费结算单'),
+              h('button', {
+                class: 'btn sm',
+                disabled: docBusy.value,
+                onClick: () => loadDemoSample('coal'),
+              }, '一键加载演示燃煤质检单'),
+            ],
+            default: () => h('div', { class: 'card-body', style: 'display:flex;flex-direction:column;gap:12px' }, [
+              h('div', { class: 'flex gap-10 wrap', style: 'align-items:center' }, [
+                h('label', { class: 'btn sm primary', style: 'cursor:pointer;margin:0' }, [
+                  docBusy.value ? '正在取证解析…' : '选择单据原件（CSV / TXT / JSON / PDF / 图片）',
+                  h('input', {
+                    type: 'file',
+                    accept: '.csv,.txt,.json,.pdf,.png,.jpg,.jpeg',
+                    style: 'display:none',
+                    disabled: docBusy.value,
+                    onChange: onDocFileChange,
+                  }),
+                ]),
+                h('span', { class: 'tiny dim' }, '支持单文件 ≤ 1.5 MB；离线冷备自动切换确定性规则引擎，绝不伪造抽取结果'),
+              ]),
+
+              docErr.value && h('div', { class: 'mrv-bad' }, docErr.value),
+
+              docParsed.value && (() => {
+                const dp = docParsed.value;
+                const isLlm = dp.extractorMode === 'llm-multimodal';
+                return h('div', {
+                  style: 'border:1px solid var(--hh-line-2, var(--hair));border-radius:10px;padding:13px 15px;background:var(--hh-panel-2, rgba(255,255,255,.02))',
+                }, [
+                  h('div', { class: 'flex between wrap gap-8 mb-12', style: 'align-items:center' }, [
+                    h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                      h('span', { class: ['hh-badge', isLlm ? 'hh-badge--ok' : 'hh-badge--degraded'] }, [
+                        h('span', { class: 'hh-pulse' }),
+                        isLlm ? 'AI 多模态抽取' : '确定性离线引擎',
+                      ]),
+                      tierTag(dp.qualityTier || 'L2'),
+                      h('span', { class: 'hh-badge' }, `置信度 ${Math.round(Number(dp.confidence || 0) * 100)}%`),
+                      h('span', { class: 'tiny dim hh-num' }, `${dp.fileName} · ${num(dp.fileBytes || 0, 0)} B`),
+                    ]),
+                    h('span', {
+                      class: 'hh-num',
+                      style: 'font-size:15px;font-weight:700;color:var(--hh-ok-tx, #6ee7b7)',
+                    }, `正向预演：${num(dp.estimatedEmissionTco2, 3)} tCO₂e`),
+                  ]),
+
+                  h('div', { class: 'mb-12' }, [
+                    h('div', { class: 'tiny dim mb-4' }, '原件 SHA-256 指纹（点击复制，提交后写入权威链 FILE_ANCHOR 防篡改）'),
+                    h('div', {
+                      class: 'hashbox hh-hash',
+                      style: 'cursor:pointer',
+                      onClick: () => App.copyText(dp.sourceSha256),
+                    }, dp.sourceSha256 || '—'),
+                  ]),
+
+                  h('div', { class: 'mrv-form' }, [
+                    h('div', {}, [h('label', {}, '核算周期（period）'), h('input', {
+                      value: docDraft.period, onInput: (e) => { docDraft.period = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '排放源类型（sourceType）'), h('input', {
+                      value: docDraft.sourceType, onInput: (e) => { docDraft.sourceType = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '源编码（code）'), h('input', {
+                      value: docDraft.code, onInput: (e) => { docDraft.code = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '活动数据量（可微调确认）'), h('input', {
+                      type: 'number', step: '0.001', value: docDraft.quantity,
+                      onInput: (e) => { docDraft.quantity = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '单位（unit）'), h('input', {
+                      value: docDraft.unit, onInput: (e) => { docDraft.unit = e.target.value; },
+                    })]),
+                  ]),
+
+                  h('div', { class: 'tiny muted mb-8', style: 'line-height:1.7' },
+                    `匹配因子：${dp.factorName || '—'}（${dp.factorSource || 'methodology.js'}） · 推导式：${dp.formula || '—'}`),
+
+                  (dp.evidenceSnippets && dp.evidenceSnippets.length)
+                    ? h('div', { class: 'mb-8' }, [
+                      h('div', { class: 'tiny dim mb-4' }, '原文佐证摘录（evidenceSnippets）'),
+                      h('div', { class: 'mrv-ok', style: 'margin-top:0' }, dp.evidenceSnippets.map((s) => h('div', { class: 'mrv-mono' }, '· ' + s))),
+                    ])
+                    : null,
+
+                  (dp.gaps && dp.gaps.length)
+                    ? h('div', { class: 'mrv-warn mb-8' }, '缺失告警（gaps）：' + dp.gaps.join('；'))
+                    : null,
+                  (dp.warnings && dp.warnings.length)
+                    ? h('div', { class: 'mrv-warn mb-8' }, '提示：' + dp.warnings.join('；'))
+                    : null,
+
+                  canCommitDoc.value
+                    ? h('div', { class: 'flex gap-8 wrap mt-12', style: 'align-items:center' }, [
+                      h('button', {
+                        class: 'btn sm primary',
+                        disabled: docCommitBusy.value,
+                        onClick: commitDoc,
+                      }, docCommitBusy.value ? '正在锚定权威链并提交…' : '原件哈希上链并提交双人复核'),
+                      h('span', { class: 'tiny dim' }, '提交后状态为 SUBMITTED（L2），写入权威链 FILE_ANCHOR，不绕过双人复核'),
+                    ])
+                    : h('div', { class: 'tiny dim mt-8' }, '当前为核查端预览态：仅企业端可执行「原件哈希上链并提交双人复核」。'),
+                ]);
+              })(),
+
+              docCommitRes.value && (() => {
+                const cr = docCommitRes.value;
+                const ch = cr.chain || {};
+                return h('div', {
+                  class: 'mrv-ok',
+                  style: 'display:flex;flex-direction:column;gap:8px',
+                }, [
+                  h('div', { class: 'flex between wrap gap-8', style: 'align-items:center' }, [
+                    h('span', { class: 'hh-badge hh-badge--ok' }, [
+                      h('span', { class: 'hh-pulse' }),
+                      `已入待双人复核队列（${cr.status || 'SUBMITTED'}）`,
+                    ]),
+                    h('span', { class: 'hh-num tiny' }, `单据号 ${cr.docNo || '—'} · 区块 #${ch.blockIndex ?? '—'}`),
+                  ]),
+                  h('div', { class: 'tiny' }, cr.nextStep || '已锚定原件哈希并提交至待双人复核队列，下方活动数据台账已自动刷新。'),
+                  h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                    h('span', { class: 'hh-hash' }, `FILE_ANCHOR txId: ${App.fmt.short(ch.txId, 18)}`),
+                    ch.txId && h('button', {
+                      class: 'btn sm primary',
+                      onClick: () => App.go('/explorer/tx/' + ch.txId),
+                    }, '一键查链验真 ↗'),
+                  ]),
+                ]);
+              })(),
+            ]),
+          }) : null;
+
+          return h('div', {}, [kpis, docIngestCard, srcTable, formCard, detailTable]);
         },
       });
     },
