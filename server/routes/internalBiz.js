@@ -339,8 +339,18 @@ router.get('/verify-tasks', wrap(async (req, res) => {
   const where = [];
   const params = [];
   if (req.query.status) { where.push('t.status = ?'); params.push(String(req.query.status).trim()); }
-  if (req.query.org) { where.push('v.org_name = ?'); params.push(String(req.query.org).trim()); }
-  if (req.query.assignee) { where.push('t.verifier_user = ?'); params.push(String(req.query.assignee).trim()); }
+  const qOrg = req.query.org ? String(req.query.org).trim() : '';
+  const qAssignee = req.query.assignee ? String(req.query.assignee).trim() : '';
+  if (qOrg && qAssignee) {
+    where.push('(v.org_name = ? OR t.verifier_user = ?)');
+    params.push(qOrg, qAssignee);
+  } else if (qOrg) {
+    where.push('v.org_name = ?');
+    params.push(qOrg);
+  } else if (qAssignee) {
+    where.push('t.verifier_user = ?');
+    params.push(qAssignee);
+  }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const total = Number(await db.value(
