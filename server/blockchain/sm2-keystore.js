@@ -53,22 +53,36 @@ function encryptStore(obj) {
 }
 
 function decryptStore(payload) {
+  if (!payload || payload.__enc !== 'aes-256-gcm' || !payload.iv || !payload.tag || !payload.data) {
+    throw new Error('SM2 密钥库加密格式不合法，拒绝启动并保留原文件不变');
+  }
   const key = encKey();
-  if (!key) throw new Error('SM2 密钥库为加密格式，但未配置 KEYSTORE_SECRET，无法解密');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'base64'));
-  decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
-  const out = Buffer.concat([decipher.update(Buffer.from(payload.data, 'base64')), decipher.final()]);
-  return JSON.parse(out.toString('utf8'));
+  if (!key) throw new Error('SM2 密钥库为加密格式（aes-256-gcm），但未配置 KEYSTORE_SECRET，拒绝启动以防止静默置空');
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
+    const out = Buffer.concat([decipher.update(Buffer.from(payload.data, 'base64')), decipher.final()]);
+    return JSON.parse(out.toString('utf8'));
+  } catch (e) {
+    throw new Error(`SM2 密钥库解密失败（KEYSTORE_SECRET 错误或密文损坏），拒绝启动并保留原文件不变：${e && e.message ? e.message : 'decrypt error'}`);
+  }
 }
 
 function load() {
-  try {
-    if (fs.existsSync(FILE)) {
-      const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-      store = raw && raw.__enc ? decryptStore(raw) : raw;
+  if (fs.existsSync(FILE)) {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    } catch (e) {
+      store = {};
+      return store;
     }
-  } catch (e) {
-    store = {};
+    if (raw && raw.__enc) {
+      // Fail-Closed：加密信封缺失口令或解密失败时必须直接抛错阻断，严禁静默置空并覆盖原文件
+      store = decryptStore(raw);
+    } else {
+      store = raw && typeof raw === 'object' ? raw : {};
+    }
   }
   sanitize();
   return store;

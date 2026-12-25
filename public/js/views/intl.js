@@ -111,6 +111,39 @@
       const genResult = ref(null);
       const busy = ref(false);
       const form = reactive({ period: '2026Q1', cnCode: '', quantity: '' });
+      /* ── 1 分钟 CBAM 省税账单状态（ADR-0006） ── */
+      const savForm = reactive({ cnCode: '7208', productName: '热轧钢板', quantityTon: 10000, actualIntensity: 1.42, year: 2026 });
+      const savReport = ref(null);
+      const savBusy = ref(false);
+      const SAV_PRESETS = [
+        { cnCode: '7208', productName: '热轧钢板', actualIntensity: 1.42 },
+        { cnCode: '7601', productName: '未锻轧原铝', actualIntensity: 4.95 },
+        { cnCode: '2523', productName: '硅酸盐水泥熟料', actualIntensity: 0.68 },
+        { cnCode: '7216', productName: '角钢及型钢', actualIntensity: 1.52 },
+        { cnCode: '2804', productName: '工业氢', actualIntensity: 4.20 },
+      ];
+      function pickSavPreset(code) {
+        savForm.cnCode = code;
+        const p = SAV_PRESETS.find((x) => x.cnCode === code);
+        if (p) { savForm.productName = p.productName; savForm.actualIntensity = p.actualIntensity; }
+      }
+      async function doSavingsReport() {
+        savBusy.value = true;
+        try {
+          savReport.value = await App.API.post('/cbam/savings-report', {
+            cnCode: savForm.cnCode,
+            productName: savForm.productName,
+            quantityTon: Number(savForm.quantityTon),
+            actualIntensity: Number(savForm.actualIntensity),
+            year: Number(savForm.year) || 2026,
+          });
+          App.notify.ok('1 分钟 CBAM 省税账单已生成，可直接打印或导出 A4 PDF');
+        } catch (e) { App.notify.err(e.message); savReport.value = null; }
+        finally { savBusy.value = false; }
+      }
+      function printSavingsPdf() {
+        if (typeof window !== 'undefined' && window.print) window.print();
+      }
 
       async function loadStatic() {
         catalog.value = await App.API.get('/cbam/catalog').catch(() => null);
@@ -209,6 +242,134 @@
                   'col-goods': ({ row }) => h('span', { style: 'font-size:12.5px' }, row.goods),
                   'col-euDefaultIntensity': ({ row }) => h('span', { class: 'mono' }, num(row.euDefaultIntensity, 4)),
                 }),
+              ]),
+            }),
+
+            /* ── 1 分钟 CBAM 省税账单（ADR-0006 · 欧盟默认惩罚税负 vs 瀚海实测举证） ── */
+            h('x-card', {
+              title: '1 分钟 CBAM 省税账单（A4 可打印合规体检报告）',
+              sub: '对比「欧盟默认值+惩罚加成」与「瀚海实测+ZK-DPP 举证」两套路径，即时算清直省欧元、人民币与 14 天 PoC 回本周期',
+              class: 'mt-16 hh-cbam-print',
+            }, {
+              actions: () => [
+                h('button', { class: 'btn sm primary no-print', disabled: savBusy.value, onClick: doSavingsReport },
+                  [h('x-icon', { name: 'target', size: 14 }), savBusy.value ? '测算中…' : '生成省税账单']),
+                savReport.value ? h('button', { class: 'btn sm no-print', onClick: printSavingsPdf },
+                  [h('x-icon', { name: 'file', size: 14 }), '一键打印 / 导出 A4 合规体检 PDF']) : null,
+              ],
+              default: () => h('div', { class: 'card-body' }, [
+                h('div', { class: 'flex gap-10 wrap mb-16 no-print', style: 'align-items:flex-end' }, [
+                  h('div', { style: 'width:210px' }, [
+                    h('div', { class: 'tiny dim mb-6' }, 'CN 编码（欧盟受控品类）'),
+                    h('select', {
+                      class: 'input', style: 'height:31px', value: savForm.cnCode,
+                      onChange: (e) => pickSavPreset(e.target.value),
+                    }, SAV_PRESETS.map((x) => h('option', { value: x.cnCode }, `${x.cnCode} · ${x.productName}`))),
+                  ]),
+                  h('div', { style: 'width:150px' }, [
+                    h('div', { class: 'tiny dim mb-6' }, '年出口产量（吨）'),
+                    h('input', {
+                      class: 'input', style: 'height:31px', type: 'number', value: savForm.quantityTon,
+                      onInput: (e) => { savForm.quantityTon = e.target.value; },
+                    }),
+                  ]),
+                  h('div', { style: 'width:165px' }, [
+                    h('div', { class: 'tiny dim mb-6' }, '实测隐含碳（tCO₂e/t）'),
+                    h('input', {
+                      class: 'input', style: 'height:31px', type: 'number', step: '0.01', value: savForm.actualIntensity,
+                      onInput: (e) => { savForm.actualIntensity = e.target.value; },
+                    }),
+                  ]),
+                  h('div', { style: 'width:110px' }, [
+                    h('div', { class: 'tiny dim mb-6' }, '评估年度'),
+                    h('select', {
+                      class: 'input', style: 'height:31px', value: savForm.year,
+                      onChange: (e) => { savForm.year = Number(e.target.value); },
+                    }, [2026, 2027, 2028, 2029, 2030].map((y) => h('option', { value: y }, String(y)))),
+                  ]),
+                ]),
+
+                !savReport.value
+                  ? h('div', { class: 'alertbar info no-print' }, [
+                    h('x-icon', { name: 'info', size: 15 }),
+                    '选择出口商品与年出口量，点击「生成省税账单」即可 1 分钟出具双币（EUR/CNY）省税对比表与 2026–2030 五年预测，并支持一键导出 A4 纸质/PDF 报告。',
+                  ])
+                  : (() => {
+                    const sr = savReport.value;
+                    const sm = sr.summary || {};
+                    const inp = sr.input || {};
+                    const prd = sr.product || {};
+                    const proj = sr.fiveYearProjection || [];
+                    const last5 = proj[proj.length - 1] || {};
+                    return h('div', {}, [
+                      h('div', { class: 'flex between wrap gap-8 mb-12', style: 'align-items:center' }, [
+                        h('div', {}, [
+                          h('b', { style: 'font-size:14.5px;color:var(--tx-0)' }, `瀚海 CBAM 碳关税省税体检账单 · ${prd.nameCn}（CN ${prd.cnCode}）`),
+                          h('div', { class: 'tiny dim mt-4' }, `评估年度 ${inp.year} · 年出口量 ${num(inp.quantityTon, 0)} t · EUA 碳价 €${num(inp.euaPriceEur, 2)}/t · 汇率 ${num(inp.fxCnyPerEur, 2)} CNY/EUR`),
+                        ]),
+                        h('span', { class: 'hh-badge hh-badge--ok' }, [
+                          h('span', { class: 'hh-pulse' }),
+                          sm.pocPaybackDays ? `14 天 PoC 预计 ${sm.pocPaybackDays} 天回本` : '已生成合规账单',
+                        ]),
+                      ]),
+
+                      h('div', { class: 'hh-cbam-delta mb-12' },
+                        `${inp.year} 年度直省 €${num(sm.annualSavingsEur, 2)}（约 ¥${num(sm.annualSavingsCny, 0)} · 降负 ${num(sm.savingsPct, 1)}% · 节省 ${num(sm.certificatesSaved, 0)} 张 CBAM 证书）`),
+
+                      h('table', {}, [
+                        h('thead', {}, [h('tr', {}, [
+                          h('th', {}, '申报路径对比'),
+                          h('th', {}, '核算隐含碳强度'),
+                          h('th', {}, '应缴 CBAM 税负（EUR）'),
+                          h('th', {}, '折合人民币（CNY）'),
+                          h('th', {}, '说明'),
+                        ])]),
+                        h('tbody', {}, [
+                          h('tr', {}, [
+                            h('td', {}, '欧盟默认值惩罚路径'),
+                            h('td', { class: 'num' }, `${num(inp.defaultIntensity, 4)} tCO₂e/t`),
+                            h('td', { class: 'num' }, `€${num(sm.defaultTaxEur, 2)}`),
+                            h('td', { class: 'num' }, `¥${num((sm.defaultTaxEur || 0) * (inp.fxCnyPerEur || 7.85), 0)}`),
+                            h('td', {}, `无实测举证触发 EU 默认值 +${inp.defaultMarkupPct || 0}% 惩罚加成`),
+                          ]),
+                          h('tr', {}, [
+                            h('td', {}, h('b', {}, '瀚海实测 + ZK-DPP 举证路径')),
+                            h('td', { class: 'num' }, `${num(inp.actualIntensity, 4)} tCO₂e/t`),
+                            h('td', { class: 'num', style: 'color:var(--hh-ok-tx);font-weight:700' }, `€${num(sm.actualTaxEur, 2)}`),
+                            h('td', { class: 'num', style: 'color:var(--hh-ok-tx);font-weight:700' }, `¥${num((sm.actualTaxEur || 0) * (inp.fxCnyPerEur || 7.85), 0)}`),
+                            h('td', {}, `含国内碳价抵扣 €${num(sm.domesticDeductEur, 2)} + 链上零知识举证`),
+                          ]),
+                        ]),
+                      ]),
+
+                      h('div', { class: 'tiny dim mt-12 mb-6' },
+                        `2026–2030 五年阶梯退坡省税预测（五年累计预计直省 €${num(last5.cumulativeSavingsEur, 0)} / 约 ¥${num(last5.cumulativeSavingsCny, 0)}）`),
+                      h('table', {}, [
+                        h('thead', {}, [h('tr', {}, [
+                          h('th', {}, '年度'),
+                          h('th', {}, 'EU 免费配额比例'),
+                          h('th', {}, '默认惩罚税负 (€)'),
+                          h('th', {}, '瀚海实测税负 (€)'),
+                          h('th', {}, '当年直省 (€)'),
+                          h('th', {}, '累计直省 (¥)'),
+                        ])]),
+                        h('tbody', {}, proj.map((r) => h('tr', {}, [
+                          h('td', { class: 'num' }, String(r.year)),
+                          h('td', { class: 'num' }, `${num(r.freeSharePct, 1)}%`),
+                          h('td', { class: 'num' }, num(r.defaultTaxEur, 0)),
+                          h('td', { class: 'num' }, num(r.actualTaxEur, 0)),
+                          h('td', { class: 'num', style: 'color:var(--hh-ok-tx);font-weight:600' }, '+' + num(r.savingsEur, 0)),
+                          h('td', { class: 'num', style: 'color:var(--hh-ok-tx);font-weight:600' }, '¥' + num(r.cumulativeSavingsCny, 0)),
+                        ]))),
+                      ]),
+
+                      h('div', { class: 'hh-cbam-foot' }, [
+                        h('div', {}, `法规核算边界：${(sr.assumptions && sr.assumptions.scopeCoverage) || '依据 EU 2023/956 Annex II 钢/铝/氢仅计直接排放（Scope 1）。'}`),
+                        h('div', {}, '豁免阈值说明：依据 EU CBAM Omnibus 简化法案 Reg.(EU) 2025/2083，单一进口商年度累计净重 ≤ 50 吨可豁免 CBAM 义务（本测算适用于超 50 吨常规出口批次）。'),
+                        h('div', {}, '免责声明：本账单基于当前 EUA 市场参考价、汇率及 EU 2023/956 免费配额退坡系数测算，供企业财务与合规决策参考；正式清关申报须以欧盟法定核查机构审定结果为准。'),
+                      ]),
+                    ]);
+                  })(),
               ]),
             }),
 

@@ -13,12 +13,16 @@
       const err = ref('');
       const staleErr = ref('');
       const lastUpdated = ref('');
+      const loadedOnce = ref(false);
       const cd = ref(30);
       let timer = null, tick = null;
 
       async function load() {
         try {
-          d.value = await App.API.request('GET', '/public/dashboard', null, { noAuth: true });
+          const next = await App.API.request('GET', '/public/dashboard', null, { noAuth: true });
+          const wasLoaded = !!d.value;
+          d.value = next;
+          if (wasLoaded) loadedOnce.value = true;
           err.value = '';
           staleErr.value = '';
           cd.value = 30;
@@ -46,6 +50,8 @@
         if (!d.value) return null;
         const t = d.value.trend;
         return App.chartBase({
+          animationDuration: loadedOnce.value ? 0 : 420,
+          animationDurationUpdate: 420,
           legend: { data: ['排放总量', '排放强度'], textStyle: { color: '#8d9cb5', fontSize: 11.5 }, top: 0, right: 8 },
           grid: { left: 10, right: 30, top: 34, bottom: 6, containLabel: true },
           tooltip: Object.assign(App.chartBase().tooltip, {
@@ -79,6 +85,8 @@
         if (!d.value) return null;
         const list = d.value.byIndustry || [];
         return App.chartBase({
+          animationDuration: loadedOnce.value ? 0 : 420,
+          animationDurationUpdate: 420,
           tooltip: Object.assign(App.chartBase().tooltip, { trigger: 'item', formatter: '{b}<br/>{c} tCO₂e（{d}%）' }),
           legend: { orient: 'vertical', right: 4, top: 'center', textStyle: { color: '#8d9cb5', fontSize: 11.5 } },
           series: [{
@@ -94,6 +102,8 @@
         if (!d.value) return null;
         const list = (d.value.byRegion || []).slice(0, 10).reverse();
         return App.chartBase({
+          animationDuration: loadedOnce.value ? 0 : 420,
+          animationDurationUpdate: 420,
           grid: { left: 10, right: 40, top: 14, bottom: 6, containLabel: true },
           tooltip: Object.assign(App.chartBase().tooltip, { formatter: (ps) => `${ps[0].name}<br/>排放量 <b>${App.fmt.num(ps[0].value)}</b> tCO₂e` }),
           xAxis: App.valAxis({ show: false }),
@@ -151,17 +161,20 @@
               h('div', { class: 'sub' }, '数据来源：企业自主申报 + 第三方核查机构核证 + 区块链存证（联盟链权威节点，逐块可复算） · 演示环境：企业与业务数据均为平台自举仿真样本，非真实企业接入'),
             ]),
             h('div', { class: 'flex gap-8 wrap', style: 'margin-left:auto;align-items:center' }, [
-              h('span', { class: 'chip live', title: '权威链最新高度与链顶块哈希短码' }, [
-                h('x-icon', { name: 'chain', size: 14 }),
-                `权威链 #${c.height} · ${tipShort}`,
+              h('span', {
+                class: ['hh-badge', staleErr.value ? 'hh-badge--degraded' : 'hh-badge--ok'],
+                title: '权威链最新高度与链顶块哈希短码',
+              }, [
+                h('span', { class: 'hh-pulse' }),
+                h('span', { class: 'hh-num' }, `权威链 #${c.height} · ${tipShort}`),
               ]),
-              h('span', { class: 'chip', style: 'border-color:rgba(16,185,129,.35);color:#6ee7b7' }, [
-                h('x-icon', { name: 'shield', size: 13 }),
+              h('span', { class: 'hh-badge hh-badge--ok' }, [
+                h('x-icon', { name: 'shield', size: 12 }),
                 'L3 双库物理隔离',
               ]),
-              h('span', { class: 'chip', title: lastUpdated.value ? '上次同步：' + lastUpdated.value : '' }, [
-                h('x-icon', { name: 'clock', size: 14 }),
-                `${staleErr.value ? '降级保留' : '刷新'} ${cd.value}s`,
+              h('span', { class: 'hh-badge', title: lastUpdated.value ? '上次同步：' + lastUpdated.value : '' }, [
+                h('x-icon', { name: 'clock', size: 12 }),
+                h('span', { class: 'hh-num' }, `${staleErr.value ? '降级保留' : '刷新'} ${cd.value}s`),
               ]),
               h('button', { class: 'btn sm ghost', onClick: load, title: '立即刷新大屏实时数据' }, [h('x-icon', { name: 'refresh', size: 13 })]),
               h('button', { class: 'btn sm', onClick: () => App.go('/explorer') }, [h('x-icon', { name: 'block', size: 14 }), '浏览器']),

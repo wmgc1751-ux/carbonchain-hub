@@ -106,6 +106,22 @@
       const proto = ref(null);
       const st = ref(null);
       const truth = ref(null);
+      const pubDppInput = ref('');
+      const pubDppResult = ref(null);
+      const pubDppErr = ref('');
+      const pubDppBusy = ref(false);
+      async function verifyPublicDpp() {
+        const id = String(pubDppInput.value || '').replace(/^CCH:DPP:/i, '').trim();
+        if (!id) { pubDppErr.value = '请输入 DPP 编号或 CCH:DPP:<id> 验真码'; return; }
+        pubDppBusy.value = true; pubDppErr.value = ''; pubDppResult.value = null;
+        try {
+          pubDppResult.value = await App.API.request('GET', '/zk/dpp/verify/' + encodeURIComponent(id), null, { noAuth: true });
+        } catch (e) {
+          pubDppErr.value = (e && e.message) || '核验失败';
+        } finally {
+          pubDppBusy.value = false;
+        }
+      }
       onMounted(async () => {
         proto.value = await App.API.get('/zk/protocol').catch(() => null);
         st.value = await App.API.get('/zk/selftest').catch(() => null);
@@ -280,6 +296,48 @@
               ]),
             }),
 
+            /* 公开免登录 ZK-DPP 护照快速核验 */
+            h('x-card', { title: 'ZK-DPP 零知识数字产品碳护照 · 公开免登录核验', sub: '海关、欧洲买家与供应链核查方无需登录即可实时重验 Pedersen 范围证明与权威链锚定' }, {
+              default: () => h('div', { class: 'card-body' }, [
+                h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                  h('input', {
+                    class: 'input',
+                    style: 'flex:1;min-width:240px;height:34px',
+                    placeholder: '输入 dppId 或扫码串（如 CCH:DPP:DPP2026...）',
+                    value: pubDppInput.value,
+                    onInput: (e) => { pubDppInput.value = e.target.value; },
+                  }),
+                  h('button', { class: 'btn sm primary', disabled: pubDppBusy.value, onClick: verifyPublicDpp },
+                    pubDppBusy.value ? '验真中…' : '公开免登录立即验真'),
+                ]),
+                pubDppErr.value && h('div', { class: 'zk-bad mt-12' }, pubDppErr.value),
+                pubDppResult.value && h('div', { class: 'hh-dpp-card mt-12' }, [
+                  h('div', { class: 'hh-dpp-head' }, [
+                    h('div', {}, [
+                      h('div', { class: 'hh-dpp-label' }, 'HANHAI · ZK-DPP 公开核验回执'),
+                      h('div', { class: 'hh-hash' }, pubDppResult.value.verifyCode || pubDppResult.value.dppId),
+                    ]),
+                    h('span', {
+                      class: ['hh-badge', (pubDppResult.value.proofValid && pubDppResult.value.chainAnchored) ? 'hh-badge--ok' : 'hh-badge--tamper'],
+                    }, [
+                      h('span', { class: 'hh-pulse' }),
+                      (pubDppResult.value.proofValid && pubDppResult.value.chainAnchored) ? 'ZK 范围证明 + 权威链双重通过' : '核验异常',
+                    ]),
+                  ]),
+                  h('div', { class: 'hh-dpp-grid' }, [
+                    h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '产品 / CN 编码'), h('div', { class: 'hh-dpp-val' }, `${pubDppResult.value.productName} · CN ${pubDppResult.value.cnCode}`)]),
+                    h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '批次 / 净重'), h('div', { class: 'hh-dpp-val hh-num' }, `${pubDppResult.value.batchNo} · ${num(pubDppResult.value.quantityTon, 2)} t`)]),
+                    h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '欧盟基准达标结论'), h('div', { class: 'hh-dpp-val', style: pubDppResult.value.thresholdOk ? 'color:var(--hh-ok-tx)' : 'color:var(--hh-danger-tx)' }, pubDppResult.value.thresholdOk ? `✓ 未超标（≤ ${num(pubDppResult.value.thresholdIntensity, 3)} tCO₂e/t）` : '✕ 超出基准阈值')]),
+                    h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '链上锚定'), h('div', { class: 'hh-dpp-val hh-num' }, pubDppResult.value.chainAnchored ? `区块 #${pubDppResult.value.chain && pubDppResult.value.chain.blockIndex}` : '未锚定')]),
+                  ]),
+                  h('div', { class: 'hh-dpp-foot' }, [
+                    h('div', { class: 'tiny muted' }, `验签详情：${pubDppResult.value.verifyReason || '通过'} · ${pubDppResult.value.privacyNotice || '零知识证明不披露企业原始工艺单耗与盲化因子'}`),
+                    h('div', { class: 'tiny dim' }, '合规声明：属供应链零知识隐私预举证，不替代欧盟法定核查机构现场核查。'),
+                  ]),
+                ]),
+              ]),
+            }),
+
             /* 局限 —— 必须放在显眼位置 */
             h('x-card', { title: '局限声明（必须与结论一并阅读）' }, {
               default: () => h('div', { class: 'card-body' }, [
@@ -308,6 +366,75 @@
       const list = ref([]);
       const busy = ref(false);
       const tab = ref('commit');
+      /* ── ZK-DPP 零知识产品碳护照状态 ── */
+      const userRole = computed(() => (App.Store.user && App.Store.user.role) || '');
+      const canIssueDpp = computed(() => ['ENTERPRISE', 'VERIFIER', 'REGULATOR'].includes(userRole.value));
+      const DPP_PRESETS = [
+        { cnCode: '7208', productName: '热轧钢板', thresholdIntensity: 1.85, embeddedIntensity: 1.42 },
+        { cnCode: '7601', productName: '未锻轧原铝', thresholdIntensity: 6.70, embeddedIntensity: 4.95 },
+        { cnCode: '2523', productName: '硅酸盐水泥熟料', thresholdIntensity: 0.766, embeddedIntensity: 0.68 },
+      ];
+      const dppForm = reactive({
+        cnCode: '7208',
+        productName: '热轧钢板',
+        batchNo: 'BATCH-2026-001',
+        period: '2026Q1',
+        quantityTon: 2500,
+        embeddedIntensity: 1.42,
+        thresholdIntensity: 1.85,
+      });
+      const dppList = ref([]);
+      const dppCurrent = ref(null);
+      const dppVerify = ref(null);
+      const dppBusy = ref(false);
+
+      function pickDppPreset(cnCode) {
+        const p = DPP_PRESETS.find((x) => x.cnCode === cnCode);
+        dppForm.cnCode = cnCode;
+        if (p) {
+          dppForm.productName = p.productName;
+          dppForm.thresholdIntensity = p.thresholdIntensity;
+          dppForm.embeddedIntensity = p.embeddedIntensity;
+        }
+      }
+
+      async function loadDppList() {
+        try {
+          const r = await App.API.get('/zk/dpp/list', picker.isEnt ? { page: 1, size: 20 } : { entId: picker.entId.value, page: 1, size: 20 });
+          dppList.value = (r && r.items) || [];
+        } catch (e) { dppList.value = []; }
+      }
+
+      async function issueDpp() {
+        if (!canIssueDpp.value) return;
+        dppBusy.value = true; dppVerify.value = null;
+        try {
+          const r = await App.API.post('/zk/dpp/issue', {
+            entId: picker.entId.value,
+            cnCode: dppForm.cnCode,
+            productName: dppForm.productName,
+            batchNo: dppForm.batchNo,
+            period: dppForm.period,
+            quantityTon: Number(dppForm.quantityTon),
+            embeddedIntensity: Number(dppForm.embeddedIntensity),
+            thresholdIntensity: Number(dppForm.thresholdIntensity),
+          });
+          dppCurrent.value = r;
+          App.notify.ok(`ZK-DPP 碳护照 ${r.dppId} 已签发并锚定区块 #${r.chain && r.chain.blockIndex}`);
+          await loadDppList();
+        } catch (e) { App.notify.err(e.message); }
+        finally { dppBusy.value = false; }
+      }
+
+      async function verifyDppNow(dppId) {
+        if (!dppId) return;
+        dppBusy.value = true;
+        try {
+          dppVerify.value = await App.API.request('GET', '/zk/dpp/verify/' + encodeURIComponent(dppId), null, { noAuth: true });
+          App.notify.ok(dppVerify.value.proofValid && dppVerify.value.chainAnchored ? '公开免登录验真通过' : '验真发现异常');
+        } catch (e) { App.notify.err(e.message); }
+        finally { dppBusy.value = false; }
+      }
       const created = ref(null);       // 刚生成的承诺（含见证）
       const disclosed = ref(null);
       const form = reactive({ emission: '', useCalc: true, breakdown: '', batchNo: '' });
@@ -428,16 +555,127 @@
           h('button', { class: 'btn sm', onClick: load }, '刷新')],
         default: () => {
           const tabs = h('div', { class: 'zk-tabs' }, [
+            ['dpp', `ZK-DPP 零知识碳护照（${dppList.value.length}）`],
             ['formula', '公式正确性证明'],
             ['commit', '生成承诺'], ['list', `我的承诺（${list.value.length}）`],
             ['disclose', '授权披露'],
           ].map(([k, label]) => h('div', {
-            class: 'zk-tab' + (tab.value === k ? ' on' : ''), onClick: () => { tab.value = k; },
+            class: 'zk-tab' + (tab.value === k ? ' on' : ''),
+            onClick: () => { tab.value = k; if (k === 'dpp') loadDppList(); },
           }, label)));
 
           let body;
 
-          if (tab.value === 'formula') {
+          if (tab.value === 'dpp') {
+            const cur = dppCurrent.value;
+            const vr = dppVerify.value;
+            body = h('div', { class: 'col gap-16' }, [
+              canIssueDpp.value
+                ? h('x-card', { title: '签发 ZK-DPP 零知识数字产品碳护照', sub: '零知识证明产品隐含碳 ≤ 欧盟基准阈值，向海关/买家举证而不泄露工厂配料与工艺单耗' }, {
+                  default: () => h('div', { class: 'card-body' }, [
+                    h('div', { class: 'zk-form' }, [
+                      h('div', {}, [h('label', {}, 'CN 编码（预置高频品类）'), h('select', {
+                        value: dppForm.cnCode,
+                        onChange: (e) => pickDppPreset(e.target.value),
+                      }, DPP_PRESETS.map((p) => h('option', { value: p.cnCode }, `${p.cnCode} · ${p.productName}`)))]),
+                      h('div', {}, [h('label', {}, '产品名称'), h('input', {
+                        value: dppForm.productName, onInput: (e) => { dppForm.productName = e.target.value; },
+                      })]),
+                      h('div', {}, [h('label', {}, '出口批次号'), h('input', {
+                        value: dppForm.batchNo, onInput: (e) => { dppForm.batchNo = e.target.value; },
+                      })]),
+                      h('div', {}, [h('label', {}, '核算周期'), h('input', {
+                        value: dppForm.period, onInput: (e) => { dppForm.period = e.target.value; },
+                      })]),
+                      h('div', {}, [h('label', {}, '批次产量（吨）'), h('input', {
+                        type: 'number', value: dppForm.quantityTon, onInput: (e) => { dppForm.quantityTon = e.target.value; },
+                      })]),
+                      h('div', {}, [h('label', {}, '实测隐含碳（tCO₂e/t · 仅本地生成证明）'), h('input', {
+                        type: 'number', step: '0.001', value: dppForm.embeddedIntensity, onInput: (e) => { dppForm.embeddedIntensity = e.target.value; },
+                      })]),
+                      h('div', {}, [h('label', {}, '欧盟基准阈值（tCO₂e/t）'), h('input', {
+                        type: 'number', step: '0.001', value: dppForm.thresholdIntensity, onInput: (e) => { dppForm.thresholdIntensity = e.target.value; },
+                      })]),
+                    ]),
+                    h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                      h('button', { class: 'btn sm primary', disabled: dppBusy.value, onClick: issueDpp },
+                        dppBusy.value ? '正在生成零知识证明并上链…' : '签发 ZK-DPP 碳护照并锚定权威链'),
+                      h('span', { class: 'tiny dim' }, '使用 Pedersen 承诺 + 32-bit 范围证明，链上绝不落原始单耗与盲化因子'),
+                    ]),
+                  ]),
+                })
+                : h('div', { class: 'alertbar info' }, [h('x-icon', { name: 'shield', size: 15 }), '当前角色（ADMIN）遵循职责分离红线，仅可查看与核验已签发护照，不可代签发。']),
+
+              cur && h('div', { class: 'hh-dpp-card' }, [
+                h('div', { class: 'hh-dpp-head' }, [
+                  h('div', {}, [
+                    h('div', { class: 'hh-dpp-label' }, 'HANHAI · ZK-DPP 零知识产品碳护照'),
+                    h('div', { class: 'hh-hash' }, cur.verifyCode || ('CCH:DPP:' + cur.dppId)),
+                  ]),
+                  h('span', { class: ['hh-badge', cur.thresholdOk ? 'hh-badge--ok' : 'hh-badge--tamper'] }, [
+                    h('span', { class: 'hh-pulse' }),
+                    cur.thresholdOk ? '达标 · 满足欧盟基准' : '未达标 · 超出基准阈值',
+                  ]),
+                ]),
+                h('div', { class: 'hh-dpp-grid' }, [
+                  h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '产品 / CN 编码'), h('div', { class: 'hh-dpp-val' }, `${cur.productName} · CN ${cur.cnCode}`)]),
+                  h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '批次 / 净重'), h('div', { class: 'hh-dpp-val hh-num' }, `${cur.batchNo} · ${num(cur.quantityTon, 2)} t`)]),
+                  h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '达标结论（零知识隐藏原始单耗）'), h('div', { class: 'hh-dpp-val', style: cur.thresholdOk ? 'color:var(--hh-ok-tx)' : 'color:var(--hh-danger-tx)' }, cur.thresholdOk ? `未超标（≤ ${num(cur.thresholdIntensity, 3)} tCO₂e/t）` : `超标（> ${num(cur.thresholdIntensity, 3)} tCO₂e/t）`)]),
+                  h('div', { class: 'hh-dpp-cell' }, [h('div', { class: 'hh-dpp-label' }, '核算周期 / 主体'), h('div', { class: 'hh-dpp-val' }, `${cur.period} · ${cur.entName || '—'}`)]),
+                ]),
+                h('div', { class: 'hh-dpp-foot' }, [
+                  h('div', { class: 'flex between wrap gap-8', style: 'align-items:center' }, [
+                    h('span', { class: 'hh-dpp-label' }, 'Pedersen 承诺'),
+                    h('span', { class: 'hh-hash', style: 'cursor:pointer', onClick: () => App.copyText(cur.commitment) }, App.fmt.short(cur.commitment, 20)),
+                  ]),
+                  h('div', { class: 'flex between wrap gap-8', style: 'align-items:center' }, [
+                    h('span', { class: 'hh-dpp-label' }, '权威链锚定'),
+                    h('span', { class: 'hh-num tiny', style: 'color:var(--hh-ok-tx)' },
+                      `区块 #${(cur.chain && cur.chain.blockIndex) ?? '—'} · tx ${App.fmt.short(cur.chain && cur.chain.txId, 14)}`),
+                  ]),
+                  h('div', { class: 'flex gap-8 wrap mt-8' }, [
+                    h('button', { class: 'btn sm primary', disabled: dppBusy.value, onClick: () => verifyDppNow(cur.dppId) }, '公开免登录立即验真'),
+                    h('button', { class: 'btn sm', onClick: () => App.copyText(cur.verifyCode || ('CCH:DPP:' + cur.dppId)) }, '复制验真码'),
+                    cur.chain && cur.chain.txId && h('button', { class: 'btn sm ghost', onClick: () => App.go('/explorer/tx/' + cur.chain.txId) }, '查链上存证 ↗'),
+                  ]),
+                  vr && h('div', { class: (vr.proofValid && vr.chainAnchored) ? 'zk-ok mt-8' : 'zk-bad mt-8' }, [
+                    h('b', {}, (vr.proofValid && vr.chainAnchored) ? '✓ 公开免登录实时验真通过' : '✕ 核验异常'),
+                    h('div', { class: 'tiny mt-4' }, `范围证明：${vr.proofValid ? '有效' : '无效'}（${vr.verifyReason || '—'}） · 权威链锚定：${vr.chainAnchored ? '已确认（#' + (vr.chain && vr.chain.blockIndex) + '）' : '未找到'}`),
+                    vr.privacyNotice && h('div', { class: 'tiny dim mt-4' }, vr.privacyNotice),
+                  ]),
+                  h('div', { class: 'tiny dim mt-4' }, '合规声明：属供应链零知识隐私预举证，不替代欧盟法定核查机构现场核查。'),
+                ]),
+              ]),
+
+              h('x-card', { title: `已签发 ZK-DPP 碳护照台账（${dppList.value.length} 份）` }, {
+                actions: () => h('button', { class: 'btn sm', onClick: loadDppList }, '刷新列表'),
+                default: () => h('x-table', {
+                  columns: [
+                    { key: 'dppId', title: '护照编号', width: '160px' },
+                    { key: 'productName', title: '产品 / CN' },
+                    { key: 'batchNo', title: '批次号', width: '130px' },
+                    { key: 'quantityTon', title: '净重(t)', align: 'right', width: '90px' },
+                    { key: 'thresholdOk', title: '达标状态', width: '100px' },
+                    { key: 'block', title: '权威链区块', width: '100px' },
+                    { key: 'ops', title: '操作', width: '140px' },
+                  ],
+                  rows: dppList.value,
+                  rowKey: 'dppId',
+                  empty: '尚未签发 ZK-DPP 碳护照，填好上方表单即可 1 秒签发并上链',
+                }, {
+                  'col-dppId': ({ row }) => h('span', { class: 'hh-num tiny' }, row.dppId),
+                  'col-productName': ({ row }) => h('span', {}, `${row.productName} (${row.cnCode})`),
+                  'col-quantityTon': ({ row }) => h('span', { class: 'hh-num' }, num(row.quantityTon, 2)),
+                  'col-thresholdOk': ({ row }) => h('span', { class: ['hh-badge', row.thresholdOk ? 'hh-badge--ok' : 'hh-badge--tamper'] }, row.thresholdOk ? '达标' : '超标'),
+                  'col-block': ({ row }) => h('span', { class: 'hh-num' }, `#${(row.chain && row.chain.blockIndex) ?? '—'}`),
+                  'col-ops': ({ row }) => h('button', {
+                    class: 'btn sm',
+                    onClick: () => { dppCurrent.value = row; verifyDppNow(row.dppId); },
+                  }, '查看并验真'),
+                }),
+              }),
+            ]);
+          } else if (tab.value === 'formula') {
             /* 公式正确性证明 —— 本轮最重要的能力。
              * 上一轮的承诺 + 范围证明只能说"这个数在合理量级内"，
              * 企业完全可以填任意数字。本页证明的是"这个数是算出来的"。 */

@@ -40,6 +40,7 @@ const DESENSITIZE_PAIRS = [
   ['\u4fdd\u5b9a\u5e02\u6d9e\u6c34\u53bf', '河北省保定市（脱敏园区点位 D）'],
 ];
 const CRYPTO_BYPASS = /^(chain|evidence|zk)(\/|$)/i;
+const INTERNAL_BLOCK = /^(internal|chain\/internal)(\/|$)/i;
 
 function maskDisplayJson(text) {
   let out = text;
@@ -55,6 +56,22 @@ export async function onRequest(context) {
 
   const origin = String(env && env.AUTHORITY_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
   const subpath = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
+  let normSub = subpath;
+  try { normSub = decodeURIComponent(normSub); } catch { /* 保留原串 */ }
+  normSub = normSub.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+/, '');
+  if (INTERNAL_BLOCK.test(subpath) || INTERNAL_BLOCK.test(normSub)) {
+    return new Response(JSON.stringify({
+      code: 403,
+      message: '内部接口禁止公网访问',
+      data: null,
+    }), {
+      status: 403,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
   const target = `${origin}/api/${subpath}${new URL(request.url).search}`;
 
   /* 逐跳头不转发；Host 由 fetch 按目标重写 */

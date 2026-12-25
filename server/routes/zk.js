@@ -653,4 +653,52 @@ router.get('/selftest', wrap(async (req, res) => {
   ok(res, { ...value, cached: false, computedMs: _selftestCache.ms });
 }));
 
+/* ==================================================================================
+ * ZK-DPP 零知识数字产品碳护照（ADR-0006）
+ * ================================================================================== */
+
+/** 签发 ZK-DPP 产品碳护照（严禁 ADMIN 旁路；ENTERPRISE 强制绑定自身 orgId 防 IDOR） */
+router.post('/dpp/issue', authRequired, requireRole('ENTERPRISE', 'VERIFIER', 'REGULATOR'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const entId = resolveEnt(req, b.entId);
+  if (!entId) return fail(res, '需要 entId（企业端由令牌自动带入）', 400);
+  try {
+    const r = await ZK.issueDppPassport({
+      entId,
+      cnCode: b.cnCode,
+      productName: b.productName,
+      batchNo: b.batchNo,
+      period: b.period,
+      quantityTon: b.quantityTon,
+      embeddedIntensity: b.embeddedIntensity,
+      thresholdIntensity: b.thresholdIntensity,
+      operator: req.user.username,
+    });
+    await writeLog(req, 'ZK-DPP', '签发零知识产品碳护照', r.dppId,
+      `${r.productName}(${r.cnCode}) 批次 ${r.batchNo} · 达标=${r.thresholdOk} · 上链 #${r.chain.blockIndex}`);
+    ok(res, r, `ZK-DPP 碳护照 ${r.dppId} 已签发并锚定区块 #${r.chain.blockIndex}`);
+  } catch (e) {
+    fail(res, e.message, 400);
+  }
+}));
+
+/** 查询 ZK-DPP 护照列表（企业仅看本企，核查/监管看全域） */
+router.get('/dpp/list', authRequired, wrap(async (req, res) => {
+  const entId = resolveEnt(req, req.query.entId);
+  const r = await ZK.listDppPassports({
+    entId,
+    cnCode: req.query.cnCode,
+    page: req.query.page,
+    size: req.query.size,
+  });
+  ok(res, r);
+}));
+
+/** 公开核验 ZK-DPP 护照（免登录，海关/买家随时可实时重验 ZK 范围证明与链上锚定） */
+router.get('/dpp/verify/:dppId', wrap(async (req, res) => {
+  const r = await ZK.verifyDppPassport(req.params.dppId);
+  if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.dppId} 不存在`, 404);
+  ok(res, r);
+}));
+
 module.exports = router;

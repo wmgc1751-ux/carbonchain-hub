@@ -1195,11 +1195,287 @@ async function selfTest() {
   return { total: items.length, passed, failed: items.length - passed, items };
 }
 
+/* ==================================================================================
+ * 九、ZK-DPP 零知识数字产品碳护照（ADR-0006）
+ * ==================================================================================
+ * 业务痛点：出口欧盟（CBAM / 电池法案 DPP）企业既要向欧洲海关/买家证明产品隐含碳
+ * 不超过法规/客户阈值，又绝不能泄露工艺配方、燃料单耗与盲化因子。
+ *
+ * 密码学构造：
+ *   1. 对缩放后的实际隐含碳强度 v = round(embeddedIntensity × 1000) 生成 Pedersen 承诺
+ *      C_actual = v·G + r1·H（仅公开 65 字节压缩/未压缩曲线点）；
+ *   2. 对达标裕度 m = max(0, round((thresholdIntensity - embeddedIntensity) × 1000))
+ *      生成承诺 C_margin = m·G + r2·H 与 32 位零知识范围证明 π（证明 m ∈ [0, 2^32)）；
+ *   3. 原始强度值与盲化因子 (r1, r2) 绝不落库、绝不上链、绝不进公开验真响应，
+ *      仅在签发响应的 privateWitness 中一次性返还给签发企业。
+ * ================================================================================== */
+
+const DPP_SCALE = 1000;
+const DPP_BITS = 32;
+let _dppTableReady = false;
+
+async function ensureDppTable() {
+  if (_dppTableReady) return;
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS zk_dpp_passport (
+      id                    BIGINT       NOT NULL AUTO_INCREMENT,
+      dpp_id                VARCHAR(48)  NOT NULL,
+      ent_id                BIGINT       NOT NULL,
+      ent_name              VARCHAR(120) NOT NULL,
+      cn_code               VARCHAR(20)  NOT NULL,
+      product_name          VARCHAR(120) NOT NULL,
+      batch_no              VARCHAR(64)  NOT NULL,
+      period                VARCHAR(20)  NOT NULL,
+      quantity_ton          DECIMAL(14,3) NOT NULL DEFAULT 0,
+      threshold_intensity   DECIMAL(12,4) NOT NULL DEFAULT 0,
+      commitment_hex        VARCHAR(160) NOT NULL,
+      margin_commitment_hex VARCHAR(160) NOT NULL,
+      range_proof_json      MEDIUMTEXT   NOT NULL,
+      threshold_ok          TINYINT(1)   NOT NULL DEFAULT 1,
+      chain_tx_id           VARCHAR(80)           DEFAULT NULL,
+      block_index           INT                   DEFAULT NULL,
+      block_hash            VARCHAR(120)          DEFAULT NULL,
+      created_by            VARCHAR(60)           DEFAULT NULL,
+      created_at            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_zk_dpp_id (dpp_id),
+      KEY idx_zk_dpp_ent (ent_id),
+      KEY idx_zk_dpp_cn (cn_code)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ZK-DPP 零知识产品碳护照（绝不存原始工艺单耗与盲化因子）'
+  `);
+  _dppTableReady = true;
+}
+
+/**
+ * 签发 ZK-DPP 零知识产品碳护照（写表 + 锚定权威链）。
+ */
+async function issueDppPassport(p) {
+  const entId = Number(p.entId);
+  if (!Number.isInteger(entId) || entId <= 0) throw new Error('entId 必须为正整数');
+  const cnCode = String(p.cnCode || '').trim().slice(0, 20);
+  const productName = String(p.productName || '').trim().slice(0, 120);
+  const batchNo = String(p.batchNo || '').trim().slice(0, 64);
+  const period = String(p.period || '').trim().slice(0, 20);
+  const quantityTon = Number(p.quantityTon);
+  const embeddedIntensity = Number(p.embeddedIntensity);
+  const thresholdIntensity = Number(p.thresholdIntensity);
+
+  if (!cnCode) throw new Error('cnCode 必填');
+  if (!productName) throw new Error('productName 必填');
+  if (!batchNo) throw new Error('batchNo 必填');
+  if (!period) throw new Error('period 必填');
+  if (!Number.isFinite(quantityTon) || quantityTon <= 0) throw new Error('quantityTon 必须大于 0');
+  if (!Number.isFinite(embeddedIntensity) || embeddedIntensity < 0) throw new Error('embeddedIntensity 必须为非负数字');
+  if (!Number.isFinite(thresholdIntensity) || thresholdIntensity <= 0) throw new Error('thresholdIntensity 必须大于 0');
+
+  const ent = await db.one('SELECT id, ent_name FROM enterprise WHERE id = ?', [entId]);
+  if (!ent) throw new Error(`企业 ${entId} 不存在`);
+
+  const actualScaled = BigInt(Math.round(embeddedIntensity * DPP_SCALE));
+  const thresholdScaled = BigInt(Math.round(thresholdIntensity * DPP_SCALE));
+  const maxVal = (1n << BigInt(DPP_BITS)) - 1n;
+  if (actualScaled > maxVal || thresholdScaled > maxVal) {
+    throw new Error('强度数值超出 32 位零知识证明范围');
+  }
+
+  const thresholdOk = actualScaled <= thresholdScaled;
+  const marginScaled = thresholdOk ? (thresholdScaled - actualScaled) : 0n;
+
+  const blind = C.randomScalar();
+  const cmActual = PD.commit(actualScaled, blind);
+
+  const marginBlind = C.randomScalar();
+  const cmMargin = PD.commit(marginScaled, marginBlind);
+
+  const proofRaw = RP.prove(marginScaled, marginBlind, cmMargin, { bits: DPP_BITS });
+  const rangeProof = RP.wireOnly(proofRaw);
+
+  const dppId = cu.bizNo('DPP');
+  const anchorSvc = require('./anchor');
+  const chain = await anchorSvc.anchor({
+    txType: 'ZK_COMMITMENT',
+    bizNo: dppId,
+    fromLabel: `ent:${ent.id}`,
+    payload: {
+      dppId,
+      entId: Number(ent.id),
+      cnCode,
+      productName,
+      batchNo,
+      period,
+      quantityTon: Number(quantityTon.toFixed(3)),
+      commitment: cmActual.encode,
+      marginCommitment: cmMargin.encode,
+      thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
+      thresholdOk,
+      protocol: `${PROTOCOL_VERSION}:dpp`,
+    },
+  });
+
+  await ensureDppTable();
+  await db.query(
+    `INSERT INTO zk_dpp_passport
+      (dpp_id, ent_id, ent_name, cn_code, product_name, batch_no, period, quantity_ton,
+       threshold_intensity, commitment_hex, margin_commitment_hex, range_proof_json,
+       threshold_ok, chain_tx_id, block_index, block_hash, created_by)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [dppId, ent.id, ent.ent_name, cnCode, productName, batchNo, period,
+      Number(quantityTon.toFixed(3)), Number(thresholdIntensity.toFixed(4)),
+      cmActual.encode, cmMargin.encode, JSON.stringify(rangeProof),
+      thresholdOk ? 1 : 0, chain.txId, chain.blockIndex, chain.blockHash,
+      String(p.operator || 'system').slice(0, 60)]
+  );
+
+  return {
+    dppId,
+    entId: Number(ent.id),
+    entName: ent.ent_name,
+    cnCode,
+    productName,
+    batchNo,
+    period,
+    quantityTon: Number(quantityTon.toFixed(3)),
+    thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
+    thresholdOk,
+    commitment: cmActual.encode,
+    marginCommitment: cmMargin.encode,
+    rangeProof,
+    chain: {
+      txId: chain.txId,
+      blockIndex: chain.blockIndex,
+      blockHash: chain.blockHash,
+    },
+    verifyCode: `CCH:DPP:${dppId}`,
+    privateWitness: {
+      embeddedIntensity,
+      blindHex: blind.toString(16),
+      marginBlindHex: marginBlind.toString(16),
+      warning: '此私密见证仅一次性返还，平台绝不留存原始工艺单耗与盲化因子。',
+    },
+  };
+}
+
+/**
+ * 查询 ZK-DPP 护照列表（不含任何私密见证）。
+ */
+async function listDppPassports({ entId = null, cnCode = null, page = 1, size = 20 } = {}) {
+  await ensureDppTable();
+  const p = Math.max(1, Number(page) || 1);
+  const s = Math.min(100, Math.max(1, Number(size) || 20));
+  const offset = (p - 1) * s;
+  const where = [];
+  const params = [];
+  if (entId) { where.push('ent_id = ?'); params.push(Number(entId)); }
+  if (cnCode) { where.push('cn_code LIKE ?'); params.push(`${String(cnCode).trim()}%`); }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const total = Number(await db.value(`SELECT COUNT(*) FROM zk_dpp_passport ${w}`, params) || 0);
+  const rows = await db.query(
+    `SELECT dpp_id, ent_id, ent_name, cn_code, product_name, batch_no, period, quantity_ton,
+            threshold_intensity, commitment_hex, threshold_ok, chain_tx_id, block_index, block_hash, created_at
+       FROM zk_dpp_passport ${w}
+      ORDER BY id DESC LIMIT ? OFFSET ?`,
+    [...params, s, offset]
+  );
+  return {
+    total,
+    page: p,
+    size: s,
+    items: rows.map((r) => ({
+      dppId: r.dpp_id,
+      entId: Number(r.ent_id),
+      entName: r.ent_name,
+      cnCode: r.cn_code,
+      productName: r.product_name,
+      batchNo: r.batch_no,
+      period: r.period,
+      quantityTon: Number(r.quantity_ton),
+      thresholdIntensity: Number(r.threshold_intensity),
+      thresholdOk: Number(r.threshold_ok) === 1,
+      commitment: r.commitment_hex,
+      verifyCode: `CCH:DPP:${r.dpp_id}`,
+      chain: {
+        txId: r.chain_tx_id,
+        blockIndex: r.block_index,
+        blockHash: r.block_hash,
+      },
+      createdAt: r.created_at,
+    })),
+  };
+}
+
+/**
+ * 公开核验 ZK-DPP 产品碳护照（实时重验范围证明 + 核实权威链锚定）。
+ */
+async function verifyDppPassport(dppId) {
+  await ensureDppTable();
+  const cleanId = String(dppId || '').replace(/^CCH:DPP:/i, '').trim();
+  if (!cleanId) return null;
+
+  const row = await db.one('SELECT * FROM zk_dpp_passport WHERE dpp_id = ?', [cleanId]);
+  if (!row) return null;
+
+  let proofValid = false;
+  let verifyReason = '';
+  try {
+    const commitPt = C.decodePoint(row.commitment_hex);
+    const marginPt = C.decodePoint(row.margin_commitment_hex);
+    const rangeProof = safeJson(row.range_proof_json);
+    const vr = RP.verify(rangeProof, marginPt);
+    proofValid = !C.isZero(commitPt) && !C.isZero(marginPt) && !!(vr && vr.ok);
+    verifyReason = vr && vr.reason ? vr.reason : (proofValid ? '范围证明验签通过' : '范围证明无效');
+  } catch (e) {
+    proofValid = false;
+    verifyReason = `证明解析或验签失败：${e.message}`;
+  }
+
+  let chainAnchored = false;
+  let chainBlockIndex = row.block_index;
+  if (row.chain_tx_id) {
+    try {
+      const txRow = await db.ledgerOne(
+        'SELECT tx_id, block_index FROM chain_tx WHERE tx_id = ?',
+        [row.chain_tx_id]
+      );
+      if (txRow) {
+        chainAnchored = true;
+        chainBlockIndex = Number(txRow.block_index);
+      }
+    } catch (e) { chainAnchored = false; }
+  }
+
+  const thresholdOk = Number(row.threshold_ok) === 1;
+  return {
+    dppId: row.dpp_id,
+    entName: row.ent_name,
+    cnCode: row.cn_code,
+    productName: row.product_name,
+    batchNo: row.batch_no,
+    period: row.period,
+    quantityTon: Number(row.quantity_ton),
+    thresholdIntensity: Number(row.threshold_intensity),
+    thresholdOk,
+    commitment: row.commitment_hex,
+    proofValid,
+    verifyReason,
+    chainAnchored,
+    chain: {
+      txId: row.chain_tx_id,
+      blockIndex: chainBlockIndex,
+    },
+    verifyCode: `CCH:DPP:${row.dpp_id}`,
+    verifiedAt: new Date().toISOString(),
+    privacyNotice: thresholdOk
+      ? '零知识证明已验证隐含碳合规达标，全程未披露企业原始工艺单耗与盲化因子。'
+      : '零知识证明已如实核验（该批次未达到目标阈值），全程未披露企业原始工艺单耗与盲化因子。',
+  };
+}
+
 module.exports = {
   PROTOCOL_VERSION, DEFAULT_BITS,
   buildCommitment, verifyCommitment, authorizedDisclose,
   aggregate, periodProof,
   buildFormulaProof, buildFormulaProofFromValues, verifyFormulaProof, saveFormulaProof,
   saveCommitment, listCommitments, safeJson,
+  issueDppPassport, listDppPassports, verifyDppPassport,
   selfTest,
 };

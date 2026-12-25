@@ -51,12 +51,9 @@ const M = require('./methodology');
  * 一、CBAM 免费配额递减因子（2026-2034）
  * ==================================================================================
  * 依据：EU ETS Directive 2003/87/EC Art. 10a(1a) 与 CBAM 条例 Art. 31。
- * 免费配额在 2026-2034 年间线性退坡，2034 年归零，此后全部需购买证书。
+ * 免费配额在 2026-2034 年间按 Art.10a 阶梯表退坡，2034 年归零，此后全部需购买证书。
  *
- * ⚠ 精确值取决于 CBAM 实施条例的最终文本，不同版本存在细微差异。
- *   本表采用「线性退坡」这一法条主干：2026 年保留 97.5%，每年减 10 个百分点，
- *   2034 年为 2.5%（象征性尾数），2035 年起为 0。
- *   平台把这张表**完整公开**并可被覆盖（CBAM_FACTOR_SCHEDULE 环境变量），
+ * ⚠ 平台把这张表**完整公开**并可被环境变量覆盖（CBAM_FACTOR_SCHEDULE），
  *   因为"用一个不公开的系数算钱"是不可接受的。
  */
 const DEFAULT_FACTOR_SCHEDULE = {
@@ -85,9 +82,9 @@ function cbamFactor(year) {
     } catch (e) { /* 覆盖非法时用缺省表，不崩 */ }
   }
   if (schedule[y] !== undefined) return { factor: Number(schedule[y]), year: y, exact: true };
-  /* 超出表范围：2038 年后归零；2025 年前不适用（过渡期只报不缴） */
-  if (y >= 2038) return { factor: 0, year: y, exact: false,
-    note: '2038 年起免费配额已归零，全部排放需购买证书' };
+  /* 超出表范围：2034 年起归零；2025 年前不适用（过渡期只报不缴） */
+  if (y >= 2034) return { factor: 0, year: y, exact: false,
+    note: '2034 年起免费配额已归零，全部排放需购买证书' };
   if (y < 2026) return { factor: 1, year: y, exact: false,
     note: '2026 年前为 CBAM 过渡期，只履行报告义务、不缴证书' };
   return { factor: 0, year: y, exact: false, note: '年度超出登记表范围，按 0 处理（全部需购买）' };
@@ -635,9 +632,176 @@ async function selfTest() {
   return { total: items.length, passed, failed: items.length - passed, items };
 }
 
+/* ==================================================================================
+ * 九、1 分钟 CBAM 省税账单（ADR-0006）
+ * ==================================================================================
+ * 对比「欧盟默认值惩罚申报（EU 2023/1773 缺省值 + 10%~30% 惩罚加成）」
+ * vs「瀚海实测 + ZK-DPP 举证申报（含原产国已付碳价扣减 Art.9）」，
+ * 输出年度直接省税额、2026–2030 五年退坡累计省税预测与 14 天 PoC 回本天数。
+ * ================================================================================== */
+
+const EU_DEFAULT_PUNITIVE = {
+  STEEL_HRC:      { defaultIntensity: 2.15,  markupPct: 20, ref: 'EU CBAM 过渡期钢铁热轧缺省值 + 20% 惩罚加成' },
+  STEEL_SECTION:  { defaultIntensity: 2.10,  markupPct: 20, ref: 'EU CBAM 过渡期型钢缺省值 + 20% 惩罚加成' },
+  ALU_UNWROUGHT:  { defaultIntensity: 14.50, markupPct: 25, ref: 'EU CBAM 过渡期电解铝缺省值 + 25% 惩罚加成' },
+  ALU_PRODUCT:    { defaultIntensity: 14.80, markupPct: 25, ref: 'EU CBAM 过渡期铝制品缺省值 + 25% 惩罚加成' },
+  CEMENT_CLINKER: { defaultIntensity: 1.05,  markupPct: 15, ref: 'EU CBAM 过渡期水泥熟料缺省值 + 15% 惩罚加成' },
+  CEMENT:         { defaultIntensity: 0.95,  markupPct: 15, ref: 'EU CBAM 过渡期硅酸盐水泥缺省值 + 15% 惩罚加成' },
+  FERTILIZER_N:   { defaultIntensity: 2.65,  markupPct: 20, ref: 'EU CBAM 过渡期氮肥缺省值 + 20% 惩罚加成' },
+  ELECTRICITY:    { defaultIntensity: 0.78,  markupPct: 15, ref: 'EU CBAM 过渡期电力缺省值 + 15% 惩罚加成' },
+  HYDROGEN:       { defaultIntensity: 10.50, markupPct: 20, ref: 'EU CBAM 过渡期灰氢缺省值 + 20% 惩罚加成' },
+};
+
+const POC_REFERENCE_COST_CNY = 120000;
+
+/**
+ * 计算 1 分钟 CBAM 省税账单（纯计算、可复算、无副作用）。
+ */
+function computeSavingsReport(p = {}) {
+  const product = findProduct(p.cnCode);
+  if (!product) {
+    throw new Error(`CN Code ${p.cnCode} 不在 CBAM 覆盖范围内。`
+      + `受覆盖品类：${listProducts().map((x) => `${x.nameCn}(${x.cnCodes[0]})`).join('、')}`);
+  }
+  const quantityTon = Number(p.quantityTon);
+  const actualIntensity = Number(p.actualIntensity);
+  if (!Number.isFinite(quantityTon) || quantityTon <= 0) {
+    throw new Error('quantityTon（出口量）必须大于 0');
+  }
+  if (!Number.isFinite(actualIntensity) || actualIntensity < 0) {
+    throw new Error('actualIntensity（实测隐含碳强度）必须为非负数字');
+  }
+
+  const year = Number(p.year) || 2026;
+  const fxCnyPerEur = Number.isFinite(Number(p.fxCnyPerEur)) && Number(p.fxCnyPerEur) > 0
+    ? Number(p.fxCnyPerEur) : 7.85;
+  const domesticCarbonPriceCny = Number.isFinite(Number(p.domesticCarbonPriceCny)) && Number(p.domesticCarbonPriceCny) >= 0
+    ? Number(p.domesticCarbonPriceCny) : 95;
+
+  const prices = resolvePrices({ euaPriceEur: p.euaPriceEur, eurCny: fxCnyPerEur });
+  const euDef = EU_DEFAULT_PUNITIVE[product.key] || { defaultIntensity: Number((actualIntensity * 1.25).toFixed(4)), markupPct: 20, ref: 'EU CBAM 缺省值 + 20% 惩罚加成' };
+  const defaultIntensity = euDef.defaultIntensity;
+
+  function calcForYear(y) {
+    const cf = cbamFactor(y);
+    const freePerTon = product.benchmark * cf.factor;
+
+    const defaultPayablePerTon = Math.max(0, defaultIntensity - freePerTon);
+    const defaultCerts = Math.ceil(defaultPayablePerTon * quantityTon);
+    const defaultTaxEur = Number((defaultCerts * prices.euaPriceEur).toFixed(2));
+
+    const actualPayablePerTon = Math.max(0, actualIntensity - freePerTon);
+    const actualCerts = Math.ceil(actualPayablePerTon * quantityTon);
+    const actualGrossEur = actualCerts * prices.euaPriceEur;
+    const domesticDeductEur = domesticCarbonPriceCny > 0
+      ? Math.min(actualGrossEur, (actualCerts * domesticCarbonPriceCny) / prices.eurCny)
+      : 0;
+    const actualTaxEur = Number(Math.max(0, actualGrossEur - domesticDeductEur).toFixed(2));
+
+    const savingsEur = Number(Math.max(0, defaultTaxEur - actualTaxEur).toFixed(2));
+    const savingsCny = Number((savingsEur * prices.eurCny).toFixed(2));
+    const certificatesSaved = Math.max(0, defaultCerts - actualCerts);
+    const savingsPct = defaultTaxEur > 0 ? Number(((savingsEur / defaultTaxEur) * 100).toFixed(1)) : 0;
+
+    return {
+      year: y,
+      cbamFactor: cf.factor,
+      freeSharePct: Number((cf.factor * 100).toFixed(1)),
+      defaultCerts,
+      actualCerts,
+      certificatesSaved,
+      defaultTaxEur,
+      actualTaxEur,
+      domesticDeductEur: Number(domesticDeductEur.toFixed(2)),
+      savingsEur,
+      savingsCny,
+      savingsPct,
+    };
+  }
+
+  const current = calcForYear(year);
+  const pocPaybackDays = current.savingsCny > 0
+    ? Math.max(1, Math.ceil((POC_REFERENCE_COST_CNY / current.savingsCny) * 365))
+    : null;
+
+  const fiveYearProjection = [];
+  let cumEur = 0;
+  let cumCny = 0;
+  for (let y = 2026; y <= 2030; y++) {
+    const row = calcForYear(y);
+    cumEur = Number((cumEur + row.savingsEur).toFixed(2));
+    cumCny = Number((cumCny + row.savingsCny).toFixed(2));
+    fiveYearProjection.push({
+      year: y,
+      cbamFactor: row.cbamFactor,
+      freeSharePct: row.freeSharePct,
+      defaultTaxEur: row.defaultTaxEur,
+      actualTaxEur: row.actualTaxEur,
+      savingsEur: row.savingsEur,
+      savingsCny: row.savingsCny,
+      cumulativeSavingsEur: cumEur,
+      cumulativeSavingsCny: cumCny,
+    });
+  }
+
+  return {
+    product: {
+      cnCode: String(p.cnCode),
+      matchedCnCode: product.matchedCnCode,
+      key: product.key,
+      nameCn: String(p.productName || product.cn),
+      benchmark: product.benchmark,
+      unit: product.unit,
+    },
+    input: {
+      year,
+      quantityTon,
+      actualIntensity,
+      defaultIntensity,
+      defaultMarkupPct: euDef.markupPct,
+      euaPriceEur: prices.euaPriceEur,
+      fxCnyPerEur: prices.eurCny,
+      domesticCarbonPriceCny,
+    },
+    summary: {
+      defaultTaxEur: current.defaultTaxEur,
+      actualTaxEur: current.actualTaxEur,
+      domesticDeductEur: current.domesticDeductEur,
+      annualSavingsEur: current.savingsEur,
+      annualSavingsCny: current.savingsCny,
+      savingsPct: current.savingsPct,
+      certificatesSaved: current.certificatesSaved,
+      pocPaybackDays,
+    },
+    fiveYearProjection,
+    assumptions: {
+      scopeCoverage: ['STEEL_HRC', 'STEEL_SECTION', 'ALU_UNWROUGHT', 'ALU_PRODUCT', 'HYDROGEN'].includes(product.key)
+        ? `当前品类（${product.cn} / CN ${product.matchedCnCode}）依据 EU 2023/956 Art.7(1) & Annex II 仅计直接排放（Scope 1），不计间接排放`
+        : `当前品类（${product.cn} / CN ${product.matchedCnCode}）依据 EU 2023/956 Art.7(1) & Annex II 同时涵盖直接排放与间接排放（Scope 1 + Scope 2）`,
+      regulations: [
+        'Regulation (EU) 2023/956 Art.7(1) & Annex II（钢铁/铝/氢仅计直接排放，水泥/电力/化肥含间接排放）、Art.9（原产国已付碳价扣减）、Art.22（授权申报人）、Art.31（免费配额退坡）',
+        'Directive 2003/87/EC Art.10a（2026–2034 免费配额阶梯退坡曲线，2034 年归零）',
+        'Implementing Regulation (EU) 2023/1773（过渡期缺省值与无实测惩罚规则）',
+        'Omnibus Regulation (EU) 2025/2083（年度累计进口 50 吨以下小额豁免门槛，年度 CBAM 申报与证书清缴截止日为次年 9 月 30 日）',
+      ],
+      omnibusThresholdNote: quantityTon < 50
+        ? '提示：依据 Omnibus Reg.(EU)2025/2083，单一进口商年度累计进口量低于 50 吨（电力/氢除外）可适用小额豁免门槛；正式年度申报截止日为次年 9 月 30 日。'
+        : '依据 Omnibus Reg.(EU)2025/2083，当前出口量已超过 50 吨年度豁免门槛，须于次年 9 月 30 日前完成 CBAM 年度申报与证书清缴。',
+      zkDppLegalBoundary: 'ZK-DPP 零知识产品碳护照属“供应链零知识隐私预举证”工具，用于在不泄露原始工艺单耗的前提下向欧洲买家与预审方证明碳强度达标，不替代欧盟法定认证核查机构（Accredited Verifier）的现场核查义务。',
+      defaultFactorSource: euDef.ref,
+      euaPriceSource: prices.euaSource,
+      fxSource: prices.fxSource,
+      domesticCarbonPriceNote: `原产国已付碳价按 ${domesticCarbonPriceCny} CNY/tCO2e 估算扣减（需配合可核验清缴凭证）`,
+      pocPaybackNote: `PoC 投资回本天数按瀚海标准年化部署参考价 ¥${POC_REFERENCE_COST_CNY.toLocaleString()} 测算`,
+      caveat: prices.caveat,
+    },
+  };
+}
+
 module.exports = {
   DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS,
   cbamFactor, cbamFactorSchedule, findProduct, listProducts,
   resolvePrices, resolveEmbedded, calculateCertificate, issueCertificate,
+  computeSavingsReport,
   selfTest,
 };

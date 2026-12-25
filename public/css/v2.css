@@ -1001,3 +1001,197 @@ input.is-err, select.is-err, textarea.is-err {
 /* 画布兜底：three.js/echarts 之外偶有画布按初始化尺寸硬排（.tw-* 等），
    允许布局盒收缩到容器内；带 ResizeObserver 的图表会随即 resize 到正确尺寸。 */
 canvas { max-width: 100%; }
+
+/* =====================================================================
+   瀚海（Hanhai）精密工业 Design Tokens v1.0（登顶战役 P2）
+   遵循 contracts/strategy/05-hanhai-industrial-design-tokens.md
+   零外链 CDN/字体 · 1px 精密描边 · 全数据 tabular-nums · 三态脉冲徽标
+   ===================================================================== */
+:root, [data-theme="dark"] {
+  --hh-bg-0: #070b11;
+  --hh-bg-1: #0c121b;
+  --hh-bg-2: #121a26;
+  --hh-panel: #0f1621;
+  --hh-panel-2: #141d2b;
+  --hh-line: rgba(226, 232, 240, .10);
+  --hh-line-2: rgba(226, 232, 240, .18);
+  --hh-ok: #10b981;
+  --hh-ok-tx: #6ee7b7;
+  --hh-ok-bg: rgba(16, 185, 129, .11);
+  --hh-ok-bd: rgba(16, 185, 129, .32);
+  --hh-warn: #d97706;
+  --hh-warn-tx: #fcd34d;
+  --hh-warn-bg: rgba(217, 119, 6, .12);
+  --hh-warn-bd: rgba(245, 158, 11, .36);
+  --hh-danger: #e11d48;
+  --hh-danger-tx: #fda4af;
+  --hh-danger-bg: rgba(225, 29, 72, .13);
+  --hh-danger-bd: rgba(244, 63, 94, .42);
+  --hh-inner-glass: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+[data-theme="light"] {
+  --hh-bg-0: #f6f8fa;
+  --hh-bg-1: #ffffff;
+  --hh-bg-2: #eef2f6;
+  --hh-panel: #ffffff;
+  --hh-panel-2: #f8fafc;
+  --hh-line: rgba(15, 23, 42, .10);
+  --hh-line-2: rgba(15, 23, 42, .18);
+  --hh-ok: #047857;
+  --hh-ok-tx: #065f46;
+  --hh-ok-bg: #ecfdf5;
+  --hh-ok-bd: #a7f3d0;
+  --hh-warn: #b45309;
+  --hh-warn-tx: #92400e;
+  --hh-warn-bg: #fffbeb;
+  --hh-warn-bd: #fcd34d;
+  --hh-danger: #be123c;
+  --hh-danger-tx: #9f1239;
+  --hh-danger-bg: #fff1f2;
+  --hh-danger-bd: #fda4af;
+  --hh-inner-glass: none;
+}
+
+.hh-num, .kpi-val, td.num, .hash-mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.015em;
+}
+.hh-hash {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--tx-2);
+  word-break: break-all;
+}
+
+/* 三态精密徽标与心跳脉冲 */
+.hh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--hh-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.hh-dot, .hh-pulse {
+  position: relative;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+.hh-dot::after, .hh-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: 0;
+  animation: hh-pulse 2.2s ease-out infinite;
+}
+.hh-badge--ok { color: var(--hh-ok-tx); background: var(--hh-ok-bg); border-color: var(--hh-ok-bd); }
+.hh-badge--degraded { color: var(--hh-warn-tx); background: var(--hh-warn-bg); border-color: var(--hh-warn-bd); }
+.hh-badge--degraded .hh-dot::after, .hh-badge--degraded .hh-pulse::after { animation-duration: 1.6s; }
+.hh-badge--tamper { color: var(--hh-danger-tx); background: var(--hh-danger-bg); border-color: var(--hh-danger-bd); }
+.hh-badge--tamper .hh-dot::after, .hh-badge--tamper .hh-pulse::after { animation-duration: .95s; }
+@keyframes hh-pulse {
+  0% { transform: scale(.7); opacity: .72; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hh-dot::after, .hh-pulse::after { animation: none; opacity: 0; }
+}
+
+/* ZK-DPP 零知识产品碳护照精密铭牌 */
+.hh-dpp-card {
+  background: var(--hh-panel);
+  border: 1px solid var(--hh-line-2);
+  border-radius: 12px;
+  box-shadow: var(--hh-inner-glass);
+  overflow: hidden;
+  max-width: 620px;
+}
+.hh-dpp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  flex-wrap: wrap;
+}
+.hh-dpp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--hh-line);
+}
+.hh-dpp-cell {
+  padding: 11px 16px;
+  border-right: 1px solid var(--hh-line);
+  border-bottom: 1px solid var(--hh-line);
+}
+.hh-dpp-cell:nth-child(2n) { border-right: 0; }
+.hh-dpp-label {
+  font-size: 11px;
+  color: var(--tx-3);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+.hh-dpp-val { font-size: 13.5px; color: var(--tx-0); font-weight: 600; }
+.hh-dpp-foot {
+  background: var(--hh-panel-2);
+  padding: 12px 16px;
+  display: grid;
+  gap: 6px;
+}
+
+/* 1 分钟 CBAM 省税账单 A4 打印精排（零外部 PDF 库） */
+.hh-cbam-print table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+}
+.hh-cbam-print th, .hh-cbam-print td {
+  border: 1px solid var(--hh-line);
+  padding: 7px 10px;
+  font-size: 12.4px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.hh-cbam-print th { color: var(--tx-2); font-weight: 600; background: rgba(255, 255, 255, .02); }
+.hh-cbam-print td.num { text-align: right; font-family: var(--mono); }
+.hh-cbam-delta {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--hh-ok-tx);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hh-cbam-foot {
+  font-size: 11.4px;
+  color: var(--tx-3);
+  border-top: 1px solid var(--hh-line);
+  margin-top: 12px;
+  padding-top: 8px;
+  line-height: 1.7;
+}
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html, body { background: #fff !important; color: #0f172a !important; font-size: 10.5pt; }
+  .sidebar, .topbar, .ai-float, .no-print, .toast, .cmd-backdrop { display: none !important; }
+  .hh-cbam-print { width: 100%; background: #fff !important; color: #0f172a !important; box-shadow: none !important; border: 0 !important; }
+  .hh-cbam-print, .hh-cbam-print tr, .hh-dpp-card { break-inside: avoid; page-break-inside: avoid; }
+  .hh-cbam-print th, .hh-cbam-print td { border: 1px solid #cbd5e1 !important; color: #0f172a !important; padding: 6px 8px; }
+  .hh-cbam-print th { background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .hh-cbam-delta { font-size: 18pt; color: #047857 !important; border-top: 2px solid #0f172a; padding-top: 8px; }
+  .hh-cbam-foot { font-size: 8.5pt; color: #475569 !important; border-top: 1px solid #cbd5e1 !important; }
+}

@@ -17,6 +17,7 @@
 
 const express = require('express');
 const I = require('../services/international');
+const CBAM = require('../services/cbam');
 const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 
 const router = express.Router();
@@ -80,6 +81,26 @@ router.post('/cbam/generate', wrap(async (req, res) => {
       `${r.calc.cnGoods} · 隐含碳 ${r.calc.embeddedIntensity} tCO2e/${r.calc.unit} · 指纹 ${r.digest.algorithm}:${r.digest.digest.slice(0, 16)}…`);
     ok(res, r, `CBAM 申报包 ${r.declNo} 已生成并上链（区块 ${r.chain.blockIndex || '—'}）`);
   } catch (e) { fail(res, e.message, 400); }
+}));
+
+/** 1 分钟 CBAM 省税账单（ADR-0006：欧盟默认值惩罚路径 vs 瀚海实测+ZK-DPP 举证路径） */
+router.post('/cbam/savings-report', wrap(async (req, res) => {
+  const b = req.body || {};
+  try {
+    const r = CBAM.computeSavingsReport({
+      cnCode: b.cnCode,
+      productName: b.productName,
+      quantityTon: b.quantityTon,
+      actualIntensity: b.actualIntensity,
+      year: b.year,
+      euaPriceEur: b.euaPriceEur,
+      fxCnyPerEur: b.fxCnyPerEur,
+      domesticCarbonPriceCny: b.domesticCarbonPriceCny,
+    });
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, 400);
+  }
 }));
 
 router.get('/cbam/declarations', wrap(async (req, res) => {
