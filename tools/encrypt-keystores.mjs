@@ -4,8 +4,9 @@
  * ==================================================================
  * 与 server/blockchain/keystore.js、server/blockchain/sm2-keystore.js
  * 保持逐字节一致的静态加密格式：
- *   { __enc: 'aes-256-gcm', iv: <base64 12B>, tag: <base64 16B>, data: <base64> }
- *   key = SHA-256(String(KEYSTORE_SECRET))
+ *   { __enc: 'aes-256-gcm', __kdf: 'scrypt-v2', iv: <base64 12B>, tag: <base64 16B>, data: <base64> }
+ *   key = scryptSync(String(KEYSTORE_SECRET), 'carbonchain-hub/keystore-kdf/v2', 32, { N: 16384, r: 8, p: 1 })
+ *   （--verify 与幂等校验同时兼容旧版无 __kdf 字段的 SHA-256 密文）
  *
  * 用法：
  *   # 加密并即时自检（推荐通过环境变量传口令，避免进入 shell 历史）
@@ -29,6 +30,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const DEFAULT_FILES = ['keystore.json', 'sm2-keystore.json'];
+const KDF_NAME = 'scrypt-v2';
+const KDF_LEGACY_LABEL = 'legacy-sha256';
+const KDF_SALT = 'carbonchain-hub/keystore-kdf/v2';
+const KDF_OPTS = { N: 16384, r: 8, p: 1 };
+const _scryptCache = new Map();
 const FORBIDDEN_MARKERS = [
   'PLAINTEXT',
   'BEGIN PRIVATE KEY',
@@ -55,20 +61,41 @@ function parseArgs(argv) {
   return out;
 }
 
-function deriveKey(secret) {
+function assertSecret(secret) {
   if (!secret || !String(secret).trim()) {
     throw new Error('缺少 KEYSTORE_SECRET（请通过环境变量或 --secret 提供）');
   }
-  return crypto.createHash('sha256').update(String(secret)).digest();
+  return String(secret);
+}
+
+function deriveKeyScrypt(secret) {
+  const s = assertSecret(secret);
+  if (_scryptCache.has(s)) return _scryptCache.get(s);
+  const key = crypto.scryptSync(s, KDF_SALT, 32, KDF_OPTS);
+  _scryptCache.set(s, key);
+  return key;
+}
+
+function deriveKeyLegacySha256(secret) {
+  const s = assertSecret(secret);
+  return crypto.createHash('sha256').update(s).digest();
+}
+
+function detectKdf(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.__kdf === KDF_NAME) return KDF_NAME;
+  if (!payload.__kdf) return KDF_LEGACY_LABEL;
+  throw new Error(`不支持的私钥库 KDF 版本（${payload.__kdf}）`);
 }
 
 function encryptObject(obj, secret) {
-  const key = deriveKey(secret);
+  const key = deriveKeyScrypt(secret);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const data = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
   return {
     __enc: 'aes-256-gcm',
+    __kdf: KDF_NAME,
     iv: iv.toString('base64'),
     tag: cipher.getAuthTag().toString('base64'),
     data: data.toString('base64'),
@@ -76,10 +103,12 @@ function encryptObject(obj, secret) {
 }
 
 function decryptObject(payload, secret) {
-  const key = deriveKey(secret);
+  assertSecret(secret);
   if (!payload || payload.__enc !== 'aes-256-gcm' || !payload.iv || !payload.tag || !payload.data) {
     throw new Error('私钥库非合法 aes-256-gcm 加密格式');
   }
+  const kdf = detectKdf(payload);
+  const key = kdf === KDF_NAME ? deriveKeyScrypt(secret) : deriveKeyLegacySha256(secret);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'base64'));
   decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
   const out = Buffer.concat([decipher.update(Buffer.from(payload.data, 'base64')), decipher.final()]);
@@ -144,6 +173,7 @@ function verifyEncryptedFile(filePath, secret, expectedManifest = null) {
   if (!envelope || envelope.__enc !== 'aes-256-gcm' || !envelope.iv || !envelope.tag || !envelope.data) {
     throw new Error(`加密格式不合法：${path.basename(filePath)}`);
   }
+  const kdf = detectKdf(envelope);
 
   // 阴性对照 ①：空口令必须拒绝
   let emptyRejected = false;
@@ -180,6 +210,7 @@ function verifyEncryptedFile(filePath, secret, expectedManifest = null) {
     file: path.basename(filePath),
     status: 'VERIFIED',
     enc: envelope.__enc,
+    kdf,
     bytes: Buffer.byteLength(rawText, 'utf8'),
     keyCount: actualManifest.keyCount,
     manifestDigestPrefix: actualManifest.manifestDigest.slice(0, 16),
@@ -190,9 +221,20 @@ function verifyEncryptedFile(filePath, secret, expectedManifest = null) {
 }
 
 function writeAtomic(filePath, content) {
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 function main() {
