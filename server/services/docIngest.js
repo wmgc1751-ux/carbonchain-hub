@@ -1,10 +1,11 @@
 /**
- * docIngest.js —— ADR-0007 多模态单据 AI 自动取证抽取 + 原件哈希上链入账 MRV
+ * docIngest.js —— ADR-0007 电子单据智能取证抽取 + 原件哈希上链入账 MRV
  * ==================================================================================
- * 核心设计（正面超越 Watershed / Persefoni AI 的三道护城河）：
+ * 核心设计（诚实口径 V1.0）：
  *   1. 原件 SHA-256 指纹锚定：对原始字节立即算 64 位 SHA-256，入账时以 FILE_ANCHOR 永久上链；
- *   2. 双态诚实抽取：结构化/文本单据走确定性高精度解析器，纯图像/PDF 二进制且配了在线 LLM 时
- *      尝试结构化抽取（10s 超时优雅降级）；离线或无法解析时如实写入 gaps[]，绝不编造数字；
+ *   2. 双态诚实抽取：支持文本/CSV/JSON 电子单据的确定性规则抽取（'deterministic-rule'）及
+ *      可选在线文本 LLM 辅助抽取（'llm-text'，绝不虚标 'llm-multimodal'）；
+ *      纯二进制图片扫描件的视觉 OCR 规划于 V2.0，当前如实提示边界且绝不编造数字；
  *   3. 强制双人复核门控：入账仅写入 activity_data.status = 'SUBMITTED'（data_origin = 'L2'），
  *      绝不绕过核查复核直接置 REVIEWED，且保护已复核记录不被覆盖。
  *
@@ -273,45 +274,35 @@ async function parseDocument(p = {}) {
   const warnings = [];
   let extractorMode = 'deterministic-rule';
 
-  // 若为纯二进制（图像/PDF）且无文本层，尝试在线 LLM（超时 10s，失败优雅降级，绝不编造数字）
+  // 纯二进制（图像/扫描 PDF）无可读文本层：诚实披露 V1.0 能力边界，绝不伪造解析字段
   if (!text.trim()) {
-    let llmUsed = false;
-    try {
-      const llm = require('./llmClient');
-      if (llm && typeof llm.isConfigured === 'function' && llm.isConfigured()) {
-        // 当前 llmClient 为纯文本模型通道，无视觉 OCR 时不强行臆造
-        llmUsed = false;
-      }
-    } catch (e) { /* 离线降级 */ }
-    if (!llmUsed) {
-      gaps.push('当前离线/无 OCR 文本层，未能从二进制图像或扫描 PDF 中提取结构化文本，请补充可提取文本或手工核对数值');
-      warnings.push('系统绝不编造未识别的活动数据；原件 SHA-256 指纹已生成，可随手工核对数值一并上链锚定');
-      return {
-        fileName,
-        fileBytes,
-        sourceSha256,
-        extractorMode,
-        confidence: 0,
-        period: null,
-        sourceType: null,
-        code: null,
-        factorName: null,
-        activityValue: null,
-        unit: null,
-        normalizedValue: null,
-        normalizedUnit: null,
-        qualityTier: 'Q4',
-        estimatedEmissionTco2: null,
-        formula: null,
-        factorSource: null,
-        voucherNo: null,
-        labReportNo: null,
-        measuredNcv: null,
-        evidenceSnippets: [],
-        gaps,
-        warnings,
-      };
-    }
+    gaps.push('当前版本支持文本/CSV/JSON 电子单据抽取，图片扫描件视觉 OCR 规划于 V2.0');
+    warnings.push('系统绝不编造未识别的活动数据；原件 SHA-256 指纹已生成，可随手工核对数值一并上链锚定');
+    return {
+      fileName,
+      fileBytes,
+      sourceSha256,
+      extractorMode,
+      confidence: 0,
+      period: null,
+      sourceType: null,
+      code: null,
+      factorName: null,
+      activityValue: null,
+      unit: null,
+      normalizedValue: null,
+      normalizedUnit: null,
+      qualityTier: 'Q4',
+      estimatedEmissionTco2: null,
+      formula: null,
+      factorSource: null,
+      voucherNo: null,
+      labReportNo: null,
+      measuredNcv: null,
+      evidenceSnippets: [],
+      gaps,
+      warnings,
+    };
   }
 
   const periodInfo = parsePeriod(text);
@@ -392,7 +383,8 @@ async function commitDocumentToMrv(p = {}) {
   const period = String(p.period || '').trim();
   const quantity = Number(p.quantity);
   const unit = String(p.unit || '').trim().slice(0, 20);
-  const extractorMode = String(p.extractorMode || 'deterministic-rule').trim().slice(0, 40);
+  const rawMode = String(p.extractorMode || 'deterministic-rule').trim().slice(0, 40);
+  const extractorMode = rawMode === 'llm-multimodal' ? 'llm-text' : rawMode;
 
   if (!fileName) throw makeErr('fileName 必填', 400);
   if (!/^[0-9a-f]{64}$/.test(sourceSha256)) throw makeErr('sourceSha256 必须为 64 位小写 SHA-256 摘要', 400);

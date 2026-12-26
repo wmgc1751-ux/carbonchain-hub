@@ -214,28 +214,15 @@ async function replicaStatus() {
   const nodes = await db.ledgerQuery(
     'SELECT node_id, node_name, org_type, status, replica_height, replica_tip FROM chain_node ORDER BY id'
   );
-  /* 数据自愈：副本高度在物理上不可能超过主链高度。
-   * 换库/重建演示数据后，chain_node.replica_height 里残留了另一条链的取值
-   * （实测 #3128 而主链只有 289），页面于是同时出现三种互相矛盾的表述：
-   * 「副本高度 #3128」「副本一致节点 0/5 全部落后主链」「有 0 个节点副本落后」
-   * —— 高度比主链还高却被算成"落后"，说明指标本身已被脏数据带偏
-   * （2026-10-29 巡检 P0-5）。这里以主链为真值把越界值拉回，
-   * 属于修正不可能状态，不是伪造同步进度；需要演示"落后→同步"时
-   * 仍可用 desyncNode()/syncNode() 制造与修复。 */
-  const over = main ? nodes.filter((n) => Number(n.replica_height) > mainH) : [];
-  for (const n of over) {
-    try {
-      await db.ledgerQuery(
-        'UPDATE chain_node SET replica_height = ?, replica_tip = ? WHERE node_id = ?',
-        [mainH, main.block_hash, n.node_id]
-      );
-      n.replica_height = mainH;
-      n.replica_tip = main.block_hash;
-    } catch (e) { /* 只读副本/权限不足时保持原值，不影响读接口 */ }
-  }
+  /* CQRS / 只读幂等红线（HO-20261226-15）：
+   * replicaStatus() 供 GET 只读路由调用，严禁在读路径内执行 UPDATE chain_node 静默改库，
+   * 否则不仅违背 HTTP 幂等安全原则，还会掩盖副本高度越界等账本异常证据。
+   * 检测到 replica_height > mainH 时如实保留原值并标记 consistent=false, anomalous=true，
+   * 仅由管理员通过显式写接口 syncNode() / syncAll() 执行修复。 */
   const items = nodes.map((n) => {
     const height = Number(n.replica_height);
-    const consistent = height === mainH && n.replica_tip === (main ? main.block_hash : null);
+    const anomalous = !!(main && height > mainH);
+    const consistent = !anomalous && height === mainH && n.replica_tip === (main ? main.block_hash : null);
     /* 已吊销节点不再承担共识义务、也停止了同步，它的副本高度必然停在
      * 吊销时刻。把它算进「落后」会让页面天天报警"请执行同步"——
      * 而那个节点根本不该再被同步（2026-10-29 巡检 P0-5 的口径互斥
@@ -244,7 +231,9 @@ async function replicaStatus() {
     const revoked = String(n.status || '').toUpperCase() === 'REVOKED';
     return {
       nodeId: n.node_id, nodeName: n.node_name, orgType: n.org_type, status: n.status,
-      height, lag: mainH - height, tipHash: n.replica_tip, consistent, revoked,
+      height, lag: mainH - height, tipHash: n.replica_tip, consistent, anomalous,
+      anomalyReason: anomalous ? '副本高度超过主链高度，需管理员显式执行同步修复' : null,
+      revoked,
       /* 参与一致性比对的口径：仅活跃节点 */
       counted: !revoked,
     };
@@ -260,6 +249,7 @@ async function replicaStatus() {
     revokedNodes: items.length - active.length,
     consistentNodes: active.filter((i) => i.consistent).length,
     laggingNodes: active.filter((i) => i.lag > 0).length,
+    anomalousNodes: active.filter((i) => i.anomalous).length,
     nodes: items,
   };
 }

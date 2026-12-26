@@ -129,6 +129,30 @@ async function main() {
     const pf = RP.prove(val, bl, cm, { bits: 64 });
     const vr = RP.verify(pf, cm);
     push('⭐ 64 位正向证明必须通过（防"全拒"退化为恒假）', vr.ok, vr.reason);
+
+    /* HO-20261226-14 强制攻防阴性用例①：伪造负数/超范围证明（满足多项式等式但无合法 IPA） */
+    const negCm = PD.commit(C.mod(-42n, C.N), C.randomScalar());
+    const overCm = PD.commit(1n << 24n, C.randomScalar());
+    const forgedNeg = RP._forgePolyOnlyProof(negCm.commit, 16);
+    const forgedOver = RP._forgePolyOnlyProof(overCm.commit, 16);
+    push('⭐ 攻防阴性：强凑多项式等式的负数/越界伪造证明必须 100% 拒绝',
+      RP.verify(forgedNeg, negCm).ok === false && RP.verify(forgedOver, overCm).ok === false,
+      'IPA 折叠校验彻底封堵旧版伪造洞');
+
+    /* HO-20261226-14 强制攻防阴性用例②：拒绝旧版 version: 1 */
+    push('⭐ 攻防阴性：严格拒绝旧版 version: 1 降级证明',
+      RP.verify({ ...pf, version: 1 }, cm).ok === false, '防止降级绕过 IPA');
+
+    /* HO-20261226-14 强制攻防阴性用例③：篡改 mu / L[0] / R[0] / a / b 任意一位 */
+    const flipHexLast = (h) => h.slice(0, -1) + (h.endsWith('0') ? '1' : '0');
+    const badMu = { ...pf, mu: flipHexLast(pf.mu) };
+    const badL = { ...pf, L: [C.encodePoint(C.add(C.decodePoint(pf.L[0]), C.G)), ...pf.L.slice(1)] };
+    const badR = { ...pf, R: [C.encodePoint(C.add(C.decodePoint(pf.R[0]), C.G)), ...pf.R.slice(1)] };
+    const badA = { ...pf, a: flipHexLast(pf.a) };
+    const badB = { ...pf, b: flipHexLast(pf.b) };
+    const allBadRejected = [badMu, badL, badR, badA, badB].every((x) => RP.verify(x, cm).ok === false);
+    push('⭐ 攻防阴性：篡改 mu/L[0]/R[0]/a/b 任意字段 100% 拒绝', allBadRejected,
+      allBadRejected ? '5 项字段篡改全部拒绝' : '存在漏检');
   }
 
   /* ================= L3 协议语义 ================= */

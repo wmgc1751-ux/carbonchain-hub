@@ -52,6 +52,7 @@
     "snapshot:harvest": "node tools/harvest-api.mjs",
     "pack:static": "node tools/pack-static.mjs",
     "verify:dist": "node tools/verify-dist.mjs",
+    "verify:contracts": "node tools/verify-contracts.mjs",
     "evidence:device": "node tools/device-access-evidence.mjs",
     "verify:sm2": "node tools/sm2-verify-e2e.mjs",
     "verify:firmware": "node tools/firmware-compat-check.mjs",

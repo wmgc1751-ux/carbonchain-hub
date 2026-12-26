@@ -159,23 +159,34 @@ function generateWallet() {
 }
 
 /**
- * 生成【确定性】secp256k1 钱包：同一 label 任意时刻、任意机器都得到同一对密钥。
+ * 生成【受外部高熵主种子保护的确定性】secp256k1 钱包（v2）。
  * ------------------------------------------------------------------
- * 做法：把 label 用 SHA-256 摘要成 32 字节确定性标量，取其模曲线阶的余数作为私钥 d，
- * 再用 PKCS#8 DER 手写封装（INTEGER d / OID secp256k1 / BIT STRING 公钥点），最后包装成 PEM。
- *
- * 为什么要它：
- *   数据库初始化脚本需要在「本机 MySQL」和「云端 TiDB」跑出**完全一致**的存证数据，
- *   否则同一套 SQL 备份在两端重算出来的签名不同，链下比对必然失败。
- *   随机密钥做不到这一点。固定算法种子 ⇒ 可复现的密钥 ⇒ 可复现的链。
+ * 【安全整改 HO-20261226-14】
+ * 旧版使用硬编码字符串 `sha256('carbonchain-hub/keystore/v1|' + label)` 派生私钥，
+ * 无任何外部秘密熵，任何人拿到源码与 label 即可重建全部节点私钥。
+ * 现已彻底移除硬编码零熵派生：
+ *   · 必须显式传入 `masterSecret` 或配置环境变量 `KEYSTORE_MASTER_SEED`（UTF-8 长度 ≥ 16 字节）；
+ *   · 使用 `HMAC-SHA256(seed, 'carbonchain-hub/keystore/v2|' + label)` 派生私钥标量；
+ *   · 缺省新建钱包请使用真随机 CSPRNG `generateWallet()`。
  *
  * @param {string} label 形如 'ent:12' / 'verifier:3' / 'regulator:system'
+ * @param {string} [masterSecret] 外部高熵主种子（缺省读 process.env.KEYSTORE_MASTER_SEED）
  * @returns {{address:string, publicKey:string, privateKey:string}}
  */
-function generateWalletDeterministic(label) {
+function generateWalletDeterministic(label, masterSecret) {
+  const seed = masterSecret !== undefined && masterSecret !== null
+    ? String(masterSecret)
+    : String(process.env.KEYSTORE_MASTER_SEED || '');
+  if (!seed || Buffer.byteLength(seed, 'utf8') < 16) {
+    throw new Error(
+      '拒绝执行确定性密钥派生：必须提供长度 ≥ 16 字节的外部主种子（masterSecret 或 KEYSTORE_MASTER_SEED）；'
+      + '新主体默认应使用真随机 CSPRNG generateWallet()'
+    );
+  }
   const ORDER = BigInt('0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141');
-  // 把 label 摘要成 32 字节，再对曲线阶取模，得到合法私钥标量（0 < d < n）
-  const hex = sha256(`carbonchain-hub/keystore/v1|${label}`);
+  const hex = crypto.createHmac('sha256', seed)
+    .update(`carbonchain-hub/keystore/v2|${label}`, 'utf8')
+    .digest('hex');
   const d = (BigInt('0x' + hex) % (ORDER - 1n)) + 1n;
   const dBytes = Buffer.from(d.toString(16).padStart(64, '0'), 'hex');
 

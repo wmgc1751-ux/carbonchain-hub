@@ -68,20 +68,72 @@ function decryptStore(payload) {
   }
 }
 
+/**
+ * 生成新世代 SM2 密钥对（HO-20261226-14）：
+ *   · 默认使用真随机 CSPRNG（gm.generateSm2Wallet()）；
+ *   · 仅当显式配置环境变量 KEYSTORE_MASTER_SEED（长度 ≥ 16 字节）时，
+ *     使用 HMAC-SHA256(seed, 'carbonchain-hub/sm2-keystore/v2|' + label) 派生；
+ *   · 已落盘的历史密钥不受影响，保留原有兼容性。
+ */
+const SM2_ORDER = BigInt('0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123');
+const SM2_OID_DER = Buffer.from([0x06, 0x08, 0x2a, 0x81, 0x1c, 0xcf, 0x55, 0x01, 0x82, 0x2d]);
+
+function buildSm2PemFromScalar(scalar) {
+  const derSeq = (...parts) => {
+    const body = Buffer.concat(parts);
+    const len = body.length < 0x80 ? Buffer.from([body.length]) : Buffer.from([0x81, body.length]);
+    return Buffer.concat([Buffer.from([0x30]), len, body]);
+  };
+  const derInt = (buf) => {
+    const b = buf[0] & 0x80 ? Buffer.concat([Buffer.from([0x00]), buf]) : buf;
+    return Buffer.concat([Buffer.from([0x02, b.length]), b]);
+  };
+  const der = derSeq(
+    derInt(Buffer.from([0x01])),
+    Buffer.concat([Buffer.from([0x04, scalar.length]), scalar]),
+    Buffer.concat([Buffer.from([0xa0, SM2_OID_DER.length]), SM2_OID_DER]),
+  );
+  const b64 = der.toString('base64').match(/.{1,64}/g).join('\n');
+  return `-----BEGIN EC PRIVATE KEY-----\n${b64}\n-----END EC PRIVATE KEY-----\n`;
+}
+
+function generateNewSm2Wallet(derivationLabel) {
+  const hasSeedEnv = process.env.KEYSTORE_MASTER_SEED !== undefined && process.env.KEYSTORE_MASTER_SEED !== '';
+  if (!hasSeedEnv) {
+    return { ...gm.generateSm2Wallet(), keyGenMode: 'CSPRNG' };
+  }
+  const seed = String(process.env.KEYSTORE_MASTER_SEED);
+  if (Buffer.byteLength(seed, 'utf8') < 16) {
+    throw new Error('拒绝执行 SM2 确定性派生：KEYSTORE_MASTER_SEED 长度不足 16 字节');
+  }
+  const hex = crypto.createHmac('sha256', seed)
+    .update(`carbonchain-hub/sm2-keystore/v2|${derivationLabel}`, 'utf8')
+    .digest('hex');
+  const d = (BigInt('0x' + hex) % (SM2_ORDER - 1n)) + 1n;
+  const scalar = Buffer.from(d.toString(16).padStart(64, '0'), 'hex');
+  const privateKey = buildSm2PemFromScalar(scalar);
+  const publicKey = crypto.createPublicKey(crypto.createPrivateKey(privateKey))
+    .export({ type: 'spki', format: 'pem' });
+  return { suite: 'SM2', address: gm.sm2Address(publicKey), publicKey, privateKey, keyGenMode: 'HMAC-SHA256-SEEDED' };
+}
+
 function load() {
   if (fs.existsSync(FILE)) {
     let raw;
     try {
       raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     } catch (e) {
-      store = {};
-      return store;
+      // Fail-Closed：私钥库文件存在但 JSON 损坏时严禁静默置空（防止下次 save 覆盖原库）
+      throw new Error(`SM2 密钥库 JSON 解析失败（文件损坏），拒绝启动并保留原文件不变：${e && e.message ? e.message : 'parse error'}`);
     }
-    if (raw && raw.__enc) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('SM2 密钥库根结构非法（应为 JSON 对象），拒绝启动并保留原文件不变');
+    }
+    if (raw.__enc) {
       // Fail-Closed：加密信封缺失口令或解密失败时必须直接抛错阻断，严禁静默置空并覆盖原文件
       store = decryptStore(raw);
     } else {
-      store = raw && typeof raw === 'object' ? raw : {};
+      store = raw;
     }
   }
   sanitize();
@@ -115,12 +167,13 @@ function sanitize() {
     const used = new Set(rec.history.map((h) => Number(h.keyId)).filter(Number.isFinite));
     if (used.has(Number(rec.current.keyId))) {
       const next = (used.size ? Math.max(...used) : 0) + 1;
-      const w = gm.generateSm2WalletDeterministic(`${label}#g${next}`);
+      const w = generateNewSm2Wallet(`${label}#g${next}`);
       rec.current = {
         keyId: next,
         address: w.address,
         publicKey: w.publicKey,
         privateKey: w.privateKey,
+        keyGenMode: w.keyGenMode,
         fingerprint: fingerprint(w.publicKey),
         createdAt: new Date().toISOString(),
         regeneratedBy: 'sanitize(): 修复与历史世代撞号的当前密钥',
@@ -188,8 +241,8 @@ function capability() {
 }
 
 /**
- * 取某个主体的 SM2 密钥记录，不存在则生成第 1 代。
- * 用确定性派生 ⇒ 同一 label 在任何机器上得到同一对密钥，跨环境可复现。
+ * 取某个主体的 SM2 密钥记录，不存在则生成第 1 代（默认 CSPRNG 真随机；
+ * 显式设置 ≥ 16 字节 KEYSTORE_MASTER_SEED 时走 HMAC-SHA256 派生）。
  */
 function ensure(label, opts = {}) {
   if (!gm.available) {
@@ -198,7 +251,7 @@ function ensure(label, opts = {}) {
   let rec = store[label];
   if (!rec) {
     const keyId = 1;
-    const w = gm.generateSm2WalletDeterministic(`${label}#g${keyId}`);
+    const w = generateNewSm2Wallet(`${label}#g${keyId}`);
     rec = store[label] = {
       label,
       provider: opts.provider || 'SOFTWARE',
@@ -207,6 +260,7 @@ function ensure(label, opts = {}) {
         address: w.address,
         publicKey: w.publicKey,
         privateKey: w.privateKey,
+        keyGenMode: w.keyGenMode,
         fingerprint: fingerprint(w.publicKey),
         createdAt: new Date().toISOString(),
       },
@@ -233,12 +287,13 @@ function rotate(label, reason) {
   const rec = ensure(label);
   const old = rec.current;
   const keyId = nextKeyId(rec);
-  const w = gm.generateSm2WalletDeterministic(`${label}#g${keyId}`);
+  const w = generateNewSm2Wallet(`${label}#g${keyId}`);
   const nu = {
     keyId,
     address: w.address,
     publicKey: w.publicKey,
     privateKey: w.privateKey,
+    keyGenMode: w.keyGenMode,
     fingerprint: fingerprint(w.publicKey),
     createdAt: new Date().toISOString(),
   };

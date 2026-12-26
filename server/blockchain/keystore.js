@@ -60,15 +60,18 @@ function load() {
   try {
     raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
   } catch (e) {
-    store = {};
-    return store;
+    // Fail-Closed：私钥库文件存在但 JSON 损坏时严禁静默置空（防止下次 save 覆盖原库）
+    throw new Error(`私钥库 JSON 解析失败（文件损坏），拒绝启动并保留原文件不变：${e && e.message ? e.message : 'parse error'}`);
   }
-  if (raw && raw.__enc) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('私钥库根结构非法（应为 JSON 对象），拒绝启动并保留原文件不变');
+  }
+  if (raw.__enc) {
     // Fail-Closed：加密信封缺失口令或解密失败时必须直接抛错阻断，严禁静默置空并覆盖原文件
     store = decryptStore(raw);
     return store;
   }
-  store = raw && typeof raw === 'object' ? raw : {};
+  store = raw;
   return store;
 }
 
@@ -86,17 +89,27 @@ function reindex() {
 }
 
 /**
- * 取某个主体的钱包，不存在则新建并落盘。
+ * 取某个主体的钱包，不存在则新建并落盘（已有历史私钥原样加载，确保既有区块验签 100% 兼容）。
  * ------------------------------------------------------------------
- * 用【确定性】密钥派生：私钥由 label 摘要而来，因此
- *   · 同一 label 在任何机器、任何次重跑都得到完全相同的地址与密钥；
- *   · 数据库初始化脚本在本机 MySQL 与云端 TiDB 上跑出的存证签名逐字节一致，
- *     同一份数据在两端重算哈希 / 验签都会通过 —— 这是跨环境可复现的前提。
+ * 【安全整改 HO-20261226-14】
+ *   · 默认使用真随机 CSPRNG（`cu.generateWallet()`）生成新主体私钥；
+ *   · 仅当显式配置环境变量 `KEYSTORE_MASTER_SEED`（≥ 16 字节）时，才采用
+ *     `HMAC-SHA256(KEYSTORE_MASTER_SEED, 'carbonchain-hub/keystore/v2|' + label)` 确定性派生；
+ *   · 若配置了 `KEYSTORE_MASTER_SEED` 但长度不足 16 字节，直接抛错拒绝（Fail-Closed）。
  * @param {string} label 形如 'ent:12' / 'verifier:3' / 'regulator:system'
  */
 function walletFor(label) {
   if (!store[label]) {
-    store[label] = { label, ...cu.generateWalletDeterministic(label), createdAt: new Date().toISOString() };
+    const hasSeedEnv = process.env.KEYSTORE_MASTER_SEED !== undefined && process.env.KEYSTORE_MASTER_SEED !== '';
+    const wallet = hasSeedEnv
+      ? cu.generateWalletDeterministic(label, process.env.KEYSTORE_MASTER_SEED)
+      : cu.generateWallet();
+    store[label] = {
+      label,
+      ...wallet,
+      keyGenMode: hasSeedEnv ? 'HMAC-SHA256-SEEDED' : 'CSPRNG',
+      createdAt: new Date().toISOString(),
+    };
     save();
   }
   byAddr.set(store[label].address, store[label]);

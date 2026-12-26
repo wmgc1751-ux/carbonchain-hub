@@ -1291,6 +1291,43 @@ async function issueDppPassport(p) {
   const rangeProof = RP.wireOnly(proofRaw);
 
   const dppId = cu.bizNo('DPP');
+
+  /* Schnorr 链接证明（HO-20261226-14）：
+   * 仅当 thresholdOk === true 时，证明 D = thresholdScaled·G - cmActual - cmMargin = k·H
+   * 其中 k = -(blind + marginBlind) mod N，防止将超标 cmActual 与合规 cmMargin 混拼伪造。 */
+  let linkProof = null;
+  if (thresholdOk) {
+    const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), cmActual.commit), cmMargin.commit);
+    const k = C.mod(-(blind + marginBlind), C.N);
+    if (C.isZero(D) || !C.equals(D, C.mul(k, PD.H_EMISSION))) {
+      throw new Error('ZK-DPP 差值链接证明自检失败：D ≠ k·H');
+    }
+    const nonce = C.randomScalar();
+    const R = C.mul(nonce, PD.H_EMISSION);
+    const c = C.hashToScalar(
+      'carbonchain-hub/zk-dpp-link/v1',
+      dppId,
+      cmActual.encode,
+      cmMargin.encode,
+      thresholdScaled,
+      C.encodePoint(D),
+      C.encodePoint(R),
+    );
+    if (c === 0n) throw new Error('ZK-DPP 链接证明挑战退化为零，请重试');
+    const s = C.mod(nonce + C.mod(c * k, C.N), C.N);
+    linkProof = {
+      version: 1,
+      R: C.encodePoint(R),
+      s: C.HEX(s),
+    };
+  }
+
+  const storedProofEnvelope = {
+    version: 2,
+    rangeProof,
+    linkProof,
+  };
+
   const anchorSvc = require('./anchor');
   const chain = await anchorSvc.anchor({
     txType: 'ZK_COMMITMENT',
@@ -1308,7 +1345,7 @@ async function issueDppPassport(p) {
       marginCommitment: cmMargin.encode,
       thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
       thresholdOk,
-      protocol: `${PROTOCOL_VERSION}:dpp`,
+      protocol: `${PROTOCOL_VERSION}:dpp-v2`,
     },
   });
 
@@ -1321,7 +1358,7 @@ async function issueDppPassport(p) {
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [dppId, ent.id, ent.ent_name, cnCode, productName, batchNo, period,
       Number(quantityTon.toFixed(3)), Number(thresholdIntensity.toFixed(4)),
-      cmActual.encode, cmMargin.encode, JSON.stringify(rangeProof),
+      cmActual.encode, cmMargin.encode, JSON.stringify(storedProofEnvelope),
       thresholdOk ? 1 : 0, chain.txId, chain.blockIndex, chain.blockHash,
       String(p.operator || 'system').slice(0, 60)]
   );
@@ -1340,6 +1377,7 @@ async function issueDppPassport(p) {
     commitment: cmActual.encode,
     marginCommitment: cmMargin.encode,
     rangeProof,
+    linkProof,
     chain: {
       txId: chain.txId,
       blockIndex: chain.blockIndex,
@@ -1414,15 +1452,56 @@ async function verifyDppPassport(dppId) {
   const row = await db.one('SELECT * FROM zk_dpp_passport WHERE dpp_id = ?', [cleanId]);
   if (!row) return null;
 
+  const thresholdOk = Number(row.threshold_ok) === 1;
+  let rangeProofValid = false;
+  let linkProofValid = false;
   let proofValid = false;
   let verifyReason = '';
   try {
     const commitPt = C.decodePoint(row.commitment_hex);
     const marginPt = C.decodePoint(row.margin_commitment_hex);
-    const rangeProof = safeJson(row.range_proof_json);
+    const stored = safeJson(row.range_proof_json);
+    const rangeProof = stored && stored.rangeProof ? stored.rangeProof : stored;
+    const linkProof = stored && stored.linkProof ? stored.linkProof : null;
+
     const vr = RP.verify(rangeProof, marginPt);
-    proofValid = !C.isZero(commitPt) && !C.isZero(marginPt) && !!(vr && vr.ok);
-    verifyReason = vr && vr.reason ? vr.reason : (proofValid ? '范围证明验签通过' : '范围证明无效');
+    rangeProofValid = !C.isZero(commitPt) && !C.isZero(marginPt) && !!(vr && vr.ok);
+
+    if (!thresholdOk) {
+      linkProofValid = false;
+      proofValid = false;
+      verifyReason = '该批次未达到目标阈值（无有效合规 Schnorr 链接证明），严格判定不合规';
+    } else if (!rangeProofValid) {
+      proofValid = false;
+      verifyReason = vr && vr.reason ? vr.reason : '裕度范围证明无效';
+    } else if (!linkProof || linkProof.version !== 1 || !/^[0-9a-fA-F]{64}$/.test(String(linkProof.s || ''))) {
+      proofValid = false;
+      verifyReason = '缺少有效的 Schnorr 链接证明（无法证实 cmActual 与 cmMargin 绑定于同一 threshold）';
+    } else {
+      const thresholdScaled = BigInt(Math.round(Number(row.threshold_intensity) * DPP_SCALE));
+      const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), commitPt), marginPt);
+      const R = C.decodePoint(linkProof.R);
+      const s = BigInt('0x' + linkProof.s);
+      if (C.isZero(D) || C.isZero(R) || s < 0n || s >= C.N) {
+        proofValid = false;
+        verifyReason = 'Schnorr 链接证明点或标量非法';
+      } else {
+        const c = C.hashToScalar(
+          'carbonchain-hub/zk-dpp-link/v1',
+          row.dpp_id,
+          row.commitment_hex,
+          row.margin_commitment_hex,
+          thresholdScaled,
+          C.encodePoint(D),
+          C.encodePoint(R),
+        );
+        linkProofValid = c !== 0n && C.equals(C.mul(s, PD.H_EMISSION), C.add(R, C.mul(c, D)));
+        proofValid = rangeProofValid && linkProofValid;
+        verifyReason = proofValid
+          ? 'Bulletproofs v2 范围证明与 Schnorr 链接证明均验签通过'
+          : 'Schnorr 链接证明校验失败：cmActual、cmMargin 与 thresholdIntensity 不一致（疑似混拼或篡改）';
+      }
+    }
   } catch (e) {
     proofValid = false;
     verifyReason = `证明解析或验签失败：${e.message}`;
@@ -1430,20 +1509,56 @@ async function verifyDppPassport(dppId) {
 
   let chainAnchored = false;
   let chainBlockIndex = row.block_index;
+  let chainReason = '';
   if (row.chain_tx_id) {
     try {
       const txRow = await db.ledgerOne(
-        'SELECT tx_id, block_index FROM chain_tx WHERE tx_id = ?',
+        'SELECT tx_id, block_index, tx_type, payload_json, payload_hash FROM chain_tx WHERE tx_id = ?',
         [row.chain_tx_id]
       );
-      if (txRow) {
-        chainAnchored = true;
-        chainBlockIndex = Number(txRow.block_index);
+      if (!txRow) {
+        chainAnchored = false;
+        chainReason = 'L3 权威链上不存在该交易号';
+      } else if (txRow.block_index === null || txRow.block_index === undefined) {
+        chainAnchored = false;
+        chainReason = '该交易尚未确认入块';
+      } else if (String(txRow.tx_type) !== 'ZK_COMMITMENT') {
+        chainAnchored = false;
+        chainReason = 'L3 链上交易类型不符（非 ZK_COMMITMENT）';
+      } else {
+        const txPayload = safeJson(txRow.payload_json);
+        const recomputedHash = txPayload ? cu.hashObject(txPayload) : null;
+        if (!txPayload || recomputedHash !== txRow.payload_hash) {
+          chainAnchored = false;
+          chainReason = '业务库与 L3 权威链上存证内容不一致（疑似篡改）：payload_hash 重算失配';
+        } else {
+          const mismatches = [];
+          if (String(txPayload.dppId) !== String(row.dpp_id)) mismatches.push('dppId');
+          if (String(txPayload.commitment || '').toUpperCase() !== String(row.commitment_hex || '').toUpperCase()) mismatches.push('commitment');
+          if (String(txPayload.marginCommitment || '').toUpperCase() !== String(row.margin_commitment_hex || '').toUpperCase()) mismatches.push('marginCommitment');
+          if (Number(txPayload.thresholdIntensity) !== Number(Number(row.threshold_intensity).toFixed(4))) mismatches.push('thresholdIntensity');
+          if (Boolean(txPayload.thresholdOk) !== thresholdOk) mismatches.push('thresholdOk');
+          if (mismatches.length) {
+            chainAnchored = false;
+            chainReason = `业务库与 L3 权威链上存证内容不一致（疑似篡改）：字段失配 [${mismatches.join(', ')}]`;
+          } else {
+            chainAnchored = true;
+            chainBlockIndex = Number(txRow.block_index);
+          }
+        }
       }
-    } catch (e) { chainAnchored = false; }
+    } catch (e) {
+      chainAnchored = false;
+      chainReason = `L3 权威链核验失败：${e.message}`;
+    }
+  } else {
+    chainReason = '缺少链上交易锚点 txId';
   }
 
-  const thresholdOk = Number(row.threshold_ok) === 1;
+  if (!chainAnchored && chainReason) {
+    verifyReason = verifyReason ? `${verifyReason}；${chainReason}` : chainReason;
+  }
+
   return {
     dppId: row.dpp_id,
     entName: row.ent_name,
@@ -1456,6 +1571,8 @@ async function verifyDppPassport(dppId) {
     thresholdOk,
     commitment: row.commitment_hex,
     proofValid,
+    rangeProofValid,
+    linkProofValid,
     verifyReason,
     chainAnchored,
     chain: {
