@@ -160,6 +160,15 @@ const FUEL_FACTORS = {
     /* 电力不用 NCV/CC/OF 三要素：它是「净购入电量 × 电网排放因子」的间接排放。
      * 因子取生态环境部《2022 年电力二氧化碳排放因子》全国平均值 0.5703 tCO2/MWh。 */
     directEf: 0.5703,
+    factorYear: 2022,
+    officialSource: '生态环境部、国家统计局《关于发布2022年电力二氧化碳排放因子的公告》（2024年4月）',
+    latestNationalRef: {
+      year: 2023,
+      nationalAvgKgPerKwh: 0.5366,
+      nationalAvgTco2PerMwh: 0.5366,
+      officialSource: '生态环境部《关于发布2023年电力二氧化碳排放因子的公告》',
+      note: '历史批次保持2022基准可复算，2023+年度新口径已同步建档对照',
+    },
     src: '生态环境部、国家统计局《2022年电力二氧化碳排放因子》全国电力平均排放因子 0.5703 tCO2/MWh',
   },
   HEAT: {
@@ -169,6 +178,19 @@ const FUEL_FACTORS = {
   },
 };
 
+const GRID_FACTOR_META = Object.freeze({
+  factorYear: 2022,
+  officialSource: '生态环境部、国家统计局《关于发布2022年电力二氧化碳排放因子的公告》（2024年4月）',
+  nationalAvgTco2PerMwh: 0.5703,
+  latestNationalRef: Object.freeze({
+    year: 2023,
+    nationalAvgKgPerKwh: 0.5366,
+    nationalAvgTco2PerMwh: 0.5366,
+    officialSource: '生态环境部《关于发布2023年电力二氧化碳排放因子的公告》',
+    note: '历史批次保持2022基准可复算，2023+年度新口径已同步建档对照',
+  }),
+});
+
 /**
  * 区域电网排放因子（tCO2/MWh）。
  * 用于把「净购入电力」的间接排放按企业所在电网区域细化 —— 全国均值掩盖了
@@ -176,13 +198,13 @@ const FUEL_FACTORS = {
  * 出处：生态环境部《2022 年电力二氧化碳排放因子》区域电网因子。
  */
 const REGION_GRID_FACTOR = {
-  华北: { ef: 0.9419, region: '北京、天津、河北、山西、山东、蒙西' },
-  东北: { ef: 0.7846, region: '辽宁、吉林、黑龙江、蒙东' },
-  华东: { ef: 0.7035, region: '上海、江苏、浙江、安徽、福建' },
-  华中: { ef: 0.5257, region: '河南、湖北、湖南、江西' },
-  西北: { ef: 0.8318, region: '陕西、甘肃、青海、宁夏、新疆' },
-  南方: { ef: 0.5272, region: '广东、广西、云南、贵州、海南' },
-  西南: { ef: 0.2596, region: '重庆、四川' },
+  华北: { ef: 0.9419, factorYear: 2022, region: '北京、天津、河北、山西、山东、蒙西' },
+  东北: { ef: 0.7846, factorYear: 2022, region: '辽宁、吉林、黑龙江、蒙东' },
+  华东: { ef: 0.7035, factorYear: 2022, region: '上海、江苏、浙江、安徽、福建' },
+  华中: { ef: 0.5257, factorYear: 2022, region: '河南、湖北、湖南、江西' },
+  西北: { ef: 0.8318, factorYear: 2022, region: '陕西、甘肃、青海、宁夏、新疆' },
+  南方: { ef: 0.5272, factorYear: 2022, region: '广东、广西、云南、贵州、海南' },
+  西南: { ef: 0.2596, factorYear: 2022, region: '重庆、四川' },
 };
 
 /**
@@ -1056,7 +1078,7 @@ module.exports = {
   C_TO_CO2, P_STD_KPA, T_STD_K, GJ_PER_TCE, GJ_PER_MWH, MWH_PER_TCE,
   METHOD, QUALITY_TIER,
   /* 因子表 */
-  FUEL_FACTORS, REGION_GRID_FACTOR, PROCESS_FACTORS, INDUSTRY_SOURCES,
+  FUEL_FACTORS, REGION_GRID_FACTOR, GRID_FACTOR_META, PROCESS_FACTORS, INDUSTRY_SOURCES,
   /* 内核 */
   computeEf, getFactor, listFuels, listRegions,
   calcSource, calcProcess, calcEnterprise,

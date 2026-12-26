@@ -17,6 +17,12 @@
  *   （KEYSTORE_SECRET 未配置时明文落盘，仅限开发；启动时会打警告）。
  *   ⚠ 生产环境应替换为 HSM / KMS。本模块预留 provider 抽象，
  *     接 HSM 时实现 signWithProvider() 即可，调用方无需改动。
+ *
+ * 【历史 v1 确定性私钥迁移与轮换策略声明（HO-20261226-16）】
+ *   · 早期落盘且 `current.keyGenMode` 缺失的 SM2 密钥仅保留作历史验签兼容；
+ *   · 新建/轮换世代默认走 CSPRNG 真随机生成（或 ≥16B 且 ≥8 种不同字节的
+ *     `KEYSTORE_MASTER_SEED` HMAC-SHA256 v2 派生）；
+ *   · 生产上线前必须迁移至 HSM/KMS 并执行轮换（历史公钥留存供验签）。
  * ==================================================================
  */
 'use strict';
@@ -25,16 +31,36 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const gm = require('./gm-crypto');
+const cu = require('./crypto-utils');
 const config = require('../config');
 
 const FILE = process.env.SM2_KEYSTORE_FILE
   ? path.resolve(process.env.SM2_KEYSTORE_FILE)
   : path.resolve(path.dirname(config.paths.keystore), 'sm2-keystore.json');
 
+const KDF_NAME = 'scrypt-v2';
+const KDF_SALT = 'carbonchain-hub/keystore-kdf/v2';
+const KDF_OPTS = { N: 16384, r: 8, p: 1 };
+const ROTATION_POLICY = '历史 v1 SM2 密钥（无 keyGenMode）仅保留作既有签名验签兼容；生产上线前必须迁移至 HSM/KMS 并执行轮换。';
+
 /** { [label]: { label, provider, current:{...}, history:[...], createdAt, updatedAt } } */
 let store = {};
+let _cachedSecret = null;
+let _cachedScryptKey = null;
 
 function encKey() {
+  const s = process.env.KEYSTORE_SECRET;
+  if (!s) return null;
+  const str = String(s);
+  if (_cachedSecret === str && _cachedScryptKey) return _cachedScryptKey;
+  const key = crypto.scryptSync(str, KDF_SALT, 32, KDF_OPTS);
+  _cachedSecret = str;
+  _cachedScryptKey = key;
+  return key;
+}
+
+/** 兼容旧版 SHA-256 KDF 密文解密（不用于新写入） */
+function encKeyLegacySha256() {
   const s = process.env.KEYSTORE_SECRET;
   if (!s) return null;
   return crypto.createHash('sha256').update(String(s)).digest();
@@ -46,6 +72,7 @@ function encryptStore(obj) {
   const data = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
   return {
     __enc: 'aes-256-gcm',
+    __kdf: KDF_NAME,
     iv: iv.toString('base64'),
     tag: cipher.getAuthTag().toString('base64'),
     data: data.toString('base64'),
@@ -56,8 +83,17 @@ function decryptStore(payload) {
   if (!payload || payload.__enc !== 'aes-256-gcm' || !payload.iv || !payload.tag || !payload.data) {
     throw new Error('SM2 密钥库加密格式不合法，拒绝启动并保留原文件不变');
   }
-  const key = encKey();
-  if (!key) throw new Error('SM2 密钥库为加密格式（aes-256-gcm），但未配置 KEYSTORE_SECRET，拒绝启动以防止静默置空');
+  if (!process.env.KEYSTORE_SECRET) {
+    throw new Error('SM2 密钥库为加密格式（aes-256-gcm），但未配置 KEYSTORE_SECRET，拒绝启动以防止静默置空');
+  }
+  let key;
+  if (payload.__kdf === KDF_NAME) {
+    key = encKey();
+  } else if (!payload.__kdf) {
+    key = encKeyLegacySha256();
+  } else {
+    throw new Error(`不支持的 SM2 密钥库 KDF 版本（${payload.__kdf}），拒绝启动并保留原文件不变`);
+  }
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'base64'));
     decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
@@ -102,10 +138,7 @@ function generateNewSm2Wallet(derivationLabel) {
   if (!hasSeedEnv) {
     return { ...gm.generateSm2Wallet(), keyGenMode: 'CSPRNG' };
   }
-  const seed = String(process.env.KEYSTORE_MASTER_SEED);
-  if (Buffer.byteLength(seed, 'utf8') < 16) {
-    throw new Error('拒绝执行 SM2 确定性派生：KEYSTORE_MASTER_SEED 长度不足 16 字节');
-  }
+  const seed = cu.validateMasterSeed(process.env.KEYSTORE_MASTER_SEED, 'KEYSTORE_MASTER_SEED');
   const hex = crypto.createHmac('sha256', seed)
     .update(`carbonchain-hub/sm2-keystore/v2|${derivationLabel}`, 'utf8')
     .digest('hex');
@@ -189,9 +222,24 @@ function sanitize() {
 }
 
 function save() {
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
+  const dir = path.dirname(FILE);
+  fs.mkdirSync(dir, { recursive: true });
   const body = encKey() ? encryptStore(store) : store;
-  fs.writeFileSync(FILE, JSON.stringify(body, null, 2), 'utf8');
+  const serialized = JSON.stringify(body, null, 2);
+  const tmpFile = `${FILE}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  let fd;
+  try {
+    fd = fs.openSync(tmpFile, 'w', 0o600);
+    fs.writeFileSync(fd, serialized, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmpFile, FILE);
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+    throw e;
+  }
 }
 
 /** 公钥指纹：SM3(SPKI-DER) —— 与地址派生同源，便于人工核对 */
@@ -215,7 +263,30 @@ function nextKeyId(rec) {
 }
 
 function available() { return gm.available; }
+function migrationStatus() {
+  const vals = Object.values(store || {});
+  let legacyV1KeysCount = 0;
+  let csprngKeysCount = 0;
+  let seededKeysCount = 0;
+  for (const rec of vals) {
+    const mode = rec && rec.current ? rec.current.keyGenMode : null;
+    if (!mode) legacyV1KeysCount++;
+    else if (mode === 'CSPRNG') csprngKeysCount++;
+    else seededKeysCount++;
+  }
+  return {
+    totalKeys: vals.length,
+    legacyV1KeysCount,
+    csprngKeysCount,
+    seededKeysCount,
+    kdf: KDF_NAME,
+    storeEncrypted: !!encKey(),
+    rotationPolicy: ROTATION_POLICY,
+  };
+}
+
 function capability() {
+  const mig = migrationStatus();
   return {
     available: gm.available,
     reason: gm.available ? null : (gm.CAPS && gm.CAPS.reason) || 'OpenSSL 未编译国密算法',
@@ -232,6 +303,9 @@ function capability() {
     storeFile: null,
     storeRef: '平台内置密钥库（服务端本地）',
     storeEncrypted: !!encKey(),
+    kdf: KDF_NAME,
+    legacyV1KeysCount: mig.legacyV1KeysCount,
+    rotationPolicy: ROTATION_POLICY,
     provider: 'SOFTWARE（本地密钥库）',
     hsmReady: false,
     /* 后端文本不带 Markdown 标记：前端此前按纯文本渲染，`**` 会原样显示成星号。
@@ -388,6 +462,6 @@ function reload() { load(); return store; }
 load();
 
 module.exports = {
-  FILE, available, capability, fingerprint,
+  FILE, available, capability, migrationStatus, fingerprint,
   ensure, currentKey, rotate, sign, verify, record, labels, all, reload,
 };

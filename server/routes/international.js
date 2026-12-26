@@ -83,11 +83,11 @@ router.post('/cbam/generate', wrap(async (req, res) => {
   } catch (e) { fail(res, e.message, 400); }
 }));
 
-/** 1 分钟 CBAM 省税账单（ADR-0006：欧盟默认值惩罚路径 vs 瀚海实测+ZK-DPP 举证路径） */
+/** 1 分钟 CBAM 省税账单（ADR-0006 & HO-20261226-17：支持可选 calcBatchId 绑定实测批次 + 测算模拟声明） */
 router.post('/cbam/savings-report', wrap(async (req, res) => {
   const b = req.body || {};
   try {
-    const r = CBAM.computeSavingsReport({
+    const r = await CBAM.generateSavingsReport({
       cnCode: b.cnCode,
       productName: b.productName,
       quantityTon: b.quantityTon,
@@ -96,6 +96,8 @@ router.post('/cbam/savings-report', wrap(async (req, res) => {
       euaPriceEur: b.euaPriceEur,
       fxCnyPerEur: b.fxCnyPerEur,
       domesticCarbonPriceCny: b.domesticCarbonPriceCny,
+      calcBatchId: b.calcBatchId,
+      entId: req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null,
     });
     ok(res, r);
   } catch (e) {

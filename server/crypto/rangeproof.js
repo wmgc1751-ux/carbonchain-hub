@@ -436,7 +436,6 @@ function verify(proof, commitPt) {
     const hScalars = new Array(n);
     let curYInv = 1n;
     let curTwo = 1n;
-    const negZ = C.mod(-z, C.N);
     for (let i = 0; i < n; i++) {
       let si = 1n;
       let siInv = 1n;
@@ -735,6 +734,5 @@ module.exports = {
   DEFAULT_BITS, VERSION, DOMAIN, U_BASE,
   pow2, inner, hadamard, vadd, vsub, vscale,
   prove, verify, wireOnly,
-  _forgePolyOnlyProof,
   selfTest,
 };

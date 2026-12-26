@@ -56,6 +56,7 @@ const skip = argOf('--skip', '').split(',').map((s) => s.trim()).filter(Boolean)
  * count    : 是否具备"通过/总数"计数口径（哑管道类为 false）
  */
 const SUITES = [
+  { id: 'contracts', name: 'JSON Schema 契约门禁', cmd: ['tools/verify-contracts.mjs'], needHttp: false, timeout: 60_000, count: true },
   { id: 'protocol', name: 'HJ 212-2017 协议栈锚点', cmd: ['tools/protocol-check.cjs'], needHttp: false, timeout: 60_000, count: true },
   { id: 'chain-export', name: '联盟链数据导出（哑管道）', cmd: ['tools/export-chain.mjs'], needHttp: false, timeout: 120_000, count: false },
   { id: 'chain-verify', name: '联盟链离线零信任复核', cmd: ['tools/verify-offline.mjs', '--input', 'tools/out/chain-export.json'], needs: 'chain-export', timeout: 180_000, count: true },

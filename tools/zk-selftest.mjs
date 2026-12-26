@@ -130,11 +130,62 @@ async function main() {
     const vr = RP.verify(pf, cm);
     push('⭐ 64 位正向证明必须通过（防"全拒"退化为恒假）', vr.ok, vr.reason);
 
-    /* HO-20261226-14 强制攻防阴性用例①：伪造负数/超范围证明（满足多项式等式但无合法 IPA） */
+    /* HO-20261226-16：确认测试伪造 helper 已彻底从生产导出移除 */
+    push('生产模块导出卫生：_forgePolyOnlyProof 已移除',
+      RP._forgePolyOnlyProof === undefined, '仅测试本地构造伪造样本');
+
+    /* HO-20261226-14/16 强制攻防阴性用例①：本地构造强凑多项式等式的负数/超范围伪造证明 */
+    const forgePolyOnlyProof = (V, bits = 16) => {
+      const n = bits;
+      const A = C.mul(C.randomScalar(), C.G);
+      const S = C.mul(C.randomScalar(), C.G);
+      const y = C.hashToScalar(RP.DOMAIN, 'y', V, A, S, BigInt(n));
+      const z = C.hashToScalar(RP.DOMAIN, 'z', y, V, A, S, BigInt(n));
+      const tau1 = C.randomScalar();
+      const tau2 = C.randomScalar();
+      const T1 = C.mul(tau1, PD.H_EMISSION);
+      const T2 = C.mul(tau2, PD.H_EMISSION);
+      const x = C.hashToScalar(RP.DOMAIN, 'x', y, z, T1, T2, V, A, S, BigInt(n));
+      let sumY = 0n;
+      { let t = 1n; for (let i = 0; i < n; i++) { sumY = C.mod(sumY + t, C.N); t = C.mod(t * y, C.N); } }
+      const twoN = C.mod((1n << BigInt(n)) - 1n, C.N);
+      const z2 = C.mod(z * z, C.N);
+      const z3 = C.mod(z2 * z, C.N);
+      const delta = C.mod(C.mod(z - z2, C.N) * sumY - z3 * twoN, C.N);
+      const fakeBlind = C.randomScalar();
+      const tHat = delta;
+      const tauX = C.mod(z2 * fakeBlind + tau1 * x + tau2 * C.mod(x * x, C.N), C.N);
+      const mu = C.randomScalar();
+      const rounds = Math.log2(n);
+      const Lpts = Array.from({ length: rounds }, () => C.mul(C.randomScalar(), C.G));
+      const Rpts = Array.from({ length: rounds }, () => C.mul(C.randomScalar(), C.G));
+      const aFinal = C.randomScalar();
+      const bFinal = C.randomScalar();
+      const digest = C.hashHex(
+        RP.DOMAIN, BigInt(RP.VERSION), V, BigInt(n), A, S, T1, T2, tHat, tauX, mu,
+        BigInt(Lpts.length), ...Lpts, ...Rpts, aFinal, bFinal,
+      );
+      return {
+        version: RP.VERSION,
+        bits: n,
+        A: C.encodePoint(A),
+        S: C.encodePoint(S),
+        T1: C.encodePoint(T1),
+        T2: C.encodePoint(T2),
+        tHat: C.HEX(tHat),
+        tauX: C.HEX(tauX),
+        mu: C.HEX(mu),
+        L: Lpts.map((pt) => C.encodePoint(pt)),
+        R: Rpts.map((pt) => C.encodePoint(pt)),
+        a: C.HEX(aFinal),
+        b: C.HEX(bFinal),
+        digest,
+      };
+    };
     const negCm = PD.commit(C.mod(-42n, C.N), C.randomScalar());
     const overCm = PD.commit(1n << 24n, C.randomScalar());
-    const forgedNeg = RP._forgePolyOnlyProof(negCm.commit, 16);
-    const forgedOver = RP._forgePolyOnlyProof(overCm.commit, 16);
+    const forgedNeg = forgePolyOnlyProof(negCm.commit, 16);
+    const forgedOver = forgePolyOnlyProof(overCm.commit, 16);
     push('⭐ 攻防阴性：强凑多项式等式的负数/越界伪造证明必须 100% 拒绝',
       RP.verify(forgedNeg, negCm).ok === false && RP.verify(forgedOver, overCm).ok === false,
       'IPA 折叠校验彻底封堵旧版伪造洞');
@@ -143,16 +194,32 @@ async function main() {
     push('⭐ 攻防阴性：严格拒绝旧版 version: 1 降级证明',
       RP.verify({ ...pf, version: 1 }, cm).ok === false, '防止降级绕过 IPA');
 
-    /* HO-20261226-14 强制攻防阴性用例③：篡改 mu / L[0] / R[0] / a / b 任意一位 */
+    /* HO-20261226-16 强制攻防阴性用例③：篡改 mu / L[0] / R[0] / a / b 并同步重算 digest，证明由 IPA 折叠本身拦截 */
+    const recomputeDigest = (t) => {
+      const A = C.decodePoint(t.A);
+      const S = C.decodePoint(t.S);
+      const T1 = C.decodePoint(t.T1);
+      const T2 = C.decodePoint(t.T2);
+      const Lpts = t.L.map((h) => C.decodePoint(h));
+      const Rpts = t.R.map((h) => C.decodePoint(h));
+      return C.hashHex(
+        RP.DOMAIN, BigInt(RP.VERSION), cm.commit, BigInt(t.bits), A, S, T1, T2,
+        BigInt('0x' + t.tHat), BigInt('0x' + t.tauX), BigInt('0x' + t.mu),
+        BigInt(Lpts.length), ...Lpts, ...Rpts, BigInt('0x' + t.a), BigInt('0x' + t.b),
+      );
+    };
     const flipHexLast = (h) => h.slice(0, -1) + (h.endsWith('0') ? '1' : '0');
-    const badMu = { ...pf, mu: flipHexLast(pf.mu) };
-    const badL = { ...pf, L: [C.encodePoint(C.add(C.decodePoint(pf.L[0]), C.G)), ...pf.L.slice(1)] };
-    const badR = { ...pf, R: [C.encodePoint(C.add(C.decodePoint(pf.R[0]), C.G)), ...pf.R.slice(1)] };
-    const badA = { ...pf, a: flipHexLast(pf.a) };
-    const badB = { ...pf, b: flipHexLast(pf.b) };
-    const allBadRejected = [badMu, badL, badR, badA, badB].every((x) => RP.verify(x, cm).ok === false);
-    push('⭐ 攻防阴性：篡改 mu/L[0]/R[0]/a/b 任意字段 100% 拒绝', allBadRejected,
-      allBadRejected ? '5 项字段篡改全部拒绝' : '存在漏检');
+    const tamperedCases = [
+      { name: 'mu', obj: { ...pf, mu: flipHexLast(pf.mu) } },
+      { name: 'L[0]', obj: { ...pf, L: [C.encodePoint(C.add(C.decodePoint(pf.L[0]), C.G)), ...pf.L.slice(1)] } },
+      { name: 'R[0]', obj: { ...pf, R: [C.encodePoint(C.add(C.decodePoint(pf.R[0]), C.G)), ...pf.R.slice(1)] } },
+      { name: 'a', obj: { ...pf, a: flipHexLast(pf.a) } },
+      { name: 'b', obj: { ...pf, b: flipHexLast(pf.b) } },
+    ].map(({ name, obj }) => ({ name, obj: { ...obj, digest: recomputeDigest(obj) } }));
+    const resultsBad = tamperedCases.map(({ name, obj }) => ({ name, r: RP.verify(obj, cm) }));
+    const allBadRejected = resultsBad.every(({ r }) => r.ok === false && !String(r.reason || '').includes('摘要不匹配'));
+    push('⭐ 攻防阴性：篡改 mu/L[0]/R[0]/a/b（重算 digest）100% 被 IPA 折叠拒绝', allBadRejected,
+      allBadRejected ? '5 项篡改均绕过摘要检查后被核心 IPA 方程拒收' : JSON.stringify(resultsBad.map((x) => `${x.name}:${x.r.reason}`)));
   }
 
   /* ================= L3 协议语义 ================= */
@@ -532,6 +599,183 @@ async function main() {
     } catch (e) { err = e.message; }
     push('⭐ 公式证明：谎报排放量一半无法生成证明', err !== null && err.includes('线性关系不成立'),
       '这是范围证明做不到的事 —— 范围证明只验量级，公式证明验计算');
+  }
+
+  /* ================= L6 ZK-DPP 零知识产品碳护照（HO-20261226-16 专项闭环） ================= */
+  console.log('\n【L6】ZK-DPP 零知识产品碳护照（双范围证明 + Schnorr 链接 + L3 全字段与签名）');
+  {
+    const cu = require('../server/blockchain/crypto-utils');
+    const anchorSvc = require('../server/services/anchor');
+    const { Blockchain } = require('../server/blockchain/chain');
+
+    const origOne = db.one;
+    const origQuery = db.query;
+    const origLedgerOne = db.ledgerOne;
+    const origAnchor = anchorSvc.anchor;
+
+    const memDpp = new Map();
+    const memTx = new Map();
+    const memBlocks = new Map();
+    const testWallet = cu.generateWallet();
+    let nextBlockIdx = 100;
+
+    try {
+      db.one = async (sql, params = []) => {
+        if (sql.includes('FROM enterprise')) {
+          return { id: Number(params[0]), ent_name: '自检样本企业A' };
+        }
+        if (sql.includes('FROM zk_dpp_passport')) {
+          const row = memDpp.get(String(params[0]));
+          return row ? { ...row } : null;
+        }
+        return null;
+      };
+      db.query = async (sql, params = []) => {
+        if (sql.includes('CREATE TABLE IF NOT EXISTS zk_dpp_passport')) return [];
+        if (sql.includes('INSERT INTO zk_dpp_passport')) {
+          const [
+            dpp_id, ent_id, ent_name, cn_code, product_name, batch_no, period,
+            quantity_ton, threshold_intensity, commitment_hex, margin_commitment_hex,
+            range_proof_json, threshold_ok, chain_tx_id, block_index, block_hash, created_by,
+          ] = params;
+          memDpp.set(dpp_id, {
+            dpp_id, ent_id, ent_name, cn_code, product_name, batch_no, period,
+            quantity_ton, threshold_intensity, commitment_hex, margin_commitment_hex,
+            range_proof_json, threshold_ok, chain_tx_id, block_index, block_hash, created_by,
+          });
+          return { insertId: memDpp.size };
+        }
+        return [];
+      };
+      anchorSvc.anchor = async (p) => {
+        const idx = nextBlockIdx++;
+        const payloadHash = cu.hashObject(p.payload || {});
+        const nonce = Date.now() + idx;
+        const txId = cu.sha256([testWallet.address, nonce, payloadHash, p.txType, p.bizNo || ''].join('|')).slice(0, 64);
+        const signContent = cu.stableStringify({
+          txId,
+          txType: p.txType,
+          bizNo: p.bizNo || null,
+          fromAddress: testWallet.address,
+          toAddress: testWallet.address,
+          payloadHash,
+          nonce,
+        });
+        const signature = cu.sign(testWallet.privateKey, signContent);
+        const merkleRoot = cu.merkleRoot([txId]);
+        const blockHash = Blockchain.calcHash({
+          index: idx, timestamp: 1766700000 + idx, merkleRoot, prevHash: '0'.repeat(64),
+          consensus: 'POA', proposer: 'node-selftest', nonce: 0,
+        });
+        memTx.set(txId, {
+          tx_id: txId, block_index: idx, tx_type: p.txType, biz_no: p.bizNo || null,
+          from_address: testWallet.address, to_address: testWallet.address,
+          payload_json: JSON.stringify(p.payload), payload_hash: payloadHash,
+          signature, pub_key: testWallet.publicKey, nonce,
+        });
+        memBlocks.set(idx, { block_index: idx, block_hash: blockHash, merkle_root: merkleRoot });
+        return { txId, blockIndex: idx, blockHash };
+      };
+      db.ledgerOne = async (sql, params = []) => {
+        if (sql.includes('FROM chain_tx')) {
+          const t = memTx.get(String(params[0]));
+          return t ? { ...t } : null;
+        }
+        if (sql.includes('FROM chain_block')) {
+          const b = memBlocks.get(Number(params[0]));
+          return b ? { ...b } : null;
+        }
+        return null;
+      };
+
+      /* ① 合规护照（4 位小数临界值 1.2345 <= 1.2346）正向全绿 */
+      const issued = await ZK.issueDppPassport({
+        entId: 101,
+        cnCode: '72085100',
+        productName: '热轧钢卷样本',
+        batchNo: 'BATCH-2026-001',
+        period: '2026-Q4',
+        quantityTon: 500.125,
+        embeddedIntensity: 1.2345,
+        thresholdIntensity: 1.2346,
+        operator: 'zk-selftest',
+      });
+      const vOk = await ZK.verifyDppPassport(issued.dppId);
+      push('⭐ L6① 合规 ZK-DPP 护照（4 位小数零截断 + 双 IPA + Schnorr + L3 全字段与签名）',
+        issued.thresholdOk === true
+        && vOk.proofValid === true
+        && vOk.actualRangeProofValid === true
+        && vOk.rangeProofValid === true
+        && vOk.linkProofValid === true
+        && vOk.chainAnchored === true
+        && vOk.chainSigValid === true,
+        `tx=${issued.chain.txId.slice(0, 12)}…`);
+
+      /* ② 移花接木攻击：换绑业务库 batchNo / quantityTon / entId */
+      const origRow = { ...memDpp.get(issued.dppId) };
+      memDpp.set(issued.dppId, { ...origRow, batch_no: 'BATCH-FAKE-999' });
+      const vBatch = await ZK.verifyDppPassport(issued.dppId);
+      memDpp.set(issued.dppId, { ...origRow, quantity_ton: 9999.999 });
+      const vQty = await ZK.verifyDppPassport(issued.dppId);
+      memDpp.set(issued.dppId, { ...origRow, ent_id: 999 });
+      const vEnt = await ZK.verifyDppPassport(issued.dppId);
+      memDpp.set(issued.dppId, { ...origRow });
+      push('⭐ L6② 移花接木：换绑 batchNo / quantityTon / entId 全部被拒',
+        vBatch.chainAnchored === false && vBatch.verifyReason.includes('batchNo')
+        && vQty.chainAnchored === false && vQty.verifyReason.includes('quantityTon')
+        && vEnt.chainAnchored === false && vEnt.verifyReason.includes('entId'),
+        'L3 全 11 项业务字段强绑定生效');
+
+      /* ③ 篡改 linkProof / 缺失 actualRangeProof / 篡改 L3 交易签名 */
+      const env = JSON.parse(origRow.range_proof_json);
+      const badLinkS = env.linkProof.s.slice(0, -1) + (env.linkProof.s.endsWith('0') ? '1' : '0');
+      memDpp.set(issued.dppId, {
+        ...origRow,
+        range_proof_json: JSON.stringify({ ...env, linkProof: { ...env.linkProof, s: badLinkS } }),
+      });
+      const vBadLink = await ZK.verifyDppPassport(issued.dppId);
+      const envNoActual = { version: 2, rangeProof: env.rangeProof, linkProof: env.linkProof };
+      memDpp.set(issued.dppId, { ...origRow, range_proof_json: JSON.stringify(envNoActual) });
+      const vNoActual = await ZK.verifyDppPassport(issued.dppId);
+      memDpp.set(issued.dppId, { ...origRow });
+      const origTx = { ...memTx.get(issued.chain.txId) };
+      memTx.set(issued.chain.txId, {
+        ...origTx,
+        signature: origTx.signature.slice(0, -2) + (origTx.signature.endsWith('AA') ? 'BB' : 'AA'),
+      });
+      const vBadSig = await ZK.verifyDppPassport(issued.dppId);
+      memTx.set(issued.chain.txId, { ...origTx });
+      push('⭐ L6③ 篡改 linkProof / 缺失 actualRangeProof / 篡改链上签名全部被拒',
+        vBadLink.proofValid === false && vBadLink.linkProofValid === false
+        && vNoActual.proofValid === false && vNoActual.actualRangeProofValid === false
+        && vBadSig.chainAnchored === false && vBadSig.chainSigValid === false,
+        '双范围证明 + 链接证明 + 链上 ECDSA 签名闭环成立');
+
+      /* ④ 超标批次（1.8500 > 1.5000） */
+      const overIssued = await ZK.issueDppPassport({
+        entId: 101,
+        cnCode: '72085100',
+        productName: '超标样本钢材',
+        batchNo: 'BATCH-2026-OVER',
+        period: '2026-Q4',
+        quantityTon: 200,
+        embeddedIntensity: 1.8500,
+        thresholdIntensity: 1.5000,
+        operator: 'zk-selftest',
+      });
+      const vOver = await ZK.verifyDppPassport(overIssued.dppId);
+      push('⭐ L6④ 超标批次（actual > threshold）严格判定不合规',
+        overIssued.thresholdOk === false
+        && overIssued.linkProof === null
+        && vOver.thresholdOk === false
+        && vOver.proofValid === false,
+        '无合规链接证明，验签明确拒绝');
+    } finally {
+      db.one = origOne;
+      db.query = origQuery;
+      db.ledgerOne = origLedgerOne;
+      anchorSvc.anchor = origAnchor;
+    }
   }
 
   /* ================= 汇总 ================= */

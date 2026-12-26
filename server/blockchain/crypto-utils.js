@@ -173,16 +173,36 @@ function generateWallet() {
  * @param {string} [masterSecret] 外部高熵主种子（缺省读 process.env.KEYSTORE_MASTER_SEED）
  * @returns {{address:string, publicKey:string, privateKey:string}}
  */
-function generateWalletDeterministic(label, masterSecret) {
-  const seed = masterSecret !== undefined && masterSecret !== null
-    ? String(masterSecret)
-    : String(process.env.KEYSTORE_MASTER_SEED || '');
-  if (!seed || Buffer.byteLength(seed, 'utf8') < 16) {
+/**
+ * 校验外部主种子熵强度（HO-20261226-16）：
+ *   · UTF-8 字节长度 ≥ 16 字节；
+ *   · 去重后至少包含 8 种不同字节值（拒绝 '0000000000000000' 等重复弱串）。
+ * @param {string} seed
+ * @param {string} [label]
+ * @returns {string}
+ */
+function validateMasterSeed(seed, label = 'KEYSTORE_MASTER_SEED') {
+  const s = seed !== undefined && seed !== null ? String(seed) : '';
+  const buf = Buffer.from(s, 'utf8');
+  if (buf.length < 16) {
     throw new Error(
-      '拒绝执行确定性密钥派生：必须提供长度 ≥ 16 字节的外部主种子（masterSecret 或 KEYSTORE_MASTER_SEED）；'
+      `拒绝执行确定性密钥派生：必须提供长度 ≥ 16 字节的外部主种子（${label}）；`
       + '新主体默认应使用真随机 CSPRNG generateWallet()'
     );
   }
+  if (new Set(buf).size < 8) {
+    throw new Error(
+      `拒绝执行确定性密钥派生：${label} 熵过低（去重后不足 8 种不同字节值，拒绝重复弱串）`
+    );
+  }
+  return s;
+}
+
+function generateWalletDeterministic(label, masterSecret) {
+  const rawSeed = masterSecret !== undefined && masterSecret !== null
+    ? masterSecret
+    : process.env.KEYSTORE_MASTER_SEED;
+  const seed = validateMasterSeed(rawSeed, 'masterSecret / KEYSTORE_MASTER_SEED');
   const ORDER = BigInt('0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141');
   const hex = crypto.createHmac('sha256', seed)
     .update(`carbonchain-hub/keystore/v2|${label}`, 'utf8')
@@ -367,6 +387,7 @@ module.exports = {
   verifyMerkleProof,
   generateWallet,
   generateWalletDeterministic,
+  validateMasterSeed,
   deriveAddress,
   sign,
   verify,

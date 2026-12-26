@@ -745,6 +745,9 @@ function computeSavingsReport(p = {}) {
   }
 
   return {
+    reportNature: 'SIMULATION_ESTIMATE',
+    disclaimer: '本省税账单为 EU CBAM（Reg. (EU) 2023/956 & 2025/2083）测算模拟评估，正式清关申报须以经认可第三方核查机构签发的实测核查报告为准',
+    boundCalcBatch: null,
     product: {
       cnCode: String(p.cnCode),
       matchedCnCode: product.matchedCnCode,
@@ -798,10 +801,43 @@ function computeSavingsReport(p = {}) {
   };
 }
 
+/**
+ * 生成 1 分钟 CBAM 省税账单（支持可选 calcBatchId 绑定实测 calc_batch 批次元数据）。
+ */
+async function generateSavingsReport(p = {}) {
+  const report = computeSavingsReport(p);
+  const rawBatch = p.calcBatchId;
+  if (rawBatch !== undefined && rawBatch !== null && String(rawBatch).trim() !== '') {
+    const key = String(rawBatch).trim();
+    const numId = /^\d+$/.test(key) ? Number(key) : -1;
+    const whereEnt = p.entId ? ' AND ent_id = ?' : '';
+    const args = p.entId ? [numId, key, Number(p.entId)] : [numId, key];
+    const cb = await db.one(
+      `SELECT id, batch_no, ent_id, year, total_emission, quality_tier, usable_for_compliance, status
+         FROM calc_batch
+        WHERE (id = ? OR batch_no = ?)${whereEnt}
+        LIMIT 1`,
+      args
+    );
+    if (cb) {
+      report.boundCalcBatch = {
+        batchId: Number(cb.id),
+        batchNo: cb.batch_no,
+        period: String(cb.year),
+        status: cb.status,
+        verified: Number(cb.usable_for_compliance) === 1,
+        qualityTier: cb.quality_tier,
+        totalEmission: Number(cb.total_emission),
+      };
+    }
+  }
+  return report;
+}
+
 module.exports = {
   DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS,
   cbamFactor, cbamFactorSchedule, findProduct, listProducts,
   resolvePrices, resolveEmbedded, calculateCertificate, issueCertificate,
-  computeSavingsReport,
+  computeSavingsReport, generateSavingsReport,
   selfTest,
 };

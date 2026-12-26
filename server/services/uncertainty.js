@@ -91,6 +91,12 @@ const TIER_UNCERTAINTY = {
  *  闰年不做特例（避免同一企业相邻两年口径不可比）。 */
 const DAYS_PER_YEAR = 365;
 
+/** 计量统计假设声明（HO-20261226-17）：诚实披露缺失时段外推的 i.i.d. 边界条件 */
+const METROLOGY_ASSUMPTION = Object.freeze({
+  model: 'i.i.d. 保守下界假设（√未测天数）',
+  seasonalBiasDisclaimer: '当前缺失时段外推假设各日残差独立同分布，未计入季节性或工况结构性偏置；高波动产线完整置信区间需采用 AR(1) 或分块 Bootstrap 建模',
+});
+
 /* ==================================================================
  * 二、一级门控：把原始读数整理成"可用读数"
  * ================================================================== */
@@ -642,8 +648,10 @@ async function posterior(entId, opts = {}) {
     ciLow: post.ci.low, ciHigh: post.ci.high,
     mc,
     method: 'Normal-Inverse-Gamma 共轭后验；均值的边缘后验为 t 分布（自由度 2α_n）',
+    metrologyAssumption: METROLOGY_ASSUMPTION,
     extra: {
       annual, classical, classicalDelta, priorSweep: sweep, priorSafe, maxShift, priorVerdict,
+      metrologyAssumption: METROLOGY_ASSUMPTION,
       quotaAnnual: ctx.quotaAnnual,
       /* 年化点估计与配额的对照（履约口径）：缺口为正即超排 */
       quotaGap: ctx.quotaAnnual ? annualMean - ctx.quotaAnnual : null,
@@ -1064,6 +1072,7 @@ async function report(entId, opts = {}) {
       models: models.models, ablation: models.ablation, verdict: models.verdict,
       datasetSlice: models.datasetSlice, note: models.note,
     },
+    metrologyAssumption: METROLOGY_ASSUMPTION,
     limitations,
   };
 }
@@ -1241,6 +1250,7 @@ function catalog() {
       why: '本平台数据存在 4h 与 1min 两种采样密度，按固定周期折算会放大 240 倍（自校验中已加"采样密度无关性"断言防回归）',
     },
     tiers: TIER_UNCERTAINTY,
+    metrologyAssumption: METROLOGY_ASSUMPTION,
     constants: { HARD_MAX_RATE, HARD_MAX_DAILY, NOMINAL_INTERVAL_MIN, LEVEL, DAYS_PER_YEAR, OUTLIER_Z, OUTLIER_RATIO },
   };
 }

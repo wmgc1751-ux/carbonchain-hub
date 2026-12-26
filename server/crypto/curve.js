@@ -267,9 +267,12 @@ function decodePoint(hex) {
   const h = String(hex || '').replace(/^0x/i, '').toUpperCase();
   if (h === '00' || h === '') return ZERO;
   if (h.length !== 130) throw new Error(`点编码长度错误：期望 130 hex，实际 ${h.length}`);
-  if (h.slice(0, 2) !== '04') throw new Error('只支持未压缩点编码（前缀 04）');
+  if (!/^04[0-9A-F]{128}$/.test(h)) throw new Error('只支持合法的未压缩点编码（前缀 04 + 128 hex）');
   const x = BigInt('0x' + h.slice(2, 66));
   const y = BigInt('0x' + h.slice(66, 130));
+  if (x < 0n || x >= P || y < 0n || y >= P) {
+    throw new Error('点坐标超出素域范围 [0, P)（拒绝非规范编码延展性攻击）');
+  }
   const pt = toJ(x, y);
   if (!isOnCurve(pt)) throw new Error('点不在曲线上');
   return pt;
@@ -321,6 +324,39 @@ function deriveScalar(seed) {
 }
 
 /**
+ * 将输入要素按「1 字节类型标签 || 4 字节大端长度 || 原始字节」无歧义喂入哈希，
+ * 彻底消除变长字段拼接边界歧义（如 ('ab','c') 与 ('a','bc') 或 123n 与 '123'）。
+ */
+function updateHashParts(h, parts) {
+  for (const p of parts) {
+    let tag;
+    let buf;
+    if (p === null || p === undefined) {
+      tag = 0x00;
+      buf = Buffer.alloc(0);
+    } else if (typeof p === 'bigint') {
+      tag = 0x01;
+      const hx = HEX(p);
+      buf = Buffer.from(hx.length % 2 ? '0' + hx : hx, 'hex');
+    } else if (Buffer.isBuffer(p)) {
+      tag = 0x02;
+      buf = p;
+    } else if (typeof p === 'object' && p.X !== undefined) {
+      tag = 0x03;
+      buf = Buffer.from(encodePoint(p), 'hex');
+    } else {
+      tag = 0x04;
+      buf = Buffer.from(String(p), 'utf8');
+    }
+    const header = Buffer.alloc(5);
+    header[0] = tag;
+    header.writeUInt32BE(buf.length, 1);
+    h.update(header);
+    if (buf.length > 0) h.update(buf);
+  }
+}
+
+/**
  * 哈希到标量：把任意字节串映射到 Z_n。
  * 用于 Fiat–Shamir 变换（非交互式证明的核心）。
  *
@@ -330,16 +366,7 @@ function deriveScalar(seed) {
 function hashToScalar(...parts) {
   const crypto = require('crypto');
   const h = crypto.createHash('sha256');
-  for (const p of parts) {
-    if (p === null || p === undefined) { h.update(Buffer.from([0])); continue; }
-    if (typeof p === 'bigint') { h.update(Buffer.from(HEX(p), 'hex')); continue; }
-    if (Buffer.isBuffer(p)) { h.update(p); continue; }
-    if (typeof p === 'object' && p.X !== undefined) {
-      h.update(Buffer.from(encodePoint(p), 'hex'));
-      continue;
-    }
-    h.update(Buffer.from(String(p), 'utf8'));
-  }
+  updateHashParts(h, parts);
   const d = h.digest('hex');
   return mod(BigInt('0x' + d), N);
 }
@@ -348,16 +375,7 @@ function hashToScalar(...parts) {
 function hashHex(...parts) {
   const crypto = require('crypto');
   const h = crypto.createHash('sha256');
-  for (const p of parts) {
-    if (p === null || p === undefined) { h.update(Buffer.from([0])); continue; }
-    if (typeof p === 'bigint') { h.update(Buffer.from(HEX(p), 'hex')); continue; }
-    if (Buffer.isBuffer(p)) { h.update(p); continue; }
-    if (typeof p === 'object' && p.X !== undefined) {
-      h.update(Buffer.from(encodePoint(p), 'hex'));
-      continue;
-    }
-    h.update(Buffer.from(String(p), 'utf8'));
-  }
+  updateHashParts(h, parts);
   return h.digest('hex');
 }
 
@@ -479,12 +497,19 @@ function selfTest() {
   const dec = decodePoint(enc);
   push('点编解码往返一致', equals(p1, dec), `${enc.slice(0, 20)}… (${enc.length} hex)`);
 
-  /* 9. 编解码拒绝非法输入 */
+  /* 9. 编解码拒绝非法输入（含 x>=P / y>=P 非规范域坐标） */
   let rejected = 0;
-  for (const bad of ['04' + 'FF'.repeat(64), '03' + 'AA'.repeat(32), '04' + '00'.repeat(64)]) {
+  const badPts = [
+    '04' + 'FF'.repeat(64),
+    '03' + 'AA'.repeat(32),
+    '04' + '00'.repeat(64),
+    '04' + HEX(P) + HEX(GY),
+    '04' + HEX(GX) + HEX(P),
+  ];
+  for (const bad of badPts) {
     try { decodePoint(bad); } catch (e) { rejected++; }
   }
-  push('拒绝非法/非曲线点', rejected === 3, `3 个非法输入全部被拒`);
+  push('拒绝非法/非曲线点及 x,y≥P 非规范编码', rejected === badPts.length, `${badPts.length} 个非法输入全部被拒`);
 
   /* 10. 模逆 */
   const a = deriveScalar('inv-a');
@@ -518,6 +543,12 @@ function selfTest() {
   /* 15. 哈希到标量对不同类型输入有区分 */
   push('hashToScalar 区分类型（bigint vs 字符串）',
     hashToScalar(123n) !== hashToScalar('123'), '123n 与 "123" 哈希不同');
+
+  /* 16. 长度前缀防拼接歧义 */
+  push('hashToScalar/hashHex 长度前缀消除拼接歧义',
+    hashToScalar('ab', 'c') !== hashToScalar('a', 'bc')
+    && hashHex('ab', 'c') !== hashHex('a', 'bc'),
+    "('ab','c') 与 ('a','bc') 摘要严格不同");
 
   const passed = items.filter((i) => i.pass).length;
   return { total: items.length, passed, failed: items.length - passed, items };

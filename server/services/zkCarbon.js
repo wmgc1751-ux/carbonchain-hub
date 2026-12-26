@@ -1201,16 +1201,18 @@ async function selfTest() {
  * 业务痛点：出口欧盟（CBAM / 电池法案 DPP）企业既要向欧洲海关/买家证明产品隐含碳
  * 不超过法规/客户阈值，又绝不能泄露工艺配方、燃料单耗与盲化因子。
  *
- * 密码学构造：
- *   1. 对缩放后的实际隐含碳强度 v = round(embeddedIntensity × 1000) 生成 Pedersen 承诺
- *      C_actual = v·G + r1·H（仅公开 65 字节压缩/未压缩曲线点）；
- *   2. 对达标裕度 m = max(0, round((thresholdIntensity - embeddedIntensity) × 1000))
- *      生成承诺 C_margin = m·G + r2·H 与 32 位零知识范围证明 π（证明 m ∈ [0, 2^32)）；
- *   3. 原始强度值与盲化因子 (r1, r2) 绝不落库、绝不上链、绝不进公开验真响应，
+ * 密码学构造（HO-20261226-16 完整闭环）：
+ *   1. 对缩放后的实际隐含碳强度 v = round(embeddedIntensity × 10000)（与 DECIMAL(12,4) 精确对齐）
+ *      生成 Pedersen 承诺 C_actual = v·G + r1·H 与独立的 32 位 Bulletproofs v2 IPA 范围证明
+ *      π_actual（彻底堵死 cmActual 负值模回绕盲区）；
+ *   2. 对达标裕度 m = max(0, round((thresholdIntensity - embeddedIntensity) × 10000))
+ *      生成承诺 C_margin = m·G + r2·H 与 32 位 Bulletproofs v2 IPA 范围证明 π_margin；
+ *   3. 当合规时生成 Fiat-Shamir Schnorr 链接证明（证明 thresholdScaled·G - C_actual - C_margin = k·H）；
+ *   4. 原始强度值与盲化因子 (r1, r2) 绝不落库、绝不上链、绝不进公开验真响应，
  *      仅在签发响应的 privateWitness 中一次性返还给签发企业。
  * ================================================================================== */
 
-const DPP_SCALE = 1000;
+const DPP_SCALE = 10000;
 const DPP_BITS = 32;
 let _dppTableReady = false;
 
@@ -1287,6 +1289,10 @@ async function issueDppPassport(p) {
   const marginBlind = C.randomScalar();
   const cmMargin = PD.commit(marginScaled, marginBlind);
 
+  // 独立证明 cmActual ∈ [0, 2^32)，彻底堵死负值模回绕攻击（HO-20261226-16）
+  const actualProofRaw = RP.prove(actualScaled, blind, cmActual, { bits: DPP_BITS });
+  const actualRangeProof = RP.wireOnly(actualProofRaw);
+
   const proofRaw = RP.prove(marginScaled, marginBlind, cmMargin, { bits: DPP_BITS });
   const rangeProof = RP.wireOnly(proofRaw);
 
@@ -1324,6 +1330,7 @@ async function issueDppPassport(p) {
 
   const storedProofEnvelope = {
     version: 2,
+    actualRangeProof,
     rangeProof,
     linkProof,
   };
@@ -1376,6 +1383,7 @@ async function issueDppPassport(p) {
     thresholdOk,
     commitment: cmActual.encode,
     marginCommitment: cmMargin.encode,
+    actualRangeProof,
     rangeProof,
     linkProof,
     chain: {
@@ -1453,6 +1461,7 @@ async function verifyDppPassport(dppId) {
   if (!row) return null;
 
   const thresholdOk = Number(row.threshold_ok) === 1;
+  let actualRangeProofValid = false;
   let rangeProofValid = false;
   let linkProofValid = false;
   let proofValid = false;
@@ -1461,16 +1470,24 @@ async function verifyDppPassport(dppId) {
     const commitPt = C.decodePoint(row.commitment_hex);
     const marginPt = C.decodePoint(row.margin_commitment_hex);
     const stored = safeJson(row.range_proof_json);
+    const actualRangeProof = stored && stored.actualRangeProof ? stored.actualRangeProof : null;
     const rangeProof = stored && stored.rangeProof ? stored.rangeProof : stored;
     const linkProof = stored && stored.linkProof ? stored.linkProof : null;
 
+    const va = actualRangeProof
+      ? RP.verify(actualRangeProof, commitPt)
+      : { ok: false, reason: '缺少 actualRangeProof（无法排除 cmActual 负值模回绕攻击）' };
     const vr = RP.verify(rangeProof, marginPt);
-    rangeProofValid = !C.isZero(commitPt) && !C.isZero(marginPt) && !!(vr && vr.ok);
+    actualRangeProofValid = !C.isZero(commitPt) && !!(va && va.ok);
+    rangeProofValid = !C.isZero(marginPt) && !!(vr && vr.ok);
 
     if (!thresholdOk) {
       linkProofValid = false;
       proofValid = false;
       verifyReason = '该批次未达到目标阈值（无有效合规 Schnorr 链接证明），严格判定不合规';
+    } else if (!actualRangeProofValid) {
+      proofValid = false;
+      verifyReason = va && va.reason ? `实际强度范围证明无效：${va.reason}` : '缺少或无效的 actualRangeProof';
     } else if (!rangeProofValid) {
       proofValid = false;
       verifyReason = vr && vr.reason ? vr.reason : '裕度范围证明无效';
@@ -1496,9 +1513,9 @@ async function verifyDppPassport(dppId) {
           C.encodePoint(R),
         );
         linkProofValid = c !== 0n && C.equals(C.mul(s, PD.H_EMISSION), C.add(R, C.mul(c, D)));
-        proofValid = rangeProofValid && linkProofValid;
+        proofValid = actualRangeProofValid && rangeProofValid && linkProofValid;
         verifyReason = proofValid
-          ? 'Bulletproofs v2 范围证明与 Schnorr 链接证明均验签通过'
+          ? '双 Bulletproofs v2 IPA 范围证明（cmActual + cmMargin）与 Schnorr 链接证明均验签通过'
           : 'Schnorr 链接证明校验失败：cmActual、cmMargin 与 thresholdIntensity 不一致（疑似混拼或篡改）';
       }
     }
@@ -1508,12 +1525,15 @@ async function verifyDppPassport(dppId) {
   }
 
   let chainAnchored = false;
+  let chainSigValid = false;
   let chainBlockIndex = row.block_index;
   let chainReason = '';
   if (row.chain_tx_id) {
     try {
       const txRow = await db.ledgerOne(
-        'SELECT tx_id, block_index, tx_type, payload_json, payload_hash FROM chain_tx WHERE tx_id = ?',
+        `SELECT tx_id, block_index, tx_type, biz_no, from_address, to_address,
+                payload_json, payload_hash, signature, pub_key, nonce
+           FROM chain_tx WHERE tx_id = ?`,
         [row.chain_tx_id]
       );
       if (!txRow) {
@@ -1534,6 +1554,12 @@ async function verifyDppPassport(dppId) {
         } else {
           const mismatches = [];
           if (String(txPayload.dppId) !== String(row.dpp_id)) mismatches.push('dppId');
+          if (Number(txPayload.entId) !== Number(row.ent_id)) mismatches.push('entId');
+          if (String(txPayload.cnCode) !== String(row.cn_code)) mismatches.push('cnCode');
+          if (String(txPayload.productName) !== String(row.product_name)) mismatches.push('productName');
+          if (String(txPayload.batchNo) !== String(row.batch_no)) mismatches.push('batchNo');
+          if (String(txPayload.period) !== String(row.period)) mismatches.push('period');
+          if (Number(txPayload.quantityTon) !== Number(Number(row.quantity_ton).toFixed(3))) mismatches.push('quantityTon');
           if (String(txPayload.commitment || '').toUpperCase() !== String(row.commitment_hex || '').toUpperCase()) mismatches.push('commitment');
           if (String(txPayload.marginCommitment || '').toUpperCase() !== String(row.margin_commitment_hex || '').toUpperCase()) mismatches.push('marginCommitment');
           if (Number(txPayload.thresholdIntensity) !== Number(Number(row.threshold_intensity).toFixed(4))) mismatches.push('thresholdIntensity');
@@ -1542,8 +1568,43 @@ async function verifyDppPassport(dppId) {
             chainAnchored = false;
             chainReason = `业务库与 L3 权威链上存证内容不一致（疑似篡改）：字段失配 [${mismatches.join(', ')}]`;
           } else {
-            chainAnchored = true;
-            chainBlockIndex = Number(txRow.block_index);
+            const { Blockchain } = require('../blockchain/chain');
+            const hasSigMaterial = !!(txRow.signature && txRow.pub_key && txRow.from_address);
+            const addrMatches = hasSigMaterial
+              ? (() => { try { return cu.deriveAddress(txRow.pub_key) === String(txRow.from_address); } catch { return false; } })()
+              : false;
+            const sigOk = addrMatches && Blockchain.isTxSignatureValid({
+              txId: txRow.tx_id,
+              txType: txRow.tx_type,
+              bizNo: txRow.biz_no,
+              fromAddress: txRow.from_address,
+              toAddress: txRow.to_address,
+              payloadHash: txRow.payload_hash,
+              nonce: Number(txRow.nonce),
+              signature: txRow.signature,
+              pubKey: txRow.pub_key,
+            });
+            chainSigValid = sigOk;
+            if (!sigOk) {
+              chainAnchored = false;
+              chainReason = 'L3 链上交易签名或发起方公钥绑定校验失败（疑似篡改）';
+            } else {
+              const blockRow = await db.ledgerOne(
+                'SELECT block_index, block_hash, merkle_root FROM chain_block WHERE block_index = ?',
+                [txRow.block_index]
+              );
+              const merkleOk = !!(blockRow
+                && /^[0-9a-fA-F]{64}$/.test(String(blockRow.merkle_root || ''))
+                && !/^0+$/.test(String(blockRow.merkle_root || '')));
+              const hashOk = !row.block_hash || (blockRow && String(blockRow.block_hash) === String(row.block_hash));
+              if (!merkleOk || !hashOk) {
+                chainAnchored = false;
+                chainReason = 'L3 区块头 Merkle 根缺失/无效或区块哈希失配（疑似篡改）';
+              } else {
+                chainAnchored = true;
+                chainBlockIndex = Number(txRow.block_index);
+              }
+            }
           }
         }
       }
@@ -1571,10 +1632,12 @@ async function verifyDppPassport(dppId) {
     thresholdOk,
     commitment: row.commitment_hex,
     proofValid,
+    actualRangeProofValid,
     rangeProofValid,
     linkProofValid,
     verifyReason,
     chainAnchored,
+    chainSigValid,
     chain: {
       txId: row.chain_tx_id,
       blockIndex: chainBlockIndex,

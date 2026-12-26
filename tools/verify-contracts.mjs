@@ -1,23 +1,28 @@
 /**
  * tools/verify-contracts.mjs —— 自动化 JSON Schema 契约门禁（零外部依赖，纯 Node 22）
  * ==================================================================================
- * 职责（HO-20261226-15）：
+ * 职责（HO-20261226-15 & HO-20261226-17）：
  *   1. 加载 `02-平台与小程序源码/contracts/schemas/` 下全部 5 份 `.schema.json`，
  *      验证其 JSON 合法性与 Draft 2020-12 结构完整性；
- *   2. 运行内置轻量 JSON Schema Draft 2020-12 核心验证器（支持 $ref / $defs / type /
+ *   2. 导出 `validateSchema(schemaName, payload)` 核心验证器（支持 $ref / $defs / type /
  *      required / properties / additionalProperties / enum / const / pattern /
- *      minLength / maxLength / minimum / maximum / items / oneOf / anyOf）；
- *   3. 对每份 Schema 执行正向合法样本（必须 PASS）与负向违规样本（必须 FAIL）双检验，
- *      确保契约规范不是纸面文档，而是可机器执法的 CI 门禁。
+ *      minLength / maxLength / minimum / maximum / exclusiveMinimum / exclusiveMaximum /
+ *      items / oneOf / anyOf）；
+ *   3. 对每份 Schema 执行正向合法样本（PASS）与负向违规样本（FAIL）双检验（全脱敏代号）；
+ *   4. 运行「真实运行期载荷校验」：直接加载后端真实模块（`auth.js` 签发解码真实 JWT、
+ *      `crypto-utils.js` 计算真实哈希组装区块/存证），并在本地 `127.0.0.1:8300` 在线时
+ *      实时抓取 HTTP 响应做 Schema 断言。
  *
  * 用法：npm run verify:contracts
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
 const SCHEMAS_DIR = path.resolve(__dirname, '../../../contracts/schemas');
 
 const EXPECTED_SCHEMAS = [
@@ -27,6 +32,16 @@ const EXPECTED_SCHEMAS = [
   'jwt-claims.schema.json',
   'internal-biz-sync.schema.json',
 ];
+
+const _schemaCache = new Map();
+
+function loadSchema(schemaName) {
+  if (_schemaCache.has(schemaName)) return _schemaCache.get(schemaName);
+  const fullPath = path.join(SCHEMAS_DIR, schemaName);
+  const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  _schemaCache.set(schemaName, parsed);
+  return parsed;
+}
 
 /* ==================================================================
  * 一、零依赖 JSON Schema Draft 2020-12 核心验证器
@@ -58,7 +73,7 @@ function checkType(val, expected) {
   return true;
 }
 
-function validate(schema, value, rootSchema = schema, loc = '$') {
+export function validate(schema, value, rootSchema = schema, loc = '$') {
   const errors = [];
   if (!schema || typeof schema !== 'object') return errors;
 
@@ -119,6 +134,12 @@ function validate(schema, value, rootSchema = schema, loc = '$') {
     if (schema.maximum !== undefined && value > schema.maximum) {
       errors.push(`${loc}: 数值 ${value} 大于 maximum ${schema.maximum}`);
     }
+    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
+      errors.push(`${loc}: 数值 ${value} 未严格大于 exclusiveMinimum ${schema.exclusiveMinimum}`);
+    }
+    if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) {
+      errors.push(`${loc}: 数值 ${value} 未严格小于 exclusiveMaximum ${schema.exclusiveMaximum}`);
+    }
   }
 
   if (Array.isArray(value) && schema.items) {
@@ -148,8 +169,20 @@ function validate(schema, value, rootSchema = schema, loc = '$') {
   return errors;
 }
 
+/**
+ * 供其他测试脚本或运行期调用的标准契约校验入口。
+ * @param {string} schemaName 如 'api-envelope.schema.json'
+ * @param {*} payload 待校验对象
+ * @returns {{ ok: boolean, errors: string[] }}
+ */
+export function validateSchema(schemaName, payload) {
+  const schema = loadSchema(schemaName);
+  const errors = validate(schema, payload, schema);
+  return { ok: errors.length === 0, errors };
+}
+
 /* ==================================================================
- * 二、现网契约正向 + 负向测试样本（覆盖全部 5 份 Schema）
+ * 二、现网契约正向 + 负向测试样本（覆盖全部 5 份 Schema，全脱敏代号）
  * ================================================================== */
 const HEX64_A = 'a'.repeat(64);
 const HEX64_B = 'b'.repeat(64);
@@ -296,12 +329,12 @@ const SUITE = {
           uid: 101,
           username: 'ent_zjbd',
           role: 'ENTERPRISE',
-          realName: '保定焚烧案例A填报员',
-          name: '保定焚烧案例A填报员',
+          realName: '试点企业A填报员',
+          name: '试点企业A填报员',
           orgId: 65,
           entId: 65,
-          orgName: '保定焚烧案例 A',
-          org: '保定焚烧案例 A',
+          orgName: '试点企业A',
+          org: '试点企业A',
           jti: 'jti-20261225-abcdef',
           iat: 1766670000,
           exp: 1766698800,
@@ -333,15 +366,16 @@ const SUITE = {
   'internal-biz-sync.schema.json': {
     positive: [
       {
-        name: 'ADR-0002 企业月报同步请求',
+        name: 'ADR-0002 企业月报同步请求（含 dataSource）',
         sample: {
           entId: 65,
-          entName: '保定焚烧案例 A',
+          entName: '试点企业A',
           period: '2026-12',
           scope1: 1200.5,
           scope2: 457.38,
           total: 1657.88,
           energy: null,
+          dataSource: '小程序实测上报',
           actorUser: 'ent_zjbd',
           actorRole: 'ENTERPRISE',
         },
@@ -360,16 +394,15 @@ const SUITE = {
         name: 'ADR-0002 核查接单请求',
         sample: {
           actorUser: 'ver001',
-          actorOrg: '大连碳中和技术研究院有限公司',
+          actorOrg: '第三方核查机构A',
           actorRole: 'VERIFIER',
         },
       },
       {
-        name: 'ADR-0002 核查结论提交请求（校验 $defs.verifySubmitRequest）',
-        def: '#/$defs/verifySubmitRequest',
+        name: 'ADR-0002 核查结论提交请求（根级 oneOf 唯一匹配）',
         sample: {
           actorUser: 'ver001',
-          actorOrg: '大连碳中和技术研究院有限公司',
+          actorOrg: '第三方核查机构A',
           actorRole: 'VERIFIER',
           conclusion: '基本符合',
           deviationPct: 1.25,
@@ -403,75 +436,188 @@ const SUITE = {
           actorRole: 'ENTERPRISE',
         },
       },
+      {
+        name: 'total 等于 0 违反 exclusiveMinimum: 0',
+        sample: {
+          entId: 65,
+          period: '2026-12',
+          scope1: 0,
+          scope2: 0,
+          total: 0,
+          actorUser: 'ent001',
+          actorRole: 'ENTERPRISE',
+        },
+      },
     ],
   },
 };
 
 /* ==================================================================
- * 三、主执行流程
+ * 三、真实运行期模块与本地服务载荷校验（咬住真实代码，非纯静态 Mock）
  * ================================================================== */
-console.log('════════ 自动化 JSON Schema 契约门禁（verify:contracts） ════════');
-console.log(`  契约目录：${SCHEMAS_DIR}\n`);
+async function runRuntimeChecks(report) {
+  console.log('\n  ── 真实运行期模块载荷契约断言 ──');
 
-let totalChecks = 0;
-let failedChecks = 0;
-
-function report(ok, label, detail = '') {
-  totalChecks++;
-  if (ok) {
-    console.log(`  ✔ ${label}${detail ? ' — ' + detail : ''}`);
-  } else {
-    failedChecks++;
-    console.error(`  ✘ ${label}${detail ? ' — ' + detail : ''}`);
-  }
-}
-
-for (const fileName of EXPECTED_SCHEMAS) {
-  const fullPath = path.join(SCHEMAS_DIR, fileName);
-  if (!fs.existsSync(fullPath)) {
-    report(false, `${fileName} 存在性检查`, '文件不存在');
-    continue;
-  }
-
-  let schema;
+  // 1) 真实调用 server/middleware/auth.js 签发并验签 JWT，校验真实 Claims
   try {
-    schema = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+    const authMod = require(path.resolve(__dirname, '../server/middleware/auth.js'));
+    const tok = authMod.signToken({
+      id: 65,
+      username: 'ent_zjbd',
+      role: 'ENTERPRISE',
+      realName: '试点企业A填报员',
+      orgId: 65,
+      orgName: '试点企业A',
+    });
+    const decoded = authMod.verifyToken(tok);
+    const vr = validateSchema('jwt-claims.schema.json', decoded);
+    report(vr.ok, '[运行期] auth.signToken/verifyToken 真实 JWT Claims',
+      vr.ok ? `jti=${decoded.jti} role=${decoded.role}` : vr.errors.join('; '));
   } catch (e) {
-    report(false, `${fileName} JSON 语法解析`, e.message);
-    continue;
+    report(false, '[运行期] auth.signToken/verifyToken 真实 JWT Claims', e.message);
   }
 
-  const structOk = Boolean(
-    schema &&
-    typeof schema.$schema === 'string' &&
-    schema.$schema.includes('json-schema.org') &&
-    (schema.type || schema.oneOf || schema.anyOf) &&
-    (schema.properties || schema.$defs || schema.oneOf || schema.anyOf)
-  );
-  report(structOk, `[结构] ${fileName}`, `${schema.title || '无标题'}`);
-  if (!structOk) continue;
+  // 2) 真实调用 server/blockchain/crypto-utils.js 生成区块头摘要、Merkle 根与交易载荷
+  try {
+    const cu = require(path.resolve(__dirname, '../server/blockchain/crypto-utils.js'));
+    const txPayload = { entId: 65, period: '2026-12', total: 1657.88 };
+    const payloadHash = cu.sha256(cu.stableStringify(txPayload));
+    const txId = cu.sha256(`tx|${payloadHash}|1766678400`);
+    const merkleRoot = cu.merkleRoot([txId]);
+    const prevHash = '0'.repeat(64);
+    const ts = Math.trunc(Date.now() / 1000);
+    const blockHash = cu.sha256([1, ts, merkleRoot, prevHash, 'POA', 'node-regulator-01', 0].join('|'));
 
-  const cases = SUITE[fileName];
-  if (!cases || !cases.positive?.length || !cases.negative?.length) {
-    report(false, `[用例覆盖] ${fileName}`, '缺少正向或负向测试样本');
-    continue;
+    const realBlock = {
+      index: 1,
+      hash: blockHash,
+      prevHash,
+      merkleRoot,
+      nonce: 0,
+      difficulty: 0,
+      consensus: 'POA',
+      proposer: 'node-regulator-01',
+      proposerSig: null,
+      txCount: 1,
+      timestamp: ts,
+      blockTime: new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19),
+    };
+    const br = validateSchema('chain-block.schema.json', realBlock);
+    report(br.ok, '[运行期] crypto-utils 真实 PoA 区块结构',
+      br.ok ? `hash=${blockHash.slice(0, 16)}… ts=${ts}` : br.errors.join('; '));
+
+    const realAnchorResp = { txId, payloadHash, blockIndex: 1, blockHash, blockTime: realBlock.blockTime };
+    const ar = validateSchema('chain-tx-evidence.schema.json', realAnchorResp);
+    report(ar.ok, '[运行期] crypto-utils 真实内部锚定响应结构',
+      ar.ok ? `txId=${txId.slice(0, 16)}…` : ar.errors.join('; '));
+  } catch (e) {
+    report(false, '[运行期] crypto-utils 真实区块/交易结构', e.message);
   }
 
-  for (const pos of cases.positive) {
-    const targetSchema = pos.def ? { $ref: pos.def } : schema;
-    const errs = validate(targetSchema, pos.sample, schema);
-    report(errs.length === 0, `[正向 PASS] ${fileName} :: ${pos.name}`, errs.length ? errs.join('; ') : '校验通过');
-  }
+  // 3) 若本地 127.0.0.1:8300 在线，实时抓取 /api/health 与 /api/chain/blocks 做真机 HTTP 契约断言
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    let r;
+    try {
+      r = await fetch('http://127.0.0.1:8300/api/health', { signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (r && r.ok) {
+      const healthJson = await r.json();
+      const hr = validateSchema('api-envelope.schema.json', healthJson);
+      report(hr.ok, '[实机 HTTP] GET /api/health 响应信封',
+        hr.ok ? `height=${healthJson.data?.chainHeight}` : hr.errors.join('; '));
 
-  for (const neg of cases.negative) {
-    const targetSchema = neg.def ? { $ref: neg.def } : schema;
-    const errs = validate(targetSchema, neg.sample, schema);
-    report(errs.length > 0, `[负向 FAIL] ${fileName} :: ${neg.name}`, errs.length ? `已拦截(${errs[0]})` : '未能拦截非法样本（缺陷）');
+      const rb = await fetch('http://127.0.0.1:8300/api/chain/blocks?page=1&size=1');
+      if (rb.ok) {
+        const bj = await rb.json();
+        const ber = validateSchema('api-envelope.schema.json', bj);
+        report(ber.ok, '[实机 HTTP] GET /api/chain/blocks 响应信封', ber.ok ? '校验通过' : ber.errors.join('; '));
+      }
+    } else {
+      console.log('  ⊘ [实机 HTTP] 本地 127.0.0.1:8300 未响应 200，跳过实时 HTTP 抓取（离线模式正常）');
+    }
+  } catch {
+    console.log('  ⊘ [实机 HTTP] 本地 127.0.0.1:8300 未启动，跳过实时 HTTP 抓取（离线模式正常）');
   }
 }
 
-console.log('\n────────────────────────────────────────────────────────────────');
-console.log(`  总计：${totalChecks - failedChecks}/${totalChecks} 项通过，失败 ${failedChecks} 项`);
-console.log('────────────────────────────────────────────────────────────────');
+/* ==================================================================
+ * 四、CLI 主执行流程（仅直接运行时执行，被 import 时不触发）
+ * ================================================================== */
+async function main() {
+  console.log('════════ 自动化 JSON Schema 契约门禁（verify:contracts） ════════');
+  console.log(`  契约目录：${SCHEMAS_DIR}\n`);
 
-if (failedChecks > 0) process.exit(1);
+  let totalChecks = 0;
+  let failedChecks = 0;
+
+  function report(ok, label, detail = '') {
+    totalChecks++;
+    if (ok) {
+      console.log(`  ✔ ${label}${detail ? ' — ' + detail : ''}`);
+    } else {
+      failedChecks++;
+      console.error(`  ✘ ${label}${detail ? ' — ' + detail : ''}`);
+    }
+  }
+
+  for (const fileName of EXPECTED_SCHEMAS) {
+    const fullPath = path.join(SCHEMAS_DIR, fileName);
+    if (!fs.existsSync(fullPath)) {
+      report(false, `${fileName} 存在性检查`, '文件不存在');
+      continue;
+    }
+
+    let schema;
+    try {
+      schema = loadSchema(fileName);
+    } catch (e) {
+      report(false, `${fileName} JSON 语法解析`, e.message);
+      continue;
+    }
+
+    const structOk = Boolean(
+      schema &&
+      typeof schema.$schema === 'string' &&
+      schema.$schema.includes('json-schema.org') &&
+      (schema.type || schema.oneOf || schema.anyOf) &&
+      (schema.properties || schema.$defs || schema.oneOf || schema.anyOf)
+    );
+    report(structOk, `[结构] ${fileName}`, `${schema.title || '无标题'}`);
+    if (!structOk) continue;
+
+    const cases = SUITE[fileName];
+    if (!cases || !cases.positive?.length || !cases.negative?.length) {
+      report(false, `[用例覆盖] ${fileName}`, '缺少正向或负向测试样本');
+      continue;
+    }
+
+    for (const pos of cases.positive) {
+      const targetSchema = pos.def ? { $ref: pos.def } : schema;
+      const errs = validate(targetSchema, pos.sample, schema);
+      report(errs.length === 0, `[正向 PASS] ${fileName} :: ${pos.name}`, errs.length ? errs.join('; ') : '校验通过');
+    }
+
+    for (const neg of cases.negative) {
+      const targetSchema = neg.def ? { $ref: neg.def } : schema;
+      const errs = validate(targetSchema, neg.sample, schema);
+      report(errs.length > 0, `[负向 FAIL] ${fileName} :: ${neg.name}`, errs.length ? `已拦截(${errs[0]})` : '未能拦截非法样本（缺陷）');
+    }
+  }
+
+  await runRuntimeChecks(report);
+
+  console.log('\n────────────────────────────────────────────────────────────────');
+  console.log(`  总计：${totalChecks - failedChecks}/${totalChecks} 项通过，失败 ${failedChecks} 项`);
+  console.log('────────────────────────────────────────────────────────────────');
+
+  if (failedChecks > 0) process.exit(1);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  main();
+}
