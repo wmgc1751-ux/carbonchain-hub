@@ -314,8 +314,9 @@ async function bootstrap() {
        llm-e2e、offline-pack 等自起 8311 等隔离端口的子实例）使用——
        它们关闭了全部定时写库调度（CEMS/HJ212），与主实例不构成写冲突。
        业务部署禁止设置该变量。 */
-  if (['0', 'off', 'false'].includes(String(process.env.INSTANCE_LOCK || '').toLowerCase())) {
-    console.warn('⚠ INSTANCE_LOCK=0：本实例为测试探针子实例，跳过单实例互斥（请勿在业务部署中使用）');
+  if (['0', 'off', 'false'].includes(String(process.env.INSTANCE_LOCK || '').toLowerCase())
+      || (config.isCloud && String(process.env.INSTANCE_LOCK || '') !== '1')) {
+    console.warn('⚠ 跳过单实例互斥锁（测试探针或云平台零停机滚动切换模式）');
   } else try {
     const db = require('./db');
     const conn = await db.pool.getConnection();
