@@ -94,7 +94,25 @@ async function runSchema(conn, file, managed = false, opts = {}) {
   }
 
   const stmts = sql.split(';').map((s) => s.trim()).filter((s) => s.length > 2);
-  for (const s of stmts) await conn.query(s.includes(GUARD) ? s.split(GUARD).join(';') : s);
+  for (const s of stmts) {
+    const stmt = s.includes(GUARD) ? s.split(GUARD).join(';') : s;
+    /* TiDB Cloud Serverless 不支持存储过程（errno 8108 Unsupported type *resolve.NodeW）：
+     * 云托管模式下跳过 PROCEDURE 定义，并将 CALL cc_add_col(...) 转为幂等 ALTER TABLE ADD COLUMN。 */
+    if (managed && /^(DROP|CREATE)\s+PROCEDURE\b/i.test(stmt)) continue;
+    const callMatch = managed && stmt.match(/^CALL\s+cc_add_col\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([\s\S]+)'\s*\)$/i);
+    if (callMatch) {
+      const [, tbl, col, ddlRaw] = callMatch;
+      const ddl = ddlRaw.replace(/''/g, "'");
+      try {
+        await conn.query(`ALTER TABLE \`${tbl}\` ADD COLUMN \`${col}\` ${ddl}`);
+      } catch (e) {
+        if (e.errno !== 1060 && e.code !== 'ER_DUP_FIELDNAME') throw e;
+      }
+      continue;
+    }
+    if (managed && /^CALL\s+/i.test(stmt)) continue;
+    await conn.query(stmt);
+  }
   return stmts.length;
 }
 
