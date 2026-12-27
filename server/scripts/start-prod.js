@@ -187,6 +187,16 @@ async function main() {
       });
       if (r2.status === 0) console.log('✔ 云端增量结构（06~16）已对齐');
       else console.error('⚠ 云端增量结构（06~16）未完全成功，status=', r2.status);
+
+      /* 幂等补齐保定 4 企与沧州核查审核席（本地已有 ent_zjbd 秒跳过，不影响既有数据） */
+      const pilotSeed = path.join(__dirname, 'seed-pilot-demo.js');
+      const r3 = spawnSync(process.execPath, [pilotSeed], {
+        stdio: 'inherit',
+        env: process.env,
+        cwd: path.resolve(__dirname, '..', '..'),
+      });
+      if (r3.status === 0) console.log('✔ 保定 4 企 + 8 演示账号基线已就绪');
+      else console.error('⚠ 保定试点演示种子未完全成功，status=', r3.status);
     } catch (e) {
       console.error('⚠ 数据库自检异常（不影响服务）：', e && e.message ? e.message : e);
     }
