@@ -93,13 +93,14 @@ async function runSchema(conn, file, managed = false, opts = {}) {
     sql = sql.replace(/USE\s+`?carbon_chain`?\s*;/gi, `USE \`${dbName}\`;`);
   }
 
+  const skipProc = managed || config.isCloud || /tidb/i.test(String(config.db.host || ''));
   const stmts = sql.split(';').map((s) => s.trim()).filter((s) => s.length > 2);
   for (const s of stmts) {
     const stmt = s.includes(GUARD) ? s.split(GUARD).join(';') : s;
     /* TiDB Cloud Serverless 不支持存储过程（errno 8108 Unsupported type *resolve.NodeW）：
-     * 云托管模式下跳过 PROCEDURE 定义，并将 CALL cc_add_col(...) 转为幂等 ALTER TABLE ADD COLUMN。 */
-    if (managed && /^(DROP|CREATE)\s+PROCEDURE\b/i.test(stmt)) continue;
-    const callMatch = managed && stmt.match(/^CALL\s+cc_add_col\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([\s\S]+)'\s*\)$/i);
+     * 云托管/TiDB 模式下跳过 PROCEDURE 定义，并将 CALL cc_add_col(...) 转为幂等 ALTER TABLE ADD COLUMN。 */
+    if (skipProc && /^(DROP|CREATE)\s+PROCEDURE\b/i.test(stmt)) continue;
+    const callMatch = skipProc && stmt.match(/^CALL\s+cc_add_col\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([\s\S]+)'\s*\)$/i);
     if (callMatch) {
       const [, tbl, col, ddlRaw] = callMatch;
       const ddl = ddlRaw.replace(/''/g, "'");
@@ -110,7 +111,7 @@ async function runSchema(conn, file, managed = false, opts = {}) {
       }
       continue;
     }
-    if (managed && /^CALL\s+/i.test(stmt)) continue;
+    if (skipProc && /^CALL\s+/i.test(stmt)) continue;
     await conn.query(stmt);
   }
   return stmts.length;
