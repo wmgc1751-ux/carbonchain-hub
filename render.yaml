@@ -5,7 +5,8 @@ services:
     plan: free
     region: singapore
     branch: main
-    buildCommand: npm ci --omit=dev
+    buildCommand: >-
+      npm ci --omit=dev && node -e "const m=require('mysql2/promise'),c=require('./server/config'),{execSync}=require('child_process');(async()=>{let x;try{x=await m.createConnection({...c.ledgerDb,connectTimeout:15000});const [[r]]=await x.query('SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?',[c.ledgerDb.database,'chain_block']);if(Number(r.n)>0){console.log('[render-build] chain_block exists, skip initdb');return;}}catch(e){console.log('[render-build] probe:',e.message);}finally{if(x)await x.end().catch(()=>{});}console.log('[render-build] empty TiDB detected -> running npm run initdb');execSync('npm run initdb',{stdio:'inherit'});})().catch(e=>{console.error(e);process.exit(1);});"
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -14,7 +15,7 @@ services:
       - key: HOST
         value: 0.0.0.0
       - key: DB_SSL
-        value: "true"
+        value: "no-verify"
       - key: DB_PORT
         value: "4000"
       - key: DB_NAME
