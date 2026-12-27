@@ -402,15 +402,36 @@ const DEMO_USERNAMES = [
  * 人名来源存在，不提供登录入口。 */
 
 
+/** 全新 initdb 库兜底演示账号白名单（无保定四企种子数据时保证登录页下拉完整可用） */
+const FALLBACK_DEMO_USERNAMES = ['admin', 'reg001', 'ver001', 'ent001', 'trader01'];
+
 router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   if (!DEMO_ACCOUNTS) return fail(res, '演示账号接口已在当前环境关闭', 403);
   // 明确告知：这是演示特性，口令为公开的演示口令，切勿在生产环境开启
   res.setHeader('X-Demo-Mode', 'true');
-  const rows = await db.query(
+  const queryByNames = async (names) => db.query(
     `SELECT username, real_name, role, org_name, post FROM sys_user
-     WHERE status = 1 AND username IN (${DEMO_USERNAMES.map(() => '?').join(',')})`,
-    DEMO_USERNAMES
+     WHERE status = 1 AND username IN (${names.map(() => '?').join(',')})`,
+    names
   );
+  let rows = await queryByNames(DEMO_USERNAMES);
+  const foundRoles = new Set(rows.map((r) => r.role));
+  const missingCoreRole = !foundRoles.has('ENTERPRISE') || !foundRoles.has('VERIFIER') || !foundRoles.has('REGULATOR') || !foundRoles.has('TRADER');
+  let orderedNames = [...DEMO_USERNAMES];
+
+  if (rows.length === 0 || missingCoreRole) {
+    const fbRows = await queryByNames(FALLBACK_DEMO_USERNAMES);
+    const existing = new Set(rows.map((r) => r.username));
+    for (const r of fbRows) {
+      if (!existing.has(r.username) && !foundRoles.has(r.role)) {
+        rows.push(r);
+        existing.add(r.username);
+        foundRoles.add(r.role);
+      }
+    }
+    orderedNames = [...new Set([...DEMO_USERNAMES, ...FALLBACK_DEMO_USERNAMES])];
+  }
+
   /* 岗位中文名取自字典表，不在这里再抄一份：字典变了（新增/改名岗位），
      下拉标签自动跟着变，不会出现"库里叫排放填报员、界面叫填报员"的错位。
      与 /login、/me 共用 postLabelOf（60 秒缓存），三处口径永远一致。 */
@@ -418,11 +439,14 @@ router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   for (const r of rows) {
     if (r.post && !postCn.has(r.post)) postCn.set(r.post, await postLabelOf(r.post));
   }
-  /* 按白名单顺序输出，让同一角色的账号相邻，前端分组无需再排序 */
+  /* 按角色分组与白名单顺序输出，让同一角色的账号相邻，前端分组无需再排序 */
+  const ROLE_ORDER = { ADMIN: 1, REGULATOR: 2, VERIFIER: 3, ENTERPRISE: 4, TRADER: 5 };
   const byName = new Map(rows.map((r) => [r.username, r]));
-  ok(res, DEMO_USERNAMES.filter((u) => byName.has(u)).map((u) => {
-    const r = byName.get(u);
-    return {
+  const result = orderedNames
+    .filter((u) => byName.has(u))
+    .map((u) => byName.get(u))
+    .sort((a, b) => (ROLE_ORDER[a.role] || 9) - (ROLE_ORDER[b.role] || 9))
+    .map((r) => ({
       username: r.username,
       /* 口令不可反解（库里只有 pbkdf2 摘要），演示口令是约定值：
        * 两个管理员账号为 admin123（便于区分管理端），其余一律 123456。 */
@@ -433,8 +457,8 @@ router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
       post: r.post || null,
       postCn: (r.post && postCn.get(r.post)) || null,
       orgName: r.org_name || (r.role === 'ADMIN' ? '碳链通平台运营方' : null),
-    };
-  }));
+    }));
+  ok(res, result);
 }));
 
 module.exports = router;

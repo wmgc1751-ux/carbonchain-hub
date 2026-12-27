@@ -9,6 +9,7 @@
     "seed:iter2": "node server/scripts/seed-iter2.js",
     "migrate": "node server/scripts/migrate-iter1.js",
     "migrate:iter2": "node server/scripts/migrate-iter2.js",
+    "migrate:schemas": "node server/scripts/migrate-cloud-schemas.js",
     "cems:regen": "node server/scripts/regen-cems.js",
     "start": "node server/scripts/start-prod.js",
     "start:app": "node server/app.js",
