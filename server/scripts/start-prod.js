@@ -169,15 +169,24 @@ async function main() {
       const latest = await schemaIsLatest();
       if (latest) {
         console.log('✔ 数据库结构已是最新版，跳过初始化（端口已就绪，初始化不阻塞访问）');
-        return;
+      } else {
+        console.log('▶ 检测到数据库结构落后，执行增量迁移（后台执行，不阻塞端口、不清库）…');
+        const okMigrate = runMigrate();
+        if (okMigrate) console.log('✔ 增量迁移完成（已补齐缺失表与种子）');
+        else {
+          console.error('⚠ 增量迁移未成功完成。服务仍将运行，但部分功能可能不可用；');
+          console.error('   请检查上方日志中的具体报错（常见原因：数据库连接失败 / 建表权限不足）。');
+        }
       }
-      console.log('▶ 检测到数据库结构落后，执行增量迁移（后台执行，不阻塞端口、不清库）…');
-      const okMigrate = runMigrate();
-      if (okMigrate) console.log('✔ 增量迁移完成（已补齐缺失表与种子）');
-      else {
-        console.error('⚠ 增量迁移未成功完成。服务仍将运行，但部分功能可能不可用；');
-        console.error('   请检查上方日志中的具体报错（常见原因：数据库连接失败 / 建表权限不足）。');
-      }
+      /* 补齐 06~16 增量表结构与列（如 sys_user.post / user_post_dict），幂等跳过已有对象 */
+      const cloudMig = path.join(__dirname, 'migrate-cloud-schemas.js');
+      const r2 = spawnSync(process.execPath, [cloudMig], {
+        stdio: 'inherit',
+        env: process.env,
+        cwd: path.resolve(__dirname, '..', '..'),
+      });
+      if (r2.status === 0) console.log('✔ 云端增量结构（06~16）已对齐');
+      else console.error('⚠ 云端增量结构（06~16）未完全成功，status=', r2.status);
     } catch (e) {
       console.error('⚠ 数据库自检异常（不影响服务）：', e && e.message ? e.message : e);
     }
