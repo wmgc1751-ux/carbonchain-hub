@@ -6,7 +6,7 @@ services:
     region: singapore
     branch: main
     buildCommand: >-
-      npm ci --omit=dev && node -e "const m=require('mysql2/promise'),c=require('./server/config'),{execSync}=require('child_process');(async()=>{let x;try{x=await m.createConnection({...c.ledgerDb,connectTimeout:15000});const [[r]]=await x.query('SELECT COUNT(*) AS n FROM chain_block');if(Number(r.n)>0){console.log('[render-build] chain_block has',r.n,'blocks, skip initdb');return;}}catch(e){console.log('[render-build] probe:',e.message);}finally{if(x)await x.end().catch(()=>{});}console.log('[render-build] TiDB uninitialized -> running npm run initdb');execSync('npm run initdb',{stdio:'inherit'});})().catch(e=>{console.error(e);process.exit(1);});"
+      npm ci --omit=dev && node -e "const m=require('mysql2/promise'),c=require('./server/config'),{execSync}=require('child_process');(async()=>{let x;try{x=await m.createConnection({...c.db,connectTimeout:15000});const [[r]]=await x.query('SELECT COUNT(*) AS n FROM enterprise');if(Number(r.n)>0){console.log('[render-build] enterprise has',r.n,'rows, skip initdb');return;}}catch(e){console.log('[render-build] probe:',e.message);}finally{if(x)await x.end().catch(()=>{});}console.log('[render-build] TiDB unseeded -> running npm run initdb');execSync('npm run initdb',{stdio:'inherit'});})().catch(e=>{console.error(e);process.exit(1);});"
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -28,6 +28,8 @@ services:
         value: "true"
       - key: CHAIN_DEMO
         value: "true"
+      - key: INSTANCE_LOCK
+        value: "0"
       - key: DB_HOST
         sync: false
       - key: DB_USER
