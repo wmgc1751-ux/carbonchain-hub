@@ -17,10 +17,9 @@
  * @module functions/api/[[path]]
  */
 
-/* ⚠ 不能用裸 IP：Cloudflare 边缘会拦截 Worker 发往 IP 形态 Host 的请求
- *（error 1003 Direct IP access not allowed）。sslip.io 泛域名解析到同一
- * ECS 公网 IP，nginx 以 default server 接住，行为与直连 IP 完全一致。 */
-const DEFAULT_ORIGIN = 'http://47.86.28.202.sslip.io';
+/* 默认权威链公网源站（Render Free + TiDB Cloud Serverless 永久免费托管）；
+ * 可通过 Cloudflare Pages 环境变量 AUTHORITY_ORIGIN 随时覆盖。 */
+const DEFAULT_ORIGIN = 'https://carbonchain-hub-api.onrender.com';
 
 /* 线上边缘脱敏映射：确保公网展示接口与三份正式材料（论文/申报书/PPT）脱敏口径严格一致；
  * 仅作用于非密码学展示/业务视图接口，绝不触碰 /api/chain/*、/api/evidence/*、/api/zk/*，
