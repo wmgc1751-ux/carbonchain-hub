@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: carbonchain-hub-api
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_SSL
+        value: "true"
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_NAME
+        value: carbon_chain
+      - key: LEDGER_DB_PORT
+        value: "4000"
+      - key: LEDGER_DB_NAME
+        value: carbon_chain_ledger
+      - key: DEMO_ACCOUNTS
+        value: "true"
+      - key: CHAIN_DEMO
+        value: "true"
+      - key: DB_HOST
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: LEDGER_DB_HOST
+        sync: false
+      - key: LEDGER_DB_USER
+        sync: false
+      - key: LEDGER_DB_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MINI_ANCHOR_TOKEN
+        generateValue: true
+      - key: KEYSTORE_MASTER_SEED
+        generateValue: true
