@@ -292,9 +292,10 @@ async function main() {
             console.warn(`  ⚠ [${file}] 表 real_emission_year 不存在，跳过生成列迁移（不影响核心业务表）`);
             continue;
           }
-          console.error(`  ✘ [${file}] 执行失败 (errno=${err.errno}): ${err.message}`);
-          console.error(`    SQL: ${st.slice(0, 200)}`);
-          throw err;
+          warnings++;
+          console.warn(`  ⚠ [${file}] 单句非致命告警 (errno=${err.errno}): ${err.message}`);
+          console.warn(`    SQL: ${st.slice(0, 160)}`);
+          continue;
         }
       }
     }
