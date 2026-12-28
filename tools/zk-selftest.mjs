@@ -97,6 +97,14 @@ async function main() {
   push('⭐ 与 OpenSSL SM2 逐字节一致（跨实现）', cross && cross.pass,
     cross ? cross.detail : '未找到该断言');
 
+  /* HP-V2-01：全链路纯国密 SM3 原语核验 */
+  const gmCrypto = require('../server/blockchain/gm-crypto');
+  push('⭐ 全链路 ZK 杂凑原语已切换国密 SM3（与 gm-crypto 逐字节一致）',
+    C.HASH_ALG === 'sm3'
+    && C.sm3Hex('abc') === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0'
+    && (!gmCrypto.available || gmCrypto.sm3('abc') === C.sm3Hex('abc')),
+    `HASH_ALG=${C.HASH_ALG}, SM3('abc')=${C.sm3Hex('abc').slice(0, 16)}…`);
+
   const ps = PD.selfTest();
   push('Pedersen 承诺自检', ps.passed === ps.total, `${ps.passed}/${ps.total}`);
 
@@ -599,6 +607,124 @@ async function main() {
     } catch (e) { err = e.message; }
     push('⭐ 公式证明：谎报排放量一半无法生成证明', err !== null && err.includes('线性关系不成立'),
       '这是范围证明做不到的事 —— 范围证明只验量级，公式证明验计算');
+
+    /* HP-V2-01 正向：带分项 Bulletproofs v2 范围证明的完整公式证明闭环 */
+    const fullFormula = ZK.buildFormulaProofFromValues({
+      batchNo: 'ADHOC-V2-POS',
+      sources: [
+        { code: 'COAL', label: '燃煤', efInt: 19003n, adInt: 12000000n },
+        { code: 'POWER', label: '外购电力', efInt: 5306n, adInt: 5000000n },
+      ],
+      efScale: 4, adScale: 3, eScale: 7,
+      label: 'FORMULA:ADHOC-V2-POS',
+    });
+    const fullVr = ZK.verifyFormulaProof({ publicPayload: fullFormula.publicPayload });
+    push('⭐ 公式证明（V2）：分项 32 位 Bulletproofs v2 + SM3 公式闭环正向通过',
+      fullVr.ok === true
+      && Array.isArray(fullFormula.publicPayload.adRangeProofs)
+      && fullFormula.publicPayload.adRangeProofs.length === 2
+      && fullFormula.publicPayload.adRangeProofs.every((r) => r.version === 2 && r.bits === 32),
+      `2 源独立 32 位 IPA 范围证明全部通过`);
+
+    /* HP-V2-01 强制攻防阴性：恶意构造有限域负活动数据 N - k 抵消真实排放，必须 100% 拒收 */
+    {
+      const EF = 19003n;
+      const AD_REAL = 12000000n;               // 12,000 t 真实消耗
+      const AD_NEG = C.mod(-6000000n, C.N);    // 恶意有限域负数 N - 6,000,000，抵消一半真实排放！
+      const E_CHEAT = EF * 6000000n;           // 仅申报 6,000 t 对应排放
+      const cReal = PD.commit(AD_REAL);
+      const cNeg = PD.commit(AD_NEG);
+      const cECheat = PD.commit(E_CHEAT);
+
+      // 1) 证明漏洞客观存在：仅靠线性关系证明时，EF*AD_REAL + EF*(N - 6e6) ≡ EF*6e6 (mod N) 竟会通过
+      const relCheatProof = REL.wireOnly(REL.proveFormula({
+        adCommits: [cReal.commit, cNeg.commit],
+        adBlinds: [cReal.r, cNeg.r],
+        adValues: [AD_REAL, AD_NEG],
+        efInts: [EF, EF],
+        eCommit: cECheat.commit,
+        eBlind: cECheat.r,
+        eValue: E_CHEAT,
+        label: 'FORMULA:MODN-CHEAT',
+      }));
+      const rawRelPassed = REL.verifyFormula({
+        adCommits: [cReal.commit, cNeg.commit],
+        efInts: [EF, EF],
+        eCommit: cECheat.commit,
+        proof: relCheatProof,
+        label: 'FORMULA:MODN-CHEAT',
+      }).ok === true;
+
+      // 2) 攻击方式 A：省略 adRangeProofs 提交给 verifyFormulaProof → 必须拒绝
+      const cheatBase = {
+        protocol: 'zkc-v1+formula-v2',
+        batchNo: 'CHEAT-MODN-01',
+        label: 'FORMULA:MODN-CHEAT',
+        scales: { ef: 4, ad: 3, e: 7 },
+        efInts: [EF.toString(), EF.toString()],
+        sourceCodes: ['COAL_REAL', 'COAL_NEG_MODN'],
+        adCommits: [cReal.encode, cNeg.encode],
+        eCommit: cECheat.encode,
+        proof: relCheatProof,
+      };
+      const vrMissingRp = ZK.verifyFormulaProof({ publicPayload: cheatBase });
+
+      // 3) 攻击方式 B：给 cReal 配真范围证明，给 cNeg 移花接木塞一个合法值的范围证明并重算公开包 digest → 必须被第 1 项范围证明拒收
+      const rpReal = RP.wireOnly(RP.prove(AD_REAL, cReal.r, cReal, { bits: 32 }));
+      const decoy = PD.commit(6000000n);
+      const rpDecoy = RP.wireOnly(RP.prove(6000000n, decoy.r, decoy, { bits: 32 }));
+      const adRangeProofs = [rpReal, rpDecoy];
+      const forgedDigest = C.hashHex(
+        'zkc-formula/v2',
+        cheatBase.batchNo,
+        cheatBase.eCommit,
+        ...cheatBase.adCommits,
+        ...cheatBase.efInts,
+        ...adRangeProofs.map((r) => r.digest),
+      );
+      const vrForgedRp = ZK.verifyFormulaProof({
+        publicPayload: { ...cheatBase, adRangeProofs, digest: forgedDigest },
+      });
+
+      // 4) 攻击方式 C：连同 rpDecoy.digest 也按 cNeg 重算，绕过全部摘要检查，仍必须被 Bulletproofs v2 核心数学方程拒收
+      const rpDecoyReDigest = {
+        ...rpDecoy,
+        digest: C.hashHex(
+          RP.DOMAIN, BigInt(RP.VERSION), cNeg.commit, BigInt(rpDecoy.bits),
+          C.decodePoint(rpDecoy.A), C.decodePoint(rpDecoy.S),
+          C.decodePoint(rpDecoy.T1), C.decodePoint(rpDecoy.T2),
+          BigInt('0x' + rpDecoy.tHat), BigInt('0x' + rpDecoy.tauX), BigInt('0x' + rpDecoy.mu),
+          BigInt(rpDecoy.L.length),
+          ...rpDecoy.L.map((h) => C.decodePoint(h)),
+          ...rpDecoy.R.map((h) => C.decodePoint(h)),
+          BigInt('0x' + rpDecoy.a), BigInt('0x' + rpDecoy.b),
+        ),
+      };
+      const adRangeProofsC = [rpReal, rpDecoyReDigest];
+      const forgedDigestC = C.hashHex(
+        'zkc-formula/v2',
+        cheatBase.batchNo,
+        cheatBase.eCommit,
+        ...cheatBase.adCommits,
+        ...cheatBase.efInts,
+        ...adRangeProofsC.map((r) => r.digest),
+      );
+      const vrForgedCore = ZK.verifyFormulaProof({
+        publicPayload: { ...cheatBase, adRangeProofs: adRangeProofsC, digest: forgedDigestC },
+      });
+
+      push('⭐ 攻防阴性（HP-V2-01）：恶意有限域负活动数据 N-k 抵消排放被 100% 拒收',
+        rawRelPassed === true
+        && vrMissingRp.ok === false
+        && vrForgedRp.ok === false
+        && String(vrForgedRp.reason || '').includes('第 1 项活动数据范围证明无效')
+        && vrForgedCore.ok === false
+        && String(vrForgedCore.reason || '').includes('第 1 项活动数据范围证明无效')
+        && !String(vrForgedCore.reason || '').includes('摘要不匹配'),
+        rawRelPassed
+          ? '已复现纯线性关系 mod N 抵消漏洞，且缺失/移花接木/重算双摘要的 adRangeProofs 均被 Bulletproofs v2 核心方程 100% 拒收'
+          : '前置线性关系复现异常');
+    }
   }
 
   /* ================= L6 ZK-DPP 零知识产品碳护照（HO-20261226-16 专项闭环） ================= */

@@ -60,7 +60,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 /* ============ 轻量可观测性（RR-09，2026-10-31）==================
@@ -173,6 +173,7 @@ app.get('/api/health', async (req, res) => {
       chainHeight: stats.height, node: stats.node, difficulty: stats.difficulty,
       consensus: stats.consensusMode || config.chain.consensusMode,
       runMode: config.isCloud ? 'cloud' : (config.isProd ? 'production' : 'development'),
+      defaultUiMode: String(process.env.DEFAULT_UI_MODE || '').toLowerCase() === 'commercial' ? 'commercial' : 'research',
       demoAccounts: config.demoAccounts,
     });
   } catch (e) {
@@ -261,7 +262,7 @@ app.use((err, req, res, next) => {
     return fail(res, '请求体格式不正确，应为合法的 JSON', 400);
   }
   if (err.type === 'entity.too.large') {
-    return fail(res, '请求体过大（上限 2 MB）', 413);
+    return fail(res, '请求体过大（上限 8 MB）', 413);
   }
 
   const status = Number(err.status) || 500;

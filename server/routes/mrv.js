@@ -513,7 +513,7 @@ router.get('/ingest-doc/samples', authRequired, wrap(async (req, res) => {
   ok(res, { items: docIngest.getSampleDocuments() });
 }));
 
-/* 解析单据 + 计算原件 SHA-256 + 正向预演碳排（严禁 ADMIN 旁路） */
+/* 解析单据 / 多 Sheet .xlsx 台账 + 计算原件 SHA-256 + 正向预演碳排（严禁 ADMIN 旁路） */
 router.post('/ingest-doc/parse', authRequired, requireRole('ENTERPRISE', 'VERIFIER'), wrap(async (req, res) => {
   const b = req.body || {};
   try {
@@ -522,11 +522,19 @@ router.post('/ingest-doc/parse', authRequired, requireRole('ENTERPRISE', 'VERIFI
       mimeType: b.mimeType,
       contentText: b.contentText,
       contentBase64: b.contentBase64,
+      sheetName: b.sheetName,
+      sheetIndex: b.sheetIndex,
+      factorVersion: b.factorVersion,
     });
     ok(res, r);
   } catch (e) {
     fail(res, e.message, e.status || 400);
   }
+}));
+
+/* 查询合规 OCR 适配器状态（前端据此显示 OCR 开关或人工对照引导） */
+router.get('/ingest-doc/ocr-status', authRequired, wrap(async (req, res) => {
+  ok(res, docIngest.getOcrStatus());
 }));
 
 /* 确认入账至 MRV activity_data（待双人复核）并锚定 FILE_ANCHOR 上链（仅 ENTERPRISE 本人防 IDOR） */

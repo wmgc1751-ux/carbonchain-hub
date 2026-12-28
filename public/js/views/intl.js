@@ -144,6 +144,33 @@
       function printSavingsPdf() {
         if (typeof window !== 'undefined' && window.print) window.print();
       }
+      const tplExportBusy = ref(false);
+      async function exportCbamOfficialTpl(fmt) {
+        tplExportBusy.value = true;
+        try {
+          const r = await App.API.post('/intl/cbam/export-template', {
+            format: fmt,
+            entId: entId.value,
+            year: Number(savForm.year) || 2026,
+            cnCode: savForm.cnCode,
+            productName: savForm.productName,
+            quantity: Number(savForm.quantityTon),
+            actualIntensity: Number(savForm.actualIntensity),
+          });
+          if (!r || !r.content) throw new Error('导出返回内容为空');
+          const blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = r.fileName || `CBAM_Communication_Template_${savForm.cnCode}_${savForm.year}.${fmt}`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          App.notify.ok(`已导出欧盟 CBAM 官方申报模板（${fmt.toUpperCase()}）`);
+        } catch (e) { App.notify.err(e.message || '导出失败'); }
+        finally { tplExportBusy.value = false; }
+      }
 
       async function loadStatic() {
         catalog.value = await App.API.get('/cbam/catalog').catch(() => null);
@@ -252,8 +279,13 @@
               class: 'mt-16 hh-cbam-print',
             }, {
               actions: () => [
+                h('span', { class: 'hh-badge hh-badge--ok no-print' }, [h('span', { class: 'hh-pulse' }), 'MEE 2025-47 (0.5306)']),
                 h('button', { class: 'btn sm primary no-print', disabled: savBusy.value, onClick: doSavingsReport },
                   [h('x-icon', { name: 'target', size: 14 }), savBusy.value ? '测算中…' : '生成省税账单']),
+                h('button', { class: 'btn sm no-print', disabled: tplExportBusy.value, onClick: () => exportCbamOfficialTpl('xml') },
+                  '导出欧盟官方 XML'),
+                h('button', { class: 'btn sm no-print', disabled: tplExportBusy.value, onClick: () => exportCbamOfficialTpl('csv') },
+                  '导出欧盟官方 CSV'),
                 savReport.value ? h('button', { class: 'btn sm no-print', onClick: printSavingsPdf },
                   [h('x-icon', { name: 'file', size: 14 }), '一键打印 / 导出 A4 合规体检 PDF']) : null,
               ],

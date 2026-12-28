@@ -48,8 +48,8 @@
  *     申报频次仍是公开的）。
  *   · 承诺绑定性的基础是离散对数困难性；若未来量子计算机可用，
  *     需迁移到后量子方案。
- *   · 范围证明采用 O(n) 通信量版本（见 rangeproof.js 的说明），
- *     不是完整 Bulletproofs 的对数版本。
+ *   · 范围证明采用完整 Bulletproofs v2 IPA（O(log n) 对数级通信量，见 rangeproof.js），
+ *     全链路 Fiat-Shamir 挑战与哈希到曲线均采用国密 SM3（GB/T 32905-2016）。
  *   · 本协议不替代法定核查。它让核查**更高效**（可直接信任链上承诺），
  *     不替代核查机构的实质判断。
  *
@@ -69,6 +69,30 @@ const PROTOCOL_VERSION = 'zkc-v1';
 
 /** 默认位宽：64 位可覆盖 1.8×10^19 tCO₂e，远超任何企业年度排放 */
 const DEFAULT_BITS = 64;
+
+/** 公式证明分项活动数据默认范围证明位宽：32 位（覆盖常规活动数据 ADᵢ ∈ [0, 2^32)，超大设施按需升至 64 位，严禁负值或 ≥ 2^64） */
+const FORMULA_AD_BITS = 32;
+const FORMULA_AD_ALLOWED_BITS = Object.freeze([32, 64]);
+
+function selectFormulaAdBits(adInt) {
+  if (adInt < 0n) {
+    throw new Error(`活动数据整数值不能为负数：${adInt}`);
+  }
+  if (adInt < (1n << BigInt(FORMULA_AD_BITS))) return FORMULA_AD_BITS;
+  if (adInt < (1n << 64n)) return 64;
+  throw new Error(`活动数据整数值 ${adInt} 超出 64 位范围证明上限`);
+}
+
+function buildFormulaDigest(batchNo, eCommit, adCommits, efInts, adRangeProofs) {
+  return C.hashHex(
+    'zkc-formula/v2',
+    String(batchNo),
+    String(eCommit),
+    ...adCommits.map((c) => (typeof c === 'string' ? c : C.encodePoint(c))),
+    ...efInts.map((x) => String(x)),
+    ...adRangeProofs.map((rp) => String(rp && rp.digest ? rp.digest : '')),
+  );
+}
 
 /* ==================================================================================
  * 一、企业侧：生成隐私承诺与证明
@@ -152,7 +176,7 @@ async function buildCommitment(p) {
       bits,
       createdAt: new Date().toISOString(),
       proveMs,
-      generator: 'SM2-Pedersen + Bulletproofs(O(n))',
+      generator: 'SM2-Pedersen + Bulletproofs v2 IPA (O(log n)) + SM3',
     },
   };
 
@@ -561,13 +585,17 @@ async function buildFormulaProof(p) {
     sumE += eInt;
   }
 
-  /* 3. 逐源生成承诺 */
+  /* 3. 逐源生成承诺 + 独立 Bulletproofs v2 范围证明（堵死 mod N 负活动数据抵消漏洞） */
   const adCommits = [];
   const adBlinds = [];
+  const adRangeProofs = [];
   for (const s of sources) {
     const c = PD.commit(s.adInt);
+    const adBits = selectFormulaAdBits(s.adInt);
+    const rpRaw = RP.prove(s.adInt, c.r, c, { bits: adBits });
     adCommits.push(c.commit);
     adBlinds.push(c.r);
+    adRangeProofs.push(RP.wireOnly(rpRaw));
     s.blind = c.r;
     s.__commit = c.encode;
   }
@@ -582,6 +610,8 @@ async function buildFormulaProof(p) {
     label,
   });
   const wire = REL.wireOnly(pf);
+  const adCommitsEnc = adCommits.map((c) => C.encodePoint(c));
+  const efIntsStr = sources.map((s) => s.efInt.toString());
 
   return {
     batchNo,
@@ -592,7 +622,7 @@ async function buildFormulaProof(p) {
     scales: { ef: EF_SCALE, ad: AD_SCALE, e: E_SCALE },
     /* 公开部分（可上链、可给监管） */
     publicPayload: {
-      protocol: `${PROTOCOL_VERSION}+formula`,
+      protocol: `${PROTOCOL_VERSION}+formula-v2`,
       batchNo,
       entId: Number(batch.ent_id),
       year: Number(batch.year),
@@ -600,15 +630,14 @@ async function buildFormulaProof(p) {
       label,
       scales: { ef: EF_SCALE, ad: AD_SCALE, e: E_SCALE },
       /* 因子整数（公开——因子本来就是公开台账，保密的是活动数据） */
-      efInts: sources.map((s) => s.efInt.toString()),
+      efInts: efIntsStr,
       sourceCodes: sources.map((s) => s.code),
-      adCommits: adCommits.map((c) => C.encodePoint(c)),
+      adCommits: adCommitsEnc,
+      adRangeProofs,
       eCommit: eC.encode,
       proof: wire,
-      proofBytes: Buffer.byteLength(JSON.stringify(wire), 'utf8'),
-      digest: C.hashHex('zkc-formula/v1', batchNo, eC.encode,
-        ...adCommits.map((c) => C.encodePoint(c)),
-        ...sources.map((s) => s.efInt.toString())),
+      proofBytes: Buffer.byteLength(JSON.stringify({ proof: wire, adRangeProofs }), 'utf8'),
+      digest: buildFormulaDigest(batchNo, eC.encode, adCommitsEnc, efIntsStr, adRangeProofs),
     },
     /* 私密见证（企业保管） */
     privateWitness: {
@@ -707,10 +736,14 @@ function buildFormulaProofFromValues(p) {
 
   const adCommits = [];
   const adBlinds = [];
+  const adRangeProofs = [];
   for (const s of sources) {
     const c = PD.commit(s.adInt);
+    const adBits = selectFormulaAdBits(s.adInt);
+    const rpRaw = RP.prove(s.adInt, c.r, c, { bits: adBits });
     adCommits.push(c.commit);
     adBlinds.push(c.r);
+    adRangeProofs.push(RP.wireOnly(rpRaw));
   }
   const eC = PD.commit(sumE);
 
@@ -721,6 +754,8 @@ function buildFormulaProofFromValues(p) {
     label,
   });
   const wire = REL.wireOnly(pf);
+  const adCommitsEnc = adCommits.map((c) => C.encodePoint(c));
+  const efIntsStr = sources.map((s) => s.efInt.toString());
 
   const batchNo = String(p.batchNo || 'ADHOC');
   return {
@@ -731,22 +766,21 @@ function buildFormulaProofFromValues(p) {
     label,
     scales: { ef: EF_SCALE, ad: AD_SCALE, e: E_SCALE },
     publicPayload: {
-      protocol: `${PROTOCOL_VERSION}+formula`,
+      protocol: `${PROTOCOL_VERSION}+formula-v2`,
       batchNo,
       entId: p.entId != null ? Number(p.entId) : null,
       year: p.year != null ? Number(p.year) : null,
       factorVersion: p.factorVersion || 'adhoc',
       label,
       scales: { ef: EF_SCALE, ad: AD_SCALE, e: E_SCALE },
-      efInts: sources.map((s) => s.efInt.toString()),
+      efInts: efIntsStr,
       sourceCodes: sources.map((s) => s.code),
-      adCommits: adCommits.map((c) => C.encodePoint(c)),
+      adCommits: adCommitsEnc,
+      adRangeProofs,
       eCommit: eC.encode,
       proof: wire,
-      proofBytes: Buffer.byteLength(JSON.stringify(wire), 'utf8'),
-      digest: C.hashHex('zkc-formula/v1', batchNo, eC.encode,
-        ...adCommits.map((c) => C.encodePoint(c)),
-        ...sources.map((s) => s.efInt.toString())),
+      proofBytes: Buffer.byteLength(JSON.stringify({ proof: wire, adRangeProofs }), 'utf8'),
+      digest: buildFormulaDigest(batchNo, eC.encode, adCommitsEnc, efIntsStr, adRangeProofs),
     },
     privateWitness: {
       batchNo,
@@ -796,13 +830,56 @@ function verifyFormulaProof(p) {
   }
   push('量纲自洽（e = ef + ad）', true, `${sc.ef} + ${sc.ad} = ${sc.e}`);
 
-  /* 摘要核对：防止公开包的其他字段被改动 */
-  const dg = C.hashHex('zkc-formula/v1', pl.batchNo, pl.eCommit,
-    ...pl.adCommits, ...pl.efInts);
+  /* 分项活动数据承诺与范围证明数量校验（强制防 mod N 负活动数据抵消攻击） */
+  if (!Array.isArray(pl.adCommits) || !pl.adCommits.length || !Array.isArray(pl.efInts) || pl.efInts.length !== pl.adCommits.length) {
+    return { ok: false, reason: '缺少有效的分项活动数据承诺或排放因子列表', checks };
+  }
+  if (!Array.isArray(pl.adRangeProofs) || pl.adRangeProofs.length !== pl.adCommits.length) {
+    push('分项活动数据范围证明齐备（防 mod N 负数抵消）', false,
+      `期望 ${pl.adCommits.length} 份独立 Bulletproofs v2 范围证明，实际 ${Array.isArray(pl.adRangeProofs) ? pl.adRangeProofs.length : 0} 份`);
+    return {
+      ok: false,
+      reason: '缺少分项活动数据范围证明 adRangeProofs（拒绝未证非负的公式证明，防止有限域 mod N 负活动数据抵消攻击）',
+      checks,
+    };
+  }
+  push('分项活动数据范围证明齐备（防 mod N 负数抵消）', true, `${pl.adRangeProofs.length} 份独立范围证明`);
+
+  /* 摘要核对：防止公开包的其他字段（含分项范围证明）被改动 */
+  const dg = buildFormulaDigest(pl.batchNo, pl.eCommit, pl.adCommits, pl.efInts, pl.adRangeProofs);
   push('公开包摘要自洽', dg === pl.digest,
-    dg === pl.digest ? '' : '摘要不匹配：批次号/承诺/因子被改动');
+    dg === pl.digest ? '' : '摘要不匹配：批次号/承诺/因子/分项范围证明被改动');
   if (dg !== pl.digest) {
-    return { ok: false, reason: '公开包摘要不匹配：元数据被篡改', checks };
+    return { ok: false, reason: '公开包摘要不匹配：元数据或分项范围证明被篡改', checks };
+  }
+
+  /* 逐项校验每个 adCommits[i] 的 Bulletproofs v2 IPA 范围证明（证明 ADᵢ ∈ [0, 2^bits)） */
+  for (let i = 0; i < pl.adCommits.length; i++) {
+    const rp = pl.adRangeProofs[i];
+    if (!rp || !FORMULA_AD_ALLOWED_BITS.includes(Number(rp.bits))) {
+      push(`分项活动数据 #${i} 范围证明位宽合法`, false, `仅允许 32/64 位，实际 ${rp && rp.bits}`);
+      return {
+        ok: false,
+        reason: `第 ${i} 项活动数据范围证明位宽非法（仅允许 32/64 位，拒绝越界/负数抵消）`,
+        checks,
+      };
+    }
+    let adPt;
+    try {
+      adPt = C.decodePoint(pl.adCommits[i]);
+    } catch (e) {
+      push(`分项活动数据 #${i} 承诺点合法`, false, e.message);
+      return { ok: false, reason: `第 ${i} 项活动数据承诺解码失败：${e.message}`, checks };
+    }
+    const rvr = RP.verify(rp, adPt);
+    push(`分项活动数据 #${i} 范围证明有效（0 ≤ ADᵢ < 2^${rp.bits}）`, rvr.ok, rvr.reason);
+    if (!rvr.ok) {
+      return {
+        ok: false,
+        reason: `第 ${i} 项活动数据范围证明无效（疑似有限域负活动数据 mod N 抵消攻击）：${rvr.reason}`,
+        checks,
+      };
+    }
   }
 
   /* 核心：验证公式关系 */
@@ -817,16 +894,17 @@ function verifyFormulaProof(p) {
   return {
     ok: vr.ok,
     reason: vr.ok
-      ? `证明有效：该批次的排放量确实等于 ${pl.sourceCodes.length} 个排放源的 `
-        + 'EF × AD 之和，且未泄漏任何活动数据'
+      ? `证明有效：该批次 ${pl.sourceCodes ? pl.sourceCodes.length : pl.adCommits.length} 个排放源的 `
+        + '活动数据均经 Bulletproofs v2 非负范围证明且满足 E = Σ EF × AD，未泄漏任何活动数据'
       : `证明无效：${vr.reason}`,
     checks: checks.concat(vr.checks),
     meta: {
       batchNo: pl.batchNo,
-      sourceCount: pl.sourceCodes ? pl.sourceCodes.length : null,
+      sourceCount: pl.sourceCodes ? pl.sourceCodes.length : pl.adCommits.length,
+      adRangeProofCount: pl.adRangeProofs.length,
       factorVersion: pl.factorVersion,
       proofBytes: pl.proofBytes,
-      disclosure: '验证方确认了"这个数是算出来的"，但未获得任何活动数据或排放量数值',
+      disclosure: '验证方确认了"每个分项非负且总量确实是算出来的"，未获得任何活动数据或排放量数值',
     },
   };
 }

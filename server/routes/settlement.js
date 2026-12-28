@@ -280,15 +280,21 @@ router.get('/cbam/factor', wrap(async (req, res) => {
   ok(res, cbam.cbamFactorSchedule());
 }));
 
-/* 计算 CBAM 证书（不落库） */
+/* 计算 CBAM 证书（不落库，支持产线/前体分摊与 Annex II 绿电边界校验） */
 router.post('/cbam/calculate', authRequired, wrap(async (req, res) => {
   const b = req.body || {};
-  const entId = Number(b.entId) || (req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null);
-  if (!entId) return fail(res, '需要 entId', 400);
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : (b.entId ? Number(b.entId) : null);
+  if (!entId && !(b.productionLine && typeof b.productionLine === 'object')) {
+    return fail(res, '需要 entId 或 productionLine 产线参数', 400);
+  }
   try {
     const r = await cbam.calculateCertificate({
       entId, year: Number(b.year) || new Date().getFullYear(),
       cnCode: b.cnCode, quantity: Number(b.quantity),
+      greenMwh: b.greenMwh === undefined ? undefined : Number(b.greenMwh),
+      gridRegion: b.gridRegion,
+      productionLine: b.productionLine,
+      precursors: b.precursors,
       euaPriceEur: b.euaPriceEur === undefined ? undefined : Number(b.euaPriceEur),
       eurCny: b.eurCny === undefined ? undefined : Number(b.eurCny),
       originCarbonPriceCny: b.originCarbonPriceCny === undefined ? undefined : Number(b.originCarbonPriceCny),
@@ -302,12 +308,16 @@ router.post('/cbam/calculate', authRequired, wrap(async (req, res) => {
 /* 生成并落库证书 */
 router.post('/cbam/certificate', authRequired, requireRole('ENTERPRISE'), wrap(async (req, res) => {
   const b = req.body || {};
-  const entId = Number(b.entId) || (req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null);
-  if (!entId) return fail(res, '需要 entId', 400);
+  const entId = Number(req.user.orgId);
+  if (!entId) return fail(res, '当前企业账号未绑定主体', 403);
   try {
     const r = await cbam.issueCertificate({
       entId, year: Number(b.year) || new Date().getFullYear(),
       cnCode: b.cnCode, quantity: Number(b.quantity),
+      greenMwh: b.greenMwh === undefined ? undefined : Number(b.greenMwh),
+      gridRegion: b.gridRegion,
+      productionLine: b.productionLine,
+      precursors: b.precursors,
       originCarbonPriceCny: b.originCarbonPriceCny,
       operator: req.user.username,
     });

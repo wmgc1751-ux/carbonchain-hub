@@ -158,18 +158,26 @@ const FUEL_FACTORS = {
   POWER: {
     cn: '电力', unit: 'MWh', scope: 2,
     /* 电力不用 NCV/CC/OF 三要素：它是「净购入电量 × 电网排放因子」的间接排放。
-     * 因子取生态环境部《2022 年电力二氧化碳排放因子》全国平均值 0.5703 tCO2/MWh。 */
+     * 双版本策略（HP-V2-02）：
+     *   · 历史存量批次锁定 v2026.1：0.5703 tCO2/MWh（环办气候函〔2023〕43号，2022年度全国电网平均排放因子）
+     *   · 新建核算批次默认 v2026.2-MEE47：0.5306 tCO2/MWh（生态环境部 2025 年第 47 号公告，2023年度全国电力平均排放因子）
+     *   · 历史对照基准：0.5366 tCO2/MWh（生态环境部 2024 年第 33 号公告，2022年度全国电力平均二氧化碳排放因子） */
     directEf: 0.5703,
     factorYear: 2022,
-    officialSource: '生态环境部、国家统计局《关于发布2022年电力二氧化碳排放因子的公告》（2024年4月）',
+    officialSource: '环办气候函〔2023〕43号（2022 年度全国电网平均排放因子）',
     latestNationalRef: {
       year: 2023,
-      nationalAvgKgPerKwh: 0.5366,
-      nationalAvgTco2PerMwh: 0.5366,
-      officialSource: '生态环境部《关于发布2023年电力二氧化碳排放因子的公告》',
-      note: '历史批次保持2022基准可复算，2023+年度新口径已同步建档对照',
+      version: 'v2026.2-MEE47',
+      nationalAvgKgPerKwh: 0.5306,
+      nationalAvgTco2PerMwh: 0.5306,
+      officialSource: '生态环境部 2025 年第 47 号公告（MEE 2025-47，2023 年度全国电力平均二氧化碳排放因子）',
+      prevAnnouncement2022: {
+        nationalAvgTco2PerMwh: 0.5366,
+        officialSource: '生态环境部 2024 年第 33 号公告（2022 年度全国电力平均二氧化碳排放因子）',
+      },
+      note: '既有历史存量批次锁定 v2026.1 (0.5703) 保证零回归，新建核算批次默认使用 v2026.2-MEE47 (0.5306) 并支持显式切换',
     },
-    src: '生态环境部、国家统计局《2022年电力二氧化碳排放因子》全国电力平均排放因子 0.5703 tCO2/MWh',
+    src: '环办气候函〔2023〕43号（2022 年度全国电网平均排放因子 0.5703 tCO2/MWh）',
   },
   HEAT: {
     cn: '热力', unit: 'GJ', scope: 2,
@@ -178,17 +186,54 @@ const FUEL_FACTORS = {
   },
 };
 
-const GRID_FACTOR_META = Object.freeze({
-  factorYear: 2022,
-  officialSource: '生态环境部、国家统计局《关于发布2022年电力二氧化碳排放因子的公告》（2024年4月）',
-  nationalAvgTco2PerMwh: 0.5703,
-  latestNationalRef: Object.freeze({
-    year: 2023,
-    nationalAvgKgPerKwh: 0.5366,
-    nationalAvgTco2PerMwh: 0.5366,
-    officialSource: '生态环境部《关于发布2023年电力二氧化碳排放因子的公告》',
-    note: '历史批次保持2022基准可复算，2023+年度新口径已同步建档对照',
+const DEFAULT_FACTOR_VERSION_LEGACY = 'v2026.1';
+const DEFAULT_FACTOR_VERSION_NEW = 'v2026.2-MEE47';
+
+const GRID_FACTOR_VERSIONS = Object.freeze({
+  'v2026.1': Object.freeze({
+    version: 'v2026.1',
+    factorYear: 2022,
+    nationalAvgTco2PerMwh: 0.5703,
+    officialSource: '环办气候函〔2023〕43号（2022 年度全国电网平均排放因子）',
+    note: '既有历史存量批次默认锁定版本，确保已存证批次与 48 项历史指标零回归',
   }),
+  'v2026.2-MEE47': Object.freeze({
+    version: 'v2026.2-MEE47',
+    factorYear: 2023,
+    nationalAvgTco2PerMwh: 0.5306,
+    officialSource: '生态环境部 2025 年第 47 号公告（MEE 2025-47，2023 年度全国电力平均二氧化碳排放因子）',
+    note: '新建核算批次默认官方最新全国电力平均排放因子版本，支持显式传参切换',
+  }),
+});
+
+function resolveGridFactorVersion(factorVersion) {
+  const v = String(factorVersion || '').trim();
+  if (v && (v === 'v2026.2-MEE47' || /MEE[-_]?47/i.test(v) || v.startsWith('v2026.2'))) {
+    return GRID_FACTOR_VERSIONS['v2026.2-MEE47'];
+  }
+  return GRID_FACTOR_VERSIONS['v2026.1'];
+}
+
+const GRID_FACTOR_META = Object.freeze({
+  defaultLegacyVersion: DEFAULT_FACTOR_VERSION_LEGACY,
+  defaultNewVersion: DEFAULT_FACTOR_VERSION_NEW,
+  factorYear: 2022,
+  officialSource: '环办气候函〔2023〕43号（2022 年度全国电网平均排放因子）',
+  nationalAvgTco2PerMwh: 0.5703,
+  announcement2024No33: Object.freeze({
+    factorYear: 2022,
+    nationalAvgTco2PerMwh: 0.5366,
+    officialSource: '生态环境部 2024 年第 33 号公告（2022 年度全国电力平均二氧化碳排放因子）',
+  }),
+  latestNationalRef: Object.freeze({
+    version: 'v2026.2-MEE47',
+    year: 2023,
+    nationalAvgKgPerKwh: 0.5306,
+    nationalAvgTco2PerMwh: 0.5306,
+    officialSource: '生态环境部 2025 年第 47 号公告（MEE 2025-47，2023 年度全国电力平均二氧化碳排放因子）',
+    note: '历史存量批次锁定 v2026.1 (0.5703) 零回归，新建批次默认 v2026.2-MEE47 (0.5306)',
+  }),
+  versions: GRID_FACTOR_VERSIONS,
 });
 
 /**
@@ -393,13 +438,20 @@ function getFactor(code, opts = {}) {
     let ef = f.directEf;
     let source = f.src;
     let region = null;
-    if (key === 'POWER' && opts.region && REGION_GRID_FACTOR[opts.region]) {
-      ef = REGION_GRID_FACTOR[opts.region].ef;
-      region = opts.region;
-      source = `生态环境部《2022年电力二氧化碳排放因子》${opts.region}区域电网因子`
-        + `（覆盖 ${REGION_GRID_FACTOR[opts.region].region}）`;
+    let factorVersion = null;
+    if (key === 'POWER') {
+      const ver = resolveGridFactorVersion(opts.factorVersion);
+      factorVersion = ver.version;
+      ef = ver.nationalAvgTco2PerMwh;
+      source = `${ver.officialSource}（${ef} tCO2/MWh，${ver.version}）`;
+      if (opts.region && REGION_GRID_FACTOR[opts.region]) {
+        ef = REGION_GRID_FACTOR[opts.region].ef;
+        region = opts.region;
+        source = `生态环境部 2024 年第 33 号公告（2022 年度${opts.region}区域电网平均排放因子，`
+          + `覆盖 ${REGION_GRID_FACTOR[opts.region].region}）`;
+      }
     }
-    return { code: key, cn: f.cn, unit: f.unit, scope: f.scope, ef, source, region };
+    return { code: key, cn: f.cn, unit: f.unit, scope: f.scope, ef, source, region, factorVersion };
   }
 
   const recomputed = computeEf(f.ncv, f.cc, f.of);
@@ -426,7 +478,7 @@ function listFuels() {
 function listRegions() {
   return Object.keys(REGION_GRID_FACTOR).map((k) => ({
     region: k, ef: REGION_GRID_FACTOR[k].ef, coverage: REGION_GRID_FACTOR[k].region,
-    source: '生态环境部《2022年电力二氧化碳排放因子》',
+    source: '生态环境部 2024 年第 33 号公告（2022 年度区域电网二氧化碳排放因子）',
   }));
 }
 
@@ -451,7 +503,10 @@ function calcSource(src, ctx = {}) {
   const code = String(src.code || '').toUpperCase();
   let fac;
   try {
-    fac = getFactor(code, { region: src.region || ctx.region });
+    fac = getFactor(code, {
+      region: src.region || ctx.region,
+      factorVersion: src.factorVersion || ctx.factorVersion,
+    });
   } catch (e) {
     return {
       code, status: 'UNKNOWN_FACTOR', emission: null,
@@ -564,7 +619,8 @@ function calcEnterprise(input) {
   }
 
   const region = input.region || null;
-  const ctx = { region, year: input.year };
+  const factorVersion = input.factorVersion || null;
+  const ctx = { region, year: input.year, factorVersion };
 
   /* ---- 4.1 燃料燃烧 / 净购入电力热力 ---- */
   const srcInput = new Map();
@@ -649,6 +705,7 @@ function calcEnterprise(input) {
     ok: true,
     method: METHOD.CALC,
     industry, industryCn: spec.cn, region,
+    factorVersion: factorVersion || DEFAULT_FACTOR_VERSION_LEGACY,
     scope1: Number(scope1.toFixed(3)),
     scope2: Number(scope2.toFixed(3)),
     total: Number(total.toFixed(3)),
@@ -987,6 +1044,13 @@ function selfTest() {
   push('区域电网因子差异化', pNorth.ef === 0.9419 && pSouth.ef === 0.2596 && pNorth.ef / pSouth.ef > 3.6,
     `华北 ${pNorth.ef} / 西南 ${pSouth.ef} = ${(pNorth.ef / pSouth.ef).toFixed(2)} 倍`);
 
+  /* 11b. 双版本全国电网因子（v2026.1 锁定 0.5703；v2026.2-MEE47 为 0.5306） */
+  const pV1 = getFactor('POWER', { factorVersion: 'v2026.1' });
+  const pV2 = getFactor('POWER', { factorVersion: 'v2026.2-MEE47' });
+  push('电网因子双版本切换（v2026.1 vs v2026.2-MEE47）',
+    pV1.ef === 0.5703 && pV2.ef === 0.5306 && pV1.source.includes('环办气候函〔2023〕43号') && pV2.source.includes('MEE 2025-47'),
+    `v2026.1=${pV1.ef} (${pV1.source}) | v2026.2-MEE47=${pV2.ef} (${pV2.source})`);
+
   /* 12. 完整性判定：漏一个源必须 complete=false */
   const full = calcEnterprise({
     industry: '电力', region: '华北',
@@ -1078,6 +1142,7 @@ module.exports = {
   C_TO_CO2, P_STD_KPA, T_STD_K, GJ_PER_TCE, GJ_PER_MWH, MWH_PER_TCE,
   METHOD, QUALITY_TIER,
   /* 因子表 */
+  DEFAULT_FACTOR_VERSION_LEGACY, DEFAULT_FACTOR_VERSION_NEW, GRID_FACTOR_VERSIONS, resolveGridFactorVersion,
   FUEL_FACTORS, REGION_GRID_FACTOR, GRID_FACTOR_META, PROCESS_FACTORS, INDUSTRY_SOURCES,
   /* 内核 */
   computeEf, getFactor, listFuels, listRegions,

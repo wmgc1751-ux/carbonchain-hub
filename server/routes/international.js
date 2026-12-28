@@ -105,6 +105,56 @@ router.post('/cbam/savings-report', wrap(async (req, res) => {
   }
 }));
 
+/** 欧盟官方 CBAM Communication Template 一键导出（HP-V2-02：GET/POST /api/intl/cbam/export-template，支持 xml/csv） */
+async function handleExportTemplate(req, res) {
+  const src = req.method === 'GET' ? (req.query || {}) : (req.body || {});
+  const id = resolveEntId(req, src.entId);
+  let productionLine = src.productionLine;
+  let precursors = src.precursors;
+  if (typeof productionLine === 'string' && productionLine.trim()) {
+    try { productionLine = JSON.parse(productionLine); } catch (e) { return fail(res, 'productionLine JSON 格式非法', 400); }
+  }
+  if (typeof precursors === 'string' && precursors.trim()) {
+    try { precursors = JSON.parse(precursors); } catch (e) { return fail(res, 'precursors JSON 格式非法', 400); }
+  }
+  try {
+    const r = await CBAM.exportCommunicationTemplate({
+      format: src.format || 'xml',
+      entId: id,
+      year: src.year,
+      reportingPeriod: src.reportingPeriod,
+      cnCode: src.cnCode,
+      quantity: src.quantity || src.quantityTon,
+      actualIntensity: src.actualIntensity,
+      productName: src.productName,
+      installationName: src.installationName,
+      countryCode: src.countryCode,
+      unlocode: src.unlocode,
+      productionLine,
+      precursors,
+      greenMwh: src.greenMwh,
+      gridRegion: src.gridRegion,
+      euaPriceEur: src.euaPriceEur,
+      eurCny: src.eurCny,
+      originCarbonPriceCny: src.originCarbonPriceCny,
+    });
+    const asDownload = String(src.download || '').toLowerCase() === '1' || src.download === true || String(src.download || '').toLowerCase() === 'true';
+    if (asDownload) {
+      res.setHeader('Content-Type', r.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${r.fileName}"`);
+      return res.status(200).send(r.content);
+    }
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, 400);
+  }
+}
+
+router.get('/intl/cbam/export-template', wrap(handleExportTemplate));
+router.post('/intl/cbam/export-template', wrap(handleExportTemplate));
+router.get('/cbam/export-template', wrap(handleExportTemplate));
+router.post('/cbam/export-template', wrap(handleExportTemplate));
+
 router.get('/cbam/declarations', wrap(async (req, res) => {
   const id = resolveEntId(req, req.query.entId);
   const r = await I.listDeclarations({

@@ -130,6 +130,35 @@ const PRODUCT_BENCHMARKS = {
     note: '氢在过渡期后纳入，暂无免费配额基准' },
 };
 
+/**
+ * EU 2023/956 Annex II 排放边界判定：
+ *   · 钢铁、铝、氢：仅计入 Scope 1 直接排放，强制禁止绿电（Scope 2）抵扣；
+ *   · 水泥、化肥、电力：按法规允许计入 Scope 1 + Scope 2 间接排放并支持绿电抵扣。
+ */
+const ANNEX_II_SCOPE1_ONLY = new Set([
+  'STEEL_HRC', 'STEEL_SECTION',
+  'ALU_UNWROUGHT', 'ALU_PRODUCT',
+  'HYDROGEN',
+]);
+
+function isAnnexIIScope1Only(productKey) {
+  return ANNEX_II_SCOPE1_ONLY.has(String(productKey || '').toUpperCase());
+}
+
+/**
+ * EU CBAM Omnibus 缺省值惩罚阶梯（HP-V2-02 对齐 11 号文档）：
+ *   · 化肥（FERTILIZER_N）：统一 +1%
+ *   · 其他受覆盖品类：2026 年 +10%、2027 年 +20%、2028 年及以后 +30%
+ */
+function omnibusMarkupPct(productKey, year) {
+  const key = String(productKey || '').toUpperCase();
+  if (key === 'FERTILIZER_N') return 1;
+  const y = Number(year) || 2026;
+  if (y <= 2026) return 10;
+  if (y === 2027) return 20;
+  return 30;
+}
+
 /** 按 CN Code 找产品定义（取前 4 位或 8 位匹配） */
 function findProduct(cnCode) {
   const code = String(cnCode || '').replace(/\D/g, '');
@@ -265,9 +294,10 @@ async function resolveEmbedded(entId, year) {
  * @returns {object} 完整计算链（每步都给出算式）
  */
 async function calculateCertificate(p) {
-  const entId = Number(p.entId);
+  const entId = p.entId ? Number(p.entId) : null;
   const year = Number(p.year) || new Date().getFullYear();
-  if (!entId) throw new Error('entId 必填');
+  const hasPlInput = !!(p.productionLine && typeof p.productionLine === 'object') || (Array.isArray(p.precursors) && p.precursors.length > 0);
+  if (!entId && !hasPlInput) throw new Error('entId 必填（或提供产线 productionLine 参数）');
 
   /* 5.1 产品与基准 */
   const product = findProduct(p.cnCode);
@@ -286,7 +316,9 @@ async function calculateCertificate(p) {
    * 处理原则：**不阻断，但必须明确标注为口径不匹配**，并把风险写进 limitations。
    * 理由：企业可能确实有跨行业产品线（如水泥集团兼营铝型材），
    * 用行业硬拦会误伤真实场景。但沉默地给出 0 是绝对不可接受的。 */
-  const entRow = await db.one('SELECT industry, ent_name FROM enterprise WHERE id = ?', [entId]);
+  const entRow = entId
+    ? await db.one('SELECT industry, ent_name FROM enterprise WHERE id = ?', [entId]).catch(() => null)
+    : null;
   /* 行业 → CBAM 覆盖品类的映射。
    * ⚠ 造纸与石化目前**没有** CBAM 覆盖品类（造纸不在 CBAM 六大类内；
    *   石化只有氢与部分有机化学品，本平台未建其基准值）。
@@ -303,40 +335,113 @@ async function calculateCertificate(p) {
     石化: [],      // 仅氢与部分有机化学品受覆盖，本平台未建基准
   };
   const expected = industryProductMap[entRow && entRow.industry] || [];
-  /* 只有「该行业明确受 CBAM 覆盖」时才判不匹配。
-   * 若行业映射为空数组（造纸/石化），说明该行业本无 CBAM 义务，
-   * 任何申报都属于可疑，也要告警 —— 故此处的条件写成
-   * 「映射存在 且 不含该产品」，空数组同样会命中。 */
   const industryKnown = entRow && Object.prototype.hasOwnProperty.call(industryProductMap, entRow.industry);
   const mismatch = industryKnown && !expected.includes(product.key);
 
-  const qty = Number(p.quantity);
+  /* 5.2 EU 2023/956 Annex II 排放边界判定 */
+  const scope1Only = isAnnexIIScope1Only(product.key);
+
+  /* 5.3 产线/产品级分摊与前体材料支持（HP-V2-02）
+   * 优先按传入的 productionLine + precursors 精准计算装置级 SEE；
+   * 仅在未提供产线明细时降级为全厂均值（allocationMode: 'PLANT_AVERAGE_FALLBACK'）。 */
+  const pl = (p.productionLine && typeof p.productionLine === 'object') ? p.productionLine : null;
+  const rawPrecursors = Array.isArray(p.precursors)
+    ? p.precursors
+    : (pl && Array.isArray(pl.precursors) ? pl.precursors : []);
+  const hasLineData = !!(pl && (
+    (pl.lineDirectTco2 !== undefined && pl.lineDirectTco2 !== null && pl.lineDirectTco2 !== '') ||
+    rawPrecursors.length > 0
+  ));
+
+  const qty = Number((pl && Number(pl.exportQtyTon) > 0) ? pl.exportQtyTon : p.quantity);
   if (!(qty > 0)) throw new Error('申报数量必须大于 0');
 
-  /* 5.2 内含排放 */
-  const emb = await resolveEmbedded(entId, year);
-  if (!emb.available) throw new Error(emb.reason);
+  let allocationMode = 'PLANT_AVERAGE_FALLBACK';
+  let emb = null;
+  let directEmission = 0;
+  let indirectEmissionRaw = 0;
+  let indirectEmissionApplied = 0;
+  let precursorDetails = [];
+  let precursorTotal = 0;
+  let embeddedTotal = 0;
 
-  /* 内含排放强度：企业年度总排放 / 该产品申报量。
-   * ⚠ 这是简化处理：真实 CBAM 申报按「装置级」核算，一个装置对应一个产品。
-   *   此处以企业级总量除以申报量，会高估内含排放（因为总量含其他产品）。
-   *   因此必须显式标注为估算，并给出改进路径。 */
-  const intensity = emb.total / qty;
-  const embeddedTotal = emb.total;
+  if (hasLineData) {
+    allocationMode = 'PRODUCTION_LINE_PRECURSORS';
+    const ld = Number(pl.lineDirectTco2 || 0);
+    if (!Number.isFinite(ld) || ld < 0) throw new Error('产线实测直接排放 lineDirectTco2 必须为非负数字');
+    const li = Number(pl.lineIndirectTco2 || 0);
+    if (!Number.isFinite(li) || li < 0) throw new Error('产线间接排放 lineIndirectTco2 必须为非负数字');
 
-  /* 可选：绿电抵扣间接排放 */
-  const greenMwh = Number(p.greenMwh) || 0;
-  const gridEf = M.REGION_GRID_FACTOR[p.gridRegion] || { ef: 0.5703 };
-  const greenDeduction = greenMwh * gridEf.ef;
+    directEmission = ld;
+    indirectEmissionRaw = li;
+    indirectEmissionApplied = scope1Only ? 0 : li;
 
-  /* 5.3 免费配额 */
+    precursorDetails = rawPrecursors.map((pr, idx) => {
+      const pQty = Number(pr && pr.qtyTon);
+      const pSee = Number(pr && pr.seeFactor);
+      if (!Number.isFinite(pQty) || pQty < 0 || !Number.isFinite(pSee) || pSee < 0) {
+        throw new Error(`第 ${idx + 1} 项前体材料参数非法（qtyTon 与 seeFactor 必须为非负数字）`);
+      }
+      const pEm = Number((pQty * pSee).toFixed(4));
+      return {
+        name: String((pr && pr.name) || `前体材料#${idx + 1}`).slice(0, 80),
+        cnCode: pr && pr.cnCode ? String(pr.cnCode).slice(0, 20) : null,
+        qtyTon: pQty,
+        seeFactor: pSee,
+        emissionTco2: pEm,
+      };
+    });
+    precursorTotal = precursorDetails.reduce((s, x) => s + x.emissionTco2, 0);
+    embeddedTotal = directEmission + indirectEmissionApplied + precursorTotal;
+    emb = {
+      available: true,
+      total: embeddedTotal,
+      source: 'PRODUCTION_LINE',
+      refNo: pl.name ? `LINE:${String(pl.name).slice(0, 40)}` : 'LINE:CUSTOM',
+      quality: 'LINE_MEASURED',
+      u95Rel: null,
+    };
+  } else {
+    emb = await resolveEmbedded(entId, year);
+    if (!emb.available) throw new Error(emb.reason);
+    embeddedTotal = emb.total;
+    directEmission = emb.total;
+    indirectEmissionApplied = 0;
+  }
+
+  const intensity = embeddedTotal / qty;
+  const seeDirect = (directEmission + precursorTotal) / qty;
+  const seeIndirect = indirectEmissionApplied / qty;
+
+  /* 5.4 绿电抵扣间接排放（严格执行 EU 2023/956 Annex II 边界） */
+  const greenMwh = Math.max(0, Number(p.greenMwh) || 0);
+  const gridFac = M.getFactor('POWER', {
+    region: p.gridRegion || null,
+    factorVersion: p.factorVersion || M.DEFAULT_FACTOR_VERSION_NEW,
+  });
+  const greenDeduction = scope1Only ? 0 : (greenMwh * gridFac.ef);
+  const annexIIBoundary = {
+    regulation: 'Regulation (EU) 2023/956 Art. 7(1) & Annex II',
+    productKey: product.key,
+    scopeRule: scope1Only ? 'SCOPE_1_ONLY' : 'SCOPE_1_AND_2',
+    indirectAllowed: !scope1Only,
+    greenPowerDeductionAllowed: !scope1Only,
+    requestedGreenMwh: greenMwh,
+    appliedGreenDeduction: Number(greenDeduction.toFixed(3)),
+    ignoredIndirectTco2: scope1Only ? Number(indirectEmissionRaw.toFixed(3)) : 0,
+    note: scope1Only
+      ? `依据 EU 2023/956 Annex II，${product.cn}（钢铁/铝/氢类别）仅核算 Scope 1 直接排放，强制禁用绿电（Scope 2）抵扣`
+      : `依据 EU 2023/956 Annex II，${product.cn}（水泥/化肥/电力类别）涵盖 Scope 1 + Scope 2，允许凭绿证核销凭证抵扣间接排放`,
+  };
+
+  /* 5.5 免费配额 */
   const fac = cbamFactor(year);
   /* 免费配额 = 基准值 × 申报产量 × CBAM 系数
    * ⚠ 系数同时作用于「免费配额的实际可用量」，即有效免费配额 = 基准×产量×factor */
   const freeAllocationRaw = product.benchmark * qty;
   const freeAllocation = freeAllocationRaw * fac.factor;
 
-  /* 5.4 应缴排放 */
+  /* 5.6 应缴排放 */
   const payableEmission = Math.max(0, embeddedTotal - greenDeduction - freeAllocation);
 
   /* 免费配额是否存在"比总排放还大"的情况 —— 这是口径错配的强信号。
@@ -346,17 +451,30 @@ async function calculateCertificate(p) {
   const freeAllocExceedsTotal = freeAllocation >= embeddedTotal * 0.95 &&
     (product.benchmark > 0);
 
-  /* 5.5 金额 */
+  /* 5.7 金额 */
   const prices = resolvePrices(p);
   const amountEur = payableEmission * prices.euaPriceEur;
   const amountCny = payableEmission * prices.euaCny;
 
-  /* 5.6 原产国碳价扣减（Art. 9）
+  /* 5.8 原产国碳价扣减（Art. 9）
    * ⚠ 只能扣「实际支付」的部分，且扣减后不得为负。
    *   国内碳市场以免费分配为主，只有 AUCTION（有偿竞价）部分是真金白银。 */
   const originPaid = Math.max(0, Number(p.originCarbonPriceCny) || 0);
   const deduction = Math.min(amountCny, originPaid);
   const netPayable = Math.max(0, amountCny - deduction);
+
+  const productionLineBreakdown = hasLineData ? {
+    lineName: String((pl && pl.name) || '指定出口产线').slice(0, 80),
+    exportQtyTon: qty,
+    lineDirectTco2: Number(directEmission.toFixed(3)),
+    lineIndirectTco2Raw: Number(indirectEmissionRaw.toFixed(3)),
+    lineIndirectTco2Applied: Number(indirectEmissionApplied.toFixed(3)),
+    precursorEmissionTco2: Number(precursorTotal.toFixed(3)),
+    precursors: precursorDetails,
+    seeDirect: Number(seeDirect.toFixed(4)),
+    seeIndirect: Number(seeIndirect.toFixed(4)),
+    seeTotal: Number(intensity.toFixed(4)),
+  } : null;
 
   return {
     /* 产品与口径 */
@@ -365,21 +483,32 @@ async function calculateCertificate(p) {
       benchmark: product.benchmark, unit: product.unit, note: product.note || null,
     },
     entId, year, quantity: qty,
+    allocationMode,
+    annexIIBoundary,
+    productionLineBreakdown,
 
     /* 计算链（逐步可复核） */
     steps: [
       {
-        step: 1, name: '企业年度排放总量',
+        step: 1, name: hasLineData ? '产线与前体内含排放总量' : '企业年度排放总量（全厂均值降级）',
         value: Number(embeddedTotal.toFixed(3)), unit: 'tCO2e',
         source: emb.source, refNo: emb.refNo,
         quality: emb.quality, u95Rel: emb.u95Rel,
-        formula: '来自核算批次或核查报告认定值（可逐项复算）',
+        formula: hasLineData
+          ? `直接排放 ${directEmission.toFixed(3)} + 计入间接 ${indirectEmissionApplied.toFixed(3)} + 前体材料 ${precursorTotal.toFixed(3)}`
+          : '来自核算批次或核查报告认定值（全厂均值降级，建议补充产线明细）',
       },
       {
         step: 2, name: '绿电抵扣',
         value: Number(greenDeduction.toFixed(3)), unit: 'tCO2e',
-        formula: `${greenMwh} MWh × ${gridEf.ef} tCO2/MWh`,
-        note: greenMwh > 0 ? '需提供绿证核销凭证，否则不得抵扣' : '未申报绿电，抵扣为 0',
+        formula: scope1Only
+          ? `0（EU 2023/956 Annex II：${product.cn}仅计 Scope 1，强制禁用绿电抵扣）`
+          : `${greenMwh} MWh × ${gridFac.ef} tCO2/MWh`,
+        note: scope1Only
+          ? (greenMwh > 0
+            ? `已拦截 ${greenMwh} MWh 绿电抵扣请求：依据 EU 2023/956 Annex II，钢铁/铝/氢仅核算直接排放，不得用绿电（Scope 2）抵扣`
+            : '依据 EU 2023/956 Annex II，该品类仅计 Scope 1，不适用绿电抵扣')
+          : (greenMwh > 0 ? '需提供绿证核销凭证，否则不得抵扣' : '未申报绿电，抵扣为 0'),
       },
       {
         step: 3, name: '免费配额',
@@ -438,7 +567,12 @@ async function calculateCertificate(p) {
 
     /* ⚠ 必须声明的局限 —— 不声明就是误导 */
     limitations: [
-      '内含排放按「企业年度总排放 ÷ 申报数量」折算，未按装置级拆分，会高估单位产品排放',
+      hasLineData
+        ? `内含排放按指定产线「${productionLineBreakdown.lineName}」及前体材料精准核算（SEE=${intensity.toFixed(4)} tCO2e/${product.unit}）`
+        : '内含排放按「企业年度总排放 ÷ 申报数量」折算（PLANT_AVERAGE_FALLBACK），未按装置级拆分，建议补充产线与前体明细',
+      scope1Only && greenMwh > 0
+        ? `依据 EU 2023/956 Annex II，${product.cn}仅计入 Scope 1 直接排放，已强制禁用所申报的 ${greenMwh} MWh 绿电抵扣`
+        : null,
       '免费配额以产品基准值代替历史活动水平（HAL）分配，实际以欧盟核定为准',
       'EUA 价格为测算参考价，法定清缴须用清缴期拍卖均价',
       '电力与氢暂无免费配额基准，全部排放需购买证书',
@@ -641,15 +775,15 @@ async function selfTest() {
  * ================================================================================== */
 
 const EU_DEFAULT_PUNITIVE = {
-  STEEL_HRC:      { defaultIntensity: 2.15,  markupPct: 20, ref: 'EU CBAM 过渡期钢铁热轧缺省值 + 20% 惩罚加成' },
-  STEEL_SECTION:  { defaultIntensity: 2.10,  markupPct: 20, ref: 'EU CBAM 过渡期型钢缺省值 + 20% 惩罚加成' },
-  ALU_UNWROUGHT:  { defaultIntensity: 14.50, markupPct: 25, ref: 'EU CBAM 过渡期电解铝缺省值 + 25% 惩罚加成' },
-  ALU_PRODUCT:    { defaultIntensity: 14.80, markupPct: 25, ref: 'EU CBAM 过渡期铝制品缺省值 + 25% 惩罚加成' },
-  CEMENT_CLINKER: { defaultIntensity: 1.05,  markupPct: 15, ref: 'EU CBAM 过渡期水泥熟料缺省值 + 15% 惩罚加成' },
-  CEMENT:         { defaultIntensity: 0.95,  markupPct: 15, ref: 'EU CBAM 过渡期硅酸盐水泥缺省值 + 15% 惩罚加成' },
-  FERTILIZER_N:   { defaultIntensity: 2.65,  markupPct: 20, ref: 'EU CBAM 过渡期氮肥缺省值 + 20% 惩罚加成' },
-  ELECTRICITY:    { defaultIntensity: 0.78,  markupPct: 15, ref: 'EU CBAM 过渡期电力缺省值 + 15% 惩罚加成' },
-  HYDROGEN:       { defaultIntensity: 10.50, markupPct: 20, ref: 'EU CBAM 过渡期灰氢缺省值 + 20% 惩罚加成' },
+  STEEL_HRC:      { baseDefaultIntensity: 1.85,  defaultIntensity: 2.035,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 钢铁热轧缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  STEEL_SECTION:  { baseDefaultIntensity: 1.80,  defaultIntensity: 1.980,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 型钢缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  ALU_UNWROUGHT:  { baseDefaultIntensity: 12.20, defaultIntensity: 13.420, markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 电解铝缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  ALU_PRODUCT:    { baseDefaultIntensity: 12.50, defaultIntensity: 13.750, markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 铝制品缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  CEMENT_CLINKER: { baseDefaultIntensity: 0.92,  defaultIntensity: 1.012,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 水泥熟料缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  CEMENT:         { baseDefaultIntensity: 0.85,  defaultIntensity: 0.935,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 硅酸盐水泥缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  FERTILIZER_N:   { baseDefaultIntensity: 2.60,  defaultIntensity: 2.626,  markupSchedule: { 2026: 1, 2027: 1, '2028+': 1 },     ref: 'EU CBAM Omnibus 氮肥缺省基数 × 统一惩罚加成（+1%）' },
+  ELECTRICITY:    { baseDefaultIntensity: 0.70,  defaultIntensity: 0.770,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 电力缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  HYDROGEN:       { baseDefaultIntensity: 9.00,  defaultIntensity: 9.900,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 灰氢缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
 };
 
 const POC_REFERENCE_COST_CNY = 120000;
@@ -679,14 +813,21 @@ function computeSavingsReport(p = {}) {
     ? Number(p.domesticCarbonPriceCny) : 95;
 
   const prices = resolvePrices({ euaPriceEur: p.euaPriceEur, eurCny: fxCnyPerEur });
-  const euDef = EU_DEFAULT_PUNITIVE[product.key] || { defaultIntensity: Number((actualIntensity * 1.25).toFixed(4)), markupPct: 20, ref: 'EU CBAM 缺省值 + 20% 惩罚加成' };
-  const defaultIntensity = euDef.defaultIntensity;
+  const euDef = EU_DEFAULT_PUNITIVE[product.key] || {
+    baseDefaultIntensity: Number((actualIntensity * 1.15).toFixed(4)),
+    ref: 'EU CBAM Omnibus 缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）',
+  };
+  const baseDefaultIntensity = euDef.baseDefaultIntensity;
+  const currentMarkupPct = omnibusMarkupPct(product.key, year);
+  const defaultIntensity = Number((baseDefaultIntensity * (1 + currentMarkupPct / 100)).toFixed(4));
 
   function calcForYear(y) {
     const cf = cbamFactor(y);
     const freePerTon = product.benchmark * cf.factor;
+    const yMarkupPct = omnibusMarkupPct(product.key, y);
+    const yDefaultIntensity = Number((baseDefaultIntensity * (1 + yMarkupPct / 100)).toFixed(4));
 
-    const defaultPayablePerTon = Math.max(0, defaultIntensity - freePerTon);
+    const defaultPayablePerTon = Math.max(0, yDefaultIntensity - freePerTon);
     const defaultCerts = Math.ceil(defaultPayablePerTon * quantityTon);
     const defaultTaxEur = Number((defaultCerts * prices.euaPriceEur).toFixed(2));
 
@@ -707,6 +848,8 @@ function computeSavingsReport(p = {}) {
       year: y,
       cbamFactor: cf.factor,
       freeSharePct: Number((cf.factor * 100).toFixed(1)),
+      defaultMarkupPct: yMarkupPct,
+      defaultIntensity: yDefaultIntensity,
       defaultCerts,
       actualCerts,
       certificatesSaved,
@@ -735,6 +878,8 @@ function computeSavingsReport(p = {}) {
       year: y,
       cbamFactor: row.cbamFactor,
       freeSharePct: row.freeSharePct,
+      defaultMarkupPct: row.defaultMarkupPct,
+      defaultIntensity: row.defaultIntensity,
       defaultTaxEur: row.defaultTaxEur,
       actualTaxEur: row.actualTaxEur,
       savingsEur: row.savingsEur,
@@ -760,8 +905,9 @@ function computeSavingsReport(p = {}) {
       year,
       quantityTon,
       actualIntensity,
+      baseDefaultIntensity,
       defaultIntensity,
-      defaultMarkupPct: euDef.markupPct,
+      defaultMarkupPct: currentMarkupPct,
       euaPriceEur: prices.euaPriceEur,
       fxCnyPerEur: prices.eurCny,
       domesticCarbonPriceCny,
@@ -834,10 +980,276 @@ async function generateSavingsReport(p = {}) {
   return report;
 }
 
+/* ==================================================================================
+ * 十、欧盟官方 CBAM Communication Template 一键导出（XML / CSV，HP-V2-02）
+ * ================================================================================== */
+
+function xmlEscape(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function csvCell(v) {
+  const s = String(v === null || v === undefined ? '' : v);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+/**
+ * 导出欧盟委员会 CBAM Communication Template（支持 format='xml' | 'csv'）。
+ * 既支持绑定企业核算批次（entId），也支持产线+前体或纯实测强度参数直出（无库依赖双态可用）。
+ */
+async function exportCommunicationTemplate(p = {}) {
+  const format = String(p.format || 'xml').trim().toLowerCase();
+  if (!['xml', 'csv'].includes(format)) {
+    throw new Error('format 仅支持 xml 或 csv');
+  }
+
+  const year = Number(p.year) || 2026;
+  const reportingPeriod = String(p.reportingPeriod || `${year}`).trim().slice(0, 20);
+  const countryCode = String(p.countryCode || 'CN').trim().toUpperCase().slice(0, 4);
+  const unlocode = String(p.unlocode || 'CNTSN').trim().toUpperCase().slice(0, 12);
+
+  let calc = null;
+  let entName = String(p.installationName || '').trim();
+
+  const hasLineOrEnt = !!(
+    (p.productionLine && typeof p.productionLine === 'object') ||
+    (Array.isArray(p.precursors) && p.precursors.length) ||
+    p.entId
+  );
+
+  if (hasLineOrEnt) {
+    try {
+      calc = await calculateCertificate({
+        entId: p.entId ? Number(p.entId) : undefined,
+        year,
+        cnCode: p.cnCode,
+        quantity: p.quantity || p.quantityTon,
+        productionLine: p.productionLine,
+        precursors: p.precursors,
+        greenMwh: p.greenMwh,
+        gridRegion: p.gridRegion,
+        euaPriceEur: p.euaPriceEur,
+        eurCny: p.eurCny,
+        originCarbonPriceCny: p.originCarbonPriceCny,
+      });
+      if (!entName && p.entId) {
+        const er = await db.one('SELECT ent_name FROM enterprise WHERE id = ?', [Number(p.entId)]).catch(() => null);
+        if (er && er.ent_name) entName = er.ent_name;
+      }
+    } catch (e) {
+      if (!(Number(p.actualIntensity) >= 0 && Number(p.quantity || p.quantityTon) > 0)) {
+        throw e;
+      }
+    }
+  }
+
+  if (!calc) {
+    const product = findProduct(p.cnCode);
+    if (!product) {
+      throw new Error(`CN Code ${p.cnCode} 不在 CBAM 覆盖范围内`);
+    }
+    const qty = Number(p.quantity || p.quantityTon);
+    const actualIntensity = Number(p.actualIntensity);
+    if (!(qty > 0) || !Number.isFinite(actualIntensity) || actualIntensity < 0) {
+      throw new Error('导出模板需提供有效的 entId、productionLine 或 (quantityTon + actualIntensity)');
+    }
+    calc = await calculateCertificate({
+      entId: undefined,
+      year,
+      cnCode: p.cnCode,
+      quantity: qty,
+      productionLine: {
+        name: String(p.productName || product.cn),
+        exportQtyTon: qty,
+        lineDirectTco2: Number((actualIntensity * qty).toFixed(4)),
+        lineIndirectTco2: 0,
+      },
+      precursors: Array.isArray(p.precursors) ? p.precursors : [],
+      greenMwh: p.greenMwh,
+      gridRegion: p.gridRegion,
+      euaPriceEur: p.euaPriceEur,
+      eurCny: p.eurCny,
+      originCarbonPriceCny: p.originCarbonPriceCny,
+    });
+  }
+
+  const installationName = entName || (calc.productionLineBreakdown && calc.productionLineBreakdown.lineName) || 'Export Installation';
+  const plb = calc.productionLineBreakdown;
+  const precursors = (plb && Array.isArray(plb.precursors)) ? plb.precursors : [];
+  const seeDirect = plb ? plb.seeDirect : calc.embeddedIntensity;
+  const seeIndirect = plb ? plb.seeIndirect : 0;
+  const seeTotal = calc.embeddedIntensity;
+  const directTotal = plb ? plb.lineDirectTco2 : calc.embeddedTotal;
+  const indirectTotal = plb ? plb.lineIndirectTco2Applied : 0;
+  const precursorTotal = plb ? plb.precursorEmissionTco2 : 0;
+  const generatedAt = new Date().toISOString();
+  const safeCn = String(calc.product.matchedCnCode || p.cnCode || 'CBAM').replace(/[^A-Za-z0-9]/g, '');
+
+  const summary = {
+    templateStandard: 'EU Commission CBAM Communication Template (Reg. (EU) 2023/956 & 2023/1773)',
+    generatedAt,
+    installationName,
+    countryCode,
+    unlocode,
+    reportingPeriod,
+    year,
+    cnCode: calc.product.matchedCnCode,
+    productKey: calc.product.key,
+    productName: calc.product.nameCn,
+    quantity: calc.quantity,
+    unit: calc.product.unit,
+    allocationMode: calc.allocationMode,
+    annexIIScopeRule: calc.annexIIBoundary.scopeRule,
+    seeDirect,
+    seeIndirect,
+    seeTotal,
+    totalDirectTco2: directTotal,
+    totalIndirectTco2: indirectTotal,
+    totalPrecursorTco2: precursorTotal,
+    totalEmbeddedTco2: calc.embeddedTotal,
+    cbamFactor: calc.cbamFactor,
+    freeAllocationTco2: calc.freeAllocation,
+    payableEmissionTco2: calc.payableEmission,
+    certificatesRequired: calc.certificateCount,
+    originCarbonPricePaidCny: calc.originCarbonPricePaid,
+    deductionCny: calc.deductionCny,
+    netPayableCny: calc.netPayableCny,
+    precursorsCount: precursors.length,
+  };
+
+  if (format === 'xml') {
+    const precursorXml = precursors.length
+      ? precursors.map((pr, i) => [
+        `      <Precursor index="${i + 1}">`,
+        `        <Name>${xmlEscape(pr.name)}</Name>`,
+        `        <CNCode>${xmlEscape(pr.cnCode || '')}</CNCode>`,
+        `        <Quantity unit="t">${pr.qtyTon}</Quantity>`,
+        `        <SpecificEmbeddedEmissions unit="tCO2e/t">${pr.seeFactor}</SpecificEmbeddedEmissions>`,
+        `        <EmbeddedEmissions unit="tCO2e">${pr.emissionTco2}</EmbeddedEmissions>`,
+        '      </Precursor>',
+      ].join('\n')).join('\n')
+      : '      <!-- No precursors declared -->';
+
+    const content = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<CBAMCommunicationReport xmlns="urn:eu:ec:taxud:cbam:communication:v2" schemaVersion="2.0">',
+      '  <Header>',
+      `    <GeneratedAt>${xmlEscape(generatedAt)}</GeneratedAt>`,
+      `    <ReportingPeriod>${xmlEscape(reportingPeriod)}</ReportingPeriod>`,
+      `    <ComplianceYear>${year}</ComplianceYear>`,
+      '    <LegalBasis>Regulation (EU) 2023/956; Implementing Regulation (EU) 2023/1773; Omnibus Reg. (EU) 2025/2083</LegalBasis>',
+      `    <AllocationMode>${xmlEscape(calc.allocationMode)}</AllocationMode>`,
+      '  </Header>',
+      '  <Installation>',
+      `    <Name>${xmlEscape(installationName)}</Name>`,
+      `    <CountryCode>${xmlEscape(countryCode)}</CountryCode>`,
+      `    <UNLOCODE>${xmlEscape(unlocode)}</UNLOCODE>`,
+      '  </Installation>',
+      '  <Goods>',
+      `    <CNCode>${xmlEscape(calc.product.matchedCnCode)}</CNCode>`,
+      `    <ProductCategory>${xmlEscape(calc.product.key)}</ProductCategory>`,
+      `    <ProductName>${xmlEscape(calc.product.nameCn)}</ProductName>`,
+      `    <ExportQuantity unit="${xmlEscape(calc.product.unit)}">${calc.quantity}</ExportQuantity>`,
+      `    <AnnexIIScopeRule>${xmlEscape(calc.annexIIBoundary.scopeRule)}</AnnexIIScopeRule>`,
+      `    <GreenPowerDeductionAllowed>${calc.annexIIBoundary.greenPowerDeductionAllowed}</GreenPowerDeductionAllowed>`,
+      '    <SpecificEmbeddedEmissions>',
+      `      <SEE_Direct unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeDirect}</SEE_Direct>`,
+      `      <SEE_Indirect unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeIndirect}</SEE_Indirect>`,
+      `      <SEE_Total unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeTotal}</SEE_Total>`,
+      '    </SpecificEmbeddedEmissions>',
+      '    <TotalEmissions>',
+      `      <DirectEmissions unit="tCO2e">${directTotal}</DirectEmissions>`,
+      `      <IndirectEmissions unit="tCO2e">${indirectTotal}</IndirectEmissions>`,
+      `      <PrecursorEmissions unit="tCO2e">${precursorTotal}</PrecursorEmissions>`,
+      `      <TotalEmbeddedEmissions unit="tCO2e">${calc.embeddedTotal}</TotalEmbeddedEmissions>`,
+      '    </TotalEmissions>',
+      '    <Precursors>',
+      precursorXml,
+      '    </Precursors>',
+      '  </Goods>',
+      '  <CarbonPriceAndCertificates>',
+      `    <CBAMFactor>${calc.cbamFactor}</CBAMFactor>`,
+      `    <FreeAllocation unit="tCO2e">${calc.freeAllocation}</FreeAllocation>`,
+      `    <PayableEmissions unit="tCO2e">${calc.payableEmission}</PayableEmissions>`,
+      `    <CertificatesRequired>${calc.certificateCount}</CertificatesRequired>`,
+      `    <CarbonPricePaidInOrigin unit="CNY" article="Art.9">${calc.originCarbonPricePaid}</CarbonPricePaidInOrigin>`,
+      `    <CarbonPriceDeduction unit="CNY">${calc.deductionCny}</CarbonPriceDeduction>`,
+      `    <NetPayable unit="CNY">${calc.netPayableCny}</NetPayable>`,
+      '  </CarbonPriceAndCertificates>',
+      '</CBAMCommunicationReport>',
+    ].join('\n');
+
+    return {
+      format: 'xml',
+      contentType: 'application/xml; charset=utf-8',
+      fileName: `CBAM-Communication-Template-${safeCn}-${year}.xml`,
+      content,
+      summary,
+    };
+  }
+
+  // CSV 格式（UTF-8 BOM，Excel 直接无乱码打开）
+  const rows = [
+    ['Section', 'Field', 'Value', 'Unit', 'RegulationRef'],
+    ['Installation', 'InstallationName', installationName, '', 'EU 2023/1773 Annex IV'],
+    ['Installation', 'CountryCode', countryCode, '', 'ISO 3166-1'],
+    ['Installation', 'UNLOCODE', unlocode, '', 'UN/LOCODE'],
+    ['Installation', 'ReportingPeriod', reportingPeriod, '', 'EU 2023/956 Art.35'],
+    ['Installation', 'AllocationMode', calc.allocationMode, '', 'EU 2023/1773'],
+    ['Goods', 'CNCode', calc.product.matchedCnCode, '', 'EU 2023/956 Annex I'],
+    ['Goods', 'ProductCategory', calc.product.key, '', 'EU 2023/956 Annex I'],
+    ['Goods', 'ProductName', calc.product.nameCn, '', ''],
+    ['Goods', 'ExportQuantity', calc.quantity, calc.product.unit, ''],
+    ['Goods', 'AnnexIIScopeRule', calc.annexIIBoundary.scopeRule, '', 'EU 2023/956 Annex II'],
+    ['Emissions', 'SEE_Direct', seeDirect, `tCO2e/${calc.product.unit}`, 'EU 2023/956 Art.7'],
+    ['Emissions', 'SEE_Indirect', seeIndirect, `tCO2e/${calc.product.unit}`, 'EU 2023/956 Annex II'],
+    ['Emissions', 'SEE_Total', seeTotal, `tCO2e/${calc.product.unit}`, 'EU 2023/956 Art.7'],
+    ['Emissions', 'TotalDirectEmissions', directTotal, 'tCO2e', ''],
+    ['Emissions', 'TotalIndirectEmissions', indirectTotal, 'tCO2e', ''],
+    ['Emissions', 'PrecursorEmissions', precursorTotal, 'tCO2e', 'EU 2023/1773 Annex III'],
+    ['Emissions', 'TotalEmbeddedEmissions', calc.embeddedTotal, 'tCO2e', ''],
+    ['Art9_Certificates', 'CBAMFactor', calc.cbamFactor, 'ratio', 'EU 2023/956 Art.31'],
+    ['Art9_Certificates', 'FreeAllocation', calc.freeAllocation, 'tCO2e', 'Directive 2003/87/EC Art.10a'],
+    ['Art9_Certificates', 'PayableEmissions', calc.payableEmission, 'tCO2e', 'EU 2023/956 Art.22'],
+    ['Art9_Certificates', 'CertificatesRequired', calc.certificateCount, 'certificates', 'EU 2023/956 Art.22'],
+    ['Art9_Certificates', 'CarbonPricePaidInOrigin', calc.originCarbonPricePaid, 'CNY', 'EU 2023/956 Art.9'],
+    ['Art9_Certificates', 'CarbonPriceDeduction', calc.deductionCny, 'CNY', 'EU 2023/956 Art.9'],
+    ['Art9_Certificates', 'NetPayable', calc.netPayableCny, 'CNY', ''],
+  ];
+
+  for (let i = 0; i < precursors.length; i++) {
+    const pr = precursors[i];
+    rows.push([
+      `Precursor_${i + 1}`,
+      `${pr.name}${pr.cnCode ? ` (${pr.cnCode})` : ''}`,
+      `${pr.qtyTon} t × ${pr.seeFactor} = ${pr.emissionTco2}`,
+      'tCO2e',
+      'EU 2023/1773 Annex III',
+    ]);
+  }
+
+  const content = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+  return {
+    format: 'csv',
+    contentType: 'text/csv; charset=utf-8',
+    fileName: `CBAM-Communication-Template-${safeCn}-${year}.csv`,
+    content,
+    summary,
+  };
+}
+
 module.exports = {
-  DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS,
+  DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS, EU_DEFAULT_PUNITIVE,
+  isAnnexIIScope1Only, omnibusMarkupPct,
   cbamFactor, cbamFactorSchedule, findProduct, listProducts,
   resolvePrices, resolveEmbedded, calculateCertificate, issueCertificate,
   computeSavingsReport, generateSavingsReport,
+  exportCommunicationTemplate,
   selfTest,
 };

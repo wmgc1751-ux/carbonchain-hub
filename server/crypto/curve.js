@@ -315,10 +315,23 @@ function randomScalar() {
   return 1n;
 }
 
+/** 统一哈希算法标识：全链路纯国密 SM3（GB/T 32905-2016，调用 Node 内置 OpenSSL SM3，零外部依赖） */
+const HASH_ALG = 'sm3';
+
+/** 创建 SM3 杂凑上下文 */
+function createSm3Hash() {
+  const crypto = require('crypto');
+  return crypto.createHash(HASH_ALG);
+}
+
+/** 单输入 SM3 杂凑（64 位小写 hex，与 gm-crypto.sm3 逐字节一致） */
+function sm3Hex(data) {
+  return createSm3Hash().update(data).digest('hex');
+}
+
 /** 确定性标量（从种子派生，用于可复现的测试与证明） */
 function deriveScalar(seed) {
-  const crypto = require('crypto');
-  const h = crypto.createHash('sha256').update(String(seed)).digest('hex');
+  const h = sm3Hex(String(seed));
   const k = mod(BigInt('0x' + h), N);
   return k === 0n ? 1n : k;
 }
@@ -360,21 +373,19 @@ function updateHashParts(h, parts) {
  * 哈希到标量：把任意字节串映射到 Z_n。
  * 用于 Fiat–Shamir 变换（非交互式证明的核心）。
  *
- * ⚠ 必须走 SM3 或 SHA-256 后再取模；直接截断会有偏置。
- *   取模偏置可忽略（n ≈ 2^256，256 位随机数取模的偏置 < 2^-128）。
+ * ⚠ 全链路采用国密 SM3（GB/T 32905-2016）后再取模；直接截断会有偏置。
+ *   取模偏置可忽略（n ≈ 2^256，256 位杂凑取模的偏置 < 2^-128）。
  */
 function hashToScalar(...parts) {
-  const crypto = require('crypto');
-  const h = crypto.createHash('sha256');
+  const h = createSm3Hash();
   updateHashParts(h, parts);
   const d = h.digest('hex');
   return mod(BigInt('0x' + d), N);
 }
 
-/** 哈希到字节（32 字节 hex），用于挑战串 */
+/** 哈希到字节（32 字节 SM3 hex），用于挑战串与摘要 */
 function hashHex(...parts) {
-  const crypto = require('crypto');
-  const h = crypto.createHash('sha256');
+  const h = createSm3Hash();
   updateHashParts(h, parts);
   return h.digest('hex');
 }
@@ -550,6 +561,12 @@ function selfTest() {
     && hashHex('ab', 'c') !== hashHex('a', 'bc'),
     "('ab','c') 与 ('a','bc') 摘要严格不同");
 
+  /* 17. 国密 SM3 标准测试向量（GB/T 32905-2016 附录 A） */
+  const sm3Abc = sm3Hex('abc');
+  push('全链路哈希原语为国密 SM3（GB/T 32905-2016 标准向量）',
+    sm3Abc === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0',
+    `SM3('abc') = ${sm3Abc.slice(0, 24)}…`);
+
   const passed = items.filter((i) => i.pass).length;
   return { total: items.length, passed, failed: items.length - passed, items };
 }
@@ -563,8 +580,8 @@ module.exports = {
   toJ, toAffine, dbl, add, neg, sub, mul, msm,
   /* 编解码 */
   encodePoint, decodePoint, isOnCurve, isZero, equals,
-  /* 标量 */
-  randomScalar, deriveScalar, hashToScalar, hashHex, HEX,
+  /* 标量与国密 SM3 哈希 */
+  HASH_ALG, sm3Hex, randomScalar, deriveScalar, hashToScalar, hashHex, HEX,
   /* 互操作 */
   crossCheckWithOpenSSL,
   selfTest,

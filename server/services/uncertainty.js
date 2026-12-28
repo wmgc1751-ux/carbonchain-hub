@@ -91,11 +91,94 @@ const TIER_UNCERTAINTY = {
  *  闰年不做特例（避免同一企业相邻两年口径不可比）。 */
 const DAYS_PER_YEAR = 365;
 
-/** 计量统计假设声明（HO-20261226-17）：诚实披露缺失时段外推的 i.i.d. 边界条件 */
+/** 计量统计假设声明（HP-V2-02）：彻底切断配额基准依赖，改用实测排放率统计外推 + AR(1)自相关与低覆盖率惩罚 */
 const METROLOGY_ASSUMPTION = Object.freeze({
-  model: 'i.i.d. 保守下界假设（√未测天数）',
-  seasonalBiasDisclaimer: '当前缺失时段外推假设各日残差独立同分布，未计入季节性或工况结构性偏置；高波动产线完整置信区间需采用 AR(1) 或分块 Bootstrap 建模',
+  model: '观测期实测排放率统计外推 + AR(1)自相关块状修正 + 覆盖率外推置信惩罚（零配额依赖）',
+  quotaIndependence: '年度点估计与置信区间完全由观测期实测 CEMS 排放率推得，绝不使用 quotaAnnual 填补未测时段；配额仅作独立履约红线对照',
+  seasonalBiasDisclaimer: '已引入一阶自相关（AR(1)）方差膨胀因子与低覆盖率外推置信惩罚；跨季度/季节性工况剧烈变化产线仍需补充全年实测或凭证以进一步收窄外推区间',
 });
+
+/**
+ * 观测期实测日排放序列 → 年度点估计与置信区间（零配额依赖纯函数，HP-V2-02）。
+ *
+ * 原则：绝不倒因为果。不使用 quotaAnnual 派生基准速率填补未测时段，而是：
+ *   1. 点估计 = 观测期实测总量 + 实测日排放率 × 未测天数；
+ *   2. AR(1) 块状自相关修正因子 = sqrt((1 + rho1+) / (1 - rho1+))（封顶 3.0）；
+ *   3. 覆盖率外推置信惩罚 = 1 + (1 - annualCoverage) / 2 ∈ [1.0, 1.5]；
+ *   4. 合成半宽 = hypot(抽样项, 外推模型项)。
+ */
+function extrapolateAnnualFromObserved(xs, opts = {}) {
+  const obs = st.describe(xs);
+  const obsMedian = medianOf(xs);
+  const dailyRate = Number.isFinite(Number(opts.dailyRate)) ? Number(opts.dailyRate) : obs.mean;
+  const coveredDays = Math.max(0, Math.min(DAYS_PER_YEAR, Number(opts.coveredDays) || xs.length));
+  const uncoveredDays = Math.max(0, DAYS_PER_YEAR - coveredDays);
+  const annualCoverage = Number((coveredDays / DAYS_PER_YEAR).toFixed(4));
+  const measuredTotal = Number.isFinite(Number(opts.measuredTotal))
+    ? Number(opts.measuredTotal)
+    : xs.reduce((a, b) => a + b, 0);
+
+  /* 一阶样本自相关 rho1（AR(1) 块状修正） */
+  let rho1 = 0;
+  if (xs.length >= 4 && obs.sd > 1e-12) {
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const d = xs[i] - obs.mean;
+      den += d * d;
+      if (i > 0) num += d * (xs[i - 1] - obs.mean);
+    }
+    if (den > 1e-12) {
+      rho1 = Math.max(-0.95, Math.min(0.95, num / den));
+    }
+  }
+  const rhoPos = Math.max(0, rho1);
+  const autocorrFactor = Math.min(3.0, Math.sqrt((1 + rhoPos) / Math.max(0.05, 1 - rhoPos)));
+  const coveragePenalty = Number((1 + (1 - annualCoverage) * 0.5).toFixed(4));
+
+  const annualMean = measuredTotal + dailyRate * uncoveredDays;
+  const dailyHalfWidth = Number.isFinite(Number(opts.dailyHalfWidth))
+    ? Number(opts.dailyHalfWidth)
+    : (1.96 * (obs.sd || 0) / Math.sqrt(Math.max(1, xs.length)));
+
+  const samplingHalf = dailyHalfWidth * coveredDays * autocorrFactor;
+  const iidModelHalf = 1.96 * Math.sqrt(uncoveredDays) * (obs.sd || 0);
+  const modelHalf = iidModelHalf * autocorrFactor * coveragePenalty;
+  const halfWidth = Math.sqrt(samplingHalf * samplingHalf + modelHalf * modelHalf);
+
+  return {
+    mean: Number(annualMean.toFixed(3)),
+    low: Number(Math.max(0, annualMean - halfWidth).toFixed(3)),
+    high: Number((annualMean + halfWidth).toFixed(3)),
+    halfWidth: Number(halfWidth.toFixed(3)),
+    relHalfWidth: annualMean > 0 ? Number((halfWidth / annualMean).toFixed(6)) : null,
+    dailyRateMean: Number(obs.mean.toFixed(4)),
+    dailyRateMedian: Number(obsMedian.toFixed(4)),
+    annualCoverage,
+    annualCoveragePct: Number((annualCoverage * 100).toFixed(2)),
+    rho1: Number(rho1.toFixed(4)),
+    autocorrFactor: Number(autocorrFactor.toFixed(4)),
+    coveragePenalty,
+    basis: 'annual = 实测窗口累计 + 实测日排放率 × 未测天数（零配额基准依赖，含 AR(1) 自相关与覆盖率外推惩罚）',
+    quotaUsedInEstimate: false,
+    decomposition: {
+      measuredTotal: Number(measuredTotal.toFixed(3)),
+      extrapolatedTotal: Number((dailyRate * uncoveredDays).toFixed(3)),
+      coveredDays: Number(coveredDays.toFixed(2)),
+      uncoveredDays: Number(uncoveredDays.toFixed(2)),
+      annualCoveragePct: Number((annualCoverage * 100).toFixed(2)),
+      rho1: Number(rho1.toFixed(4)),
+      autocorrFactor: Number(autocorrFactor.toFixed(4)),
+      coveragePenalty,
+      samplingHalfWidth: Number(samplingHalf.toFixed(3)),
+      iidModelHalfWidth: Number(iidModelHalf.toFixed(3)),
+      modelHalfWidth: Number(modelHalf.toFixed(3)),
+      note: '点估计完全基于观测期实测排放率外推，绝不使用 quotaAnnual 填补未测时段；'
+        + `当前年度时间覆盖率 ${(annualCoverage * 100).toFixed(1)}%，AR(1) 自相关膨胀因子 ×${autocorrFactor.toFixed(2)}，`
+        + `低覆盖率外推置信惩罚 ×${coveragePenalty.toFixed(2)}。`,
+    },
+  };
+}
 
 /* ==================================================================
  * 二、一级门控：把原始读数整理成"可用读数"
@@ -526,12 +609,10 @@ async function posterior(entId, opts = {}) {
   const level = opts.level || LEVEL;
   const obs = st.describe(xs);
 
-  /* 先验：中心取企业当年配额的年化日均（企业自己的履约目标是最自然的先验中心），
+  /* 先验：中心取实测日排放序列的稳健中位数（彻底切断与 quotaAnnual 的耦合），
      强度取 κ₀ = 0.01 —— 等效 0.01 个观测点，实质是非信息先验：
-     后验均值 mu_n = (κ₀·μ₀ + n·x̄)/(κ₀ + n) ≈ x̄，结论完全由数据决定。
-     为什么不取更强的先验：当企业实测排放与配额出现 2~3 倍偏离时（本平台确有此类企业），
-     强先验会把区间往配额方向拉，产出一个"看起来更窄、实际上更错"的区间。 */
-  const mu0 = ctx.quotaAnnual ? ctx.quotaAnnual / DAYS_PER_YEAR : obs.mean;
+     后验均值 mu_n = (κ₀·μ₀ + n·x̄)/(κ₀ + n) ≈ x̄，结论完全由实测数据决定。 */
+  const mu0 = medianOf(xs) || obs.mean;
   const alpha0 = 0.5;   // 使 df = 2α₀ + n ≈ n + 1，与经典 t 区间可比（见 classical 对照）
   const KAPPA_PRIMARY = 0.01;
   const prior = { mu0, kappa0: KAPPA_PRIMARY, alpha0, level };
@@ -565,72 +646,34 @@ async function posterior(entId, opts = {}) {
   const strong = sweep.filter((s) => s.kappa0 >= 10);
   const priorVerdict = `κ₀ ∈ [0.01, 1]（先验等效样本量 ≤ 1 个观测点）内，点估计最大变化 ${maxShift.toFixed(2)}%`
     + `（阈值 2%）⇒ ${priorSafe
-      ? `结论由数据主导，先验不构成实质影响。`
+      ? `结论由实测数据主导，先验不构成实质影响。`
       : `⚠ 先验已对结论产生实质影响，该档区间不作为报告口径。`}`
     + ` 作为对照：若强行施加 κ₀ ≥ 10 的强先验（等效样本量 ≥ 观测数的 ${(10 / obs.n).toFixed(2)} 倍），`
-    + `点估计将被拉向配额日均 ${mu0.toFixed(2)} tCO2e/day，偏移 `
+    + `点估计将被拉向稳健中位数 ${mu0.toFixed(2)} tCO2e/day，偏移 `
     + `${strong.map((s) => `${s.meanShiftPct.toFixed(1)}%`).join(' / ')}；本平台不采用该档先验。`;
 
   /* ==================================================================
-   * ⭐ 年化：与平台核算账共用唯一口径（2026-10-14，来源 ② 根治）
+   * ⭐ 年化（HP-V2-02）：彻底切断对 quotaAnnual 配额基准的隐性依赖
+   *    完全基于观测期实测排放率统计外推 + AR(1)自相关与覆盖率置信惩罚，
+   *    quotaAnnual 仅作独立履约红线对照，绝不参与点估计。
    * ================================================================== */
-  const HOURS_PER_YEAR = dyn.HOURS_PER_YEAR;                 // 8760
-  const baseRate = dyn.dailyBaseFor(ctx.ent, ctx.quotaAnnual || 0) / 24;   // tCO2e/h
-
-  /* 企业级覆盖时长 / 窗口实测排放量：**直接取 integrate 的口径**，不在本函数里
-     另算一份算术平均。这一步很关键 —— 另算一份就是"同一口径写两遍"，
-     而这正是来源 ① 的成因。integrate 里已按"份额加权（实测排放量作代理）"
-     求出企业级覆盖时长，与 dynamic.observedCorrection 同源。
-     ⚠ 用全量实测数据（不扣残缺日）：日完整性门控是**统计**用的（避免把只测了
-       两小时的首日当成"极端低排放日"抬高样本方差），不是**核算**过滤。 */
   const coveredHours = Number(ds.coverage.coveredHoursWeighted) || 0;
   const measuredTotal = Number(ds.coverage.emittedTotal) || 0;
-  const coveredDays = coveredHours / 24;
-  const uncoveredDays = Math.max(0, HOURS_PER_YEAR / 24 - coveredDays);
+  const coveredDays = coveredHours > 0 ? coveredHours / 24 : ds.days;
 
-  /* 实测偏差修正（本模块**自行**积分、门控更严 → 与核算账是有意义的独立交叉校验，
-     而不是把核算账的值搬过来）。口径与 dynamic.observedCorrection 相同：
-     correction = ∫实测速率 dt − 基准速率 × 被实测覆盖时长 */
-  const baseOnCovered = baseRate * coveredHours;
-  const correction = measuredTotal - baseOnCovered;
-
-  /* 点估计：唯一口径 */
-  const annualMean = dyn.annualFrom(baseRate, correction);
-
-  /* ---- 区间的两项来源（平方和开根） ----
-     ① 抽样项：估计量对日均均值的灵敏度系数 = 被实测覆盖的**有效天数**（不是 365）。
-        日均均值 μ 的 95% 区间半宽为 post.ci.halfWidth，故 n 天合计的半宽 = n × 半宽。
-     ② 模型项：未实测时段按基准模型填补这一**假设本身**的不确定度。
-        假设"未实测日与实测日同分布"，则未实测时段的偏差合计 ~ N(0, uncoveredDays·σ²)，
-        其中 σ 取实测日间波动 obs.sd，95% 半宽 = 1.96 × √uncoveredDays × σ。
-        这一项通常远大于 ① —— 它如实反映"一年里只有约 8.5% 被真正测到"。
-     两项独立，按平方和开根合成。 */
-  const samplingHalf = post.ci.halfWidth * ds.days;
-  const modelHalf = 1.96 * Math.sqrt(uncoveredDays) * (obs.sd || 0);
-  const halfWidth = Math.sqrt(samplingHalf * samplingHalf + modelHalf * modelHalf);
-
+  const annualExt = extrapolateAnnualFromObserved(xs, {
+    dailyRate: post.mean,
+    dailyHalfWidth: post.ci.halfWidth,
+    coveredDays,
+    measuredTotal,
+  });
+  const annualMean = annualExt.mean;
   const annual = {
-    mean: annualMean,
-    low: annualMean - halfWidth,
-    high: annualMean + halfWidth,
-    halfWidth,
-    relHalfWidth: annualMean !== 0 ? halfWidth / Math.abs(annualMean) : null,
-    /* 口径自证：与核算账同源，且把"区间为什么这么宽/窄"拆开摆出来 */
-    basis: 'annual = 基准速率 × 8760 + 实测偏差修正（与 dynamic.annualFrom 同一实现）',
-    baseRate,
-    correction,
+    ...annualExt,
     decomposition: {
-      baseYear: baseRate * HOURS_PER_YEAR,
-      measuredTotal: Number(measuredTotal.toFixed(3)),
-      baseOnCovered: Number(baseOnCovered.toFixed(3)),
-      coveredDays: Number(coveredDays.toFixed(2)),
-      uncoveredDays: Number(uncoveredDays.toFixed(2)),
+      ...annualExt.decomposition,
       monitors: ds.coverage.monitors,
       activeMonitors: ds.coverage.activeMonitors,
-      samplingHalfWidth: Number(samplingHalf.toFixed(3)),
-      modelHalfWidth: Number(modelHalf.toFixed(3)),
-      note: '抽样项 = 日均均值区间半宽 × 实测覆盖天数；模型项 = 1.96 × √未实测天数 × 实测日间波动。'
-        + '模型项占绝对多数属正常：本年度仅约 8.5% 的时段有实测数据。',
     },
   };
 
@@ -658,10 +701,10 @@ async function posterior(entId, opts = {}) {
       quotaRatio: ctx.quotaAnnual ? annualMean / ctx.quotaAnnual : null,
       coverage: ds.coverage, gating: ds.gating, series: ds.series,
       entName: ctx.ent.ent_name, industry: ctx.ent.industry,
-      disclaimer: '本区间刻画的是**年度排放估计量的抽样不确定度 + 未实测时段的模型外推风险**，'
+      disclaimer: '本区间刻画的是**观测期实测排放率统计外推的抽样不确定度 + 未实测时段的自相关/覆盖率外推风险**，'
         + '不含系统性偏差（如监测系统未校准的量程误差）——后者由 GUM 合成口径（/propagate）单独给出。'
-        + '口径说明：年度点估计与平台核算账共用同一公式（基准速率 × 8760 + 实测偏差修正），'
-        + '先验取非信息档（κ₀ = 0.01），并在报告中披露 κ₀ 跨 4 个数量级的敏感性扫描结果。',
+        + '口径说明（HP-V2-02）：年度点估计彻底切断对配额基准（quotaAnnual）的依赖，配额仅作独立履约红线对照；'
+        + '先验取非信息档（κ₀ = 0.01，中心为实测中位数），并在报告中披露 κ₀ 跨 4 个数量级的敏感性扫描结果。',
     },
   };
   return row;
@@ -1023,20 +1066,19 @@ async function report(entId, opts = {}) {
   const ann = post.available === false ? null : (post.extra && post.extra.annual);
   const limitations = [
     `有效序列仅 ${ds.days} 天（数据窗口 ${win}，其中 ${ds.incompleteDays} 天为残缺日已排除），`
-      + '未覆盖完整年度。年度点估计与平台核算账共用同一口径'
-      + '（annual = 基准速率 × 8760 + 实测偏差修正），因此其区间由两项构成：'
+      + '未覆盖完整年度。年度点估计完全基于观测期实测排放率统计外推'
+      + '（annual = 实测窗口累计 + 实测日排放率 × 未测天数，零配额基准依赖），其区间由两项构成：'
       + (ann && ann.decomposition
         ? `抽样项 ±${ann.decomposition.samplingHalfWidth.toFixed(0)} tCO2e（实测覆盖 `
-          + `${ann.decomposition.coveredDays.toFixed(1)} 天）与模型项 ±${ann.decomposition.modelHalfWidth.toFixed(0)} tCO2e`
-          + `（未实测 ${ann.decomposition.uncoveredDays.toFixed(0)} 天，按实测日间波动外推）。`
+          + `${ann.decomposition.coveredDays.toFixed(1)} 天，年度覆盖率 ${ann.decomposition.annualCoveragePct}%）与外推模型项 ±${ann.decomposition.modelHalfWidth.toFixed(0)} tCO2e`
+          + `（未实测 ${ann.decomposition.uncoveredDays.toFixed(0)} 天，AR(1) 自相关膨胀 ×${ann.decomposition.autocorrFactor}、覆盖率惩罚 ×${ann.decomposition.coveragePenalty}）。`
           + (ann.decomposition.modelHalfWidth > ann.decomposition.samplingHalfWidth
-            ? '**模型项主导** —— 这意味着继续加密采样对收窄年度区间帮助有限，'
+            ? '**外推模型项主导** —— 这意味着继续加密采样对收窄年度区间帮助有限，'
               + '真正的杠杆是延长实测覆盖时段（或为未实测时段提供可核查的凭证）。'
             : '抽样项主导。')
-        : '抽样项与模型项之和。'),
-    '口径诚实说明：未实测时段按配额基准模型填补（这是本平台对外唯一的年度累计口径），'
-      + '其不确定度以"未实测日与实测日同分布"为模型估计，属**模型风险**而非已观测事实；'
-      + '随着实测覆盖时段延长，模型项按 √未实测天数 自然收窄。',
+        : '抽样项与外推模型项之和。'),
+    '口径诚实说明（HP-V2-02）：已彻底切断对 quotaAnnual 配额基准的隐性依赖，配额仅作为独立履约超排对照红线；'
+      + '随着实测覆盖时段延长，外推置信惩罚自然趋近 1.0，未测天数归零时区间收敛至纯实测抽样区间。',
     '贝叶斯区间不含监测系统的量程/线性度系统偏差 —— 后者由 GUM 口径单独给出。',
     ds.coverage.ratio < 0.95
       ? `时间覆盖 ${(ds.coverage.ratio * 100).toFixed(1)}% < 95%，CEMS 项按 ±${(TIER_UNCERTAINTY.cemsMid * 100).toFixed(0)}% 或更宽的分级缺省值计，`
@@ -1373,12 +1415,28 @@ function selfTest() {
   const four = gum([{ w: 1, u: 0.05 }, { w: 0, u: 0 }]);
   push('GUM 增加零贡献成分不改变结果', Number(one.toFixed(9)), Number(four.toFixed(9)), Math.abs(four - one) < 1e-12);
 
+  /* 8) HP-V2-02：观测期实测外推零配额依赖 + AR(1) 自相关膨胀与覆盖率惩罚 */
+  const arSeries = [];
+  let vCur = 100;
+  for (let i = 0; i < 30; i++) {
+    vCur = 0.8 * vCur + 0.2 * 100 + ((i % 2 === 0 ? 1 : -1) * 5);
+    arSeries.push(vCur);
+  }
+  const ext1 = extrapolateAnnualFromObserved(arSeries, { coveredDays: 30, quotaAnnual: 10000 });
+  const ext2 = extrapolateAnnualFromObserved(arSeries, { coveredDays: 30, quotaAnnual: 9999999 });
+  push('年化外推零配额依赖（改变配额1000倍点估计逐位一致）', ext1.mean, ext2.mean,
+    ext1.mean === ext2.mean && ext1.quotaUsedInEstimate === false);
+  push('低覆盖率外推叠加自相关与覆盖率惩罚（模型半宽 > 纯i.i.d.半宽）', true,
+    `rho1=${ext1.rho1}, acf=${ext1.autocorrFactor}, pen=${ext1.coveragePenalty}, modelHalf=${ext1.decomposition.modelHalfWidth} > iid=${ext1.decomposition.iidModelHalfWidth}`,
+    ext1.coveragePenalty > 1 && ext1.decomposition.modelHalfWidth > ext1.decomposition.iidModelHalfWidth);
+
   const passed = checks.filter((c) => c.pass).length;
   return { checks, passed, total: checks.length, allPass: passed === checks.length };
 }
 
 module.exports = {
   HARD_MAX_RATE, HARD_MAX_DAILY, NOMINAL_INTERVAL_MIN, LEVEL, TIER_UNCERTAINTY,
+  METROLOGY_ASSUMPTION, extrapolateAnnualFromObserved,
   gate, integrate, dailySeries, entContext,
   posterior, savePosterior, propagate, modelEval, saveModelEval, forecasters,
   report, reportAndAnchor, recomputeAll, industrySummary, list, modelEvalList, catalog, selfTest,

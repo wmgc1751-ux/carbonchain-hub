@@ -191,15 +191,20 @@ async function compute(p) {
   if (!ent) throw new Error(`企业 ${entId} 不存在`);
 
   /* 2.2 因子版本锁定 —— 这是「可复现」的前提。
-   *     若调用方不指定，锁定当前 ACTIVE 版本；若连 ACTIVE 都没有，直接失败，
-   *     不允许「随便用最新值」这种不可复现的做法。 */
-  let factorVersion = p.factorVersion;
+   *     双版本策略（HP-V2-02）：
+   *       · 显式传参（含历史批次 verifyBatch 复算传入 b.factor_version='v2026.1'）严格按入参锁定；
+   *       · 新建核算批次未显式传参时，默认使用最新官方版本 v2026.2-MEE47（0.5306 tCO2/MWh），
+   *         并可通过传参 factorVersion='v2026.1' 切换至历史锁定口径（0.5703）。 */
+  let factorVersion = p.factorVersion ? String(p.factorVersion).trim() : '';
   if (!factorVersion) {
     const v = await db.one(
       "SELECT version FROM factor_version WHERE status = 'ACTIVE' ORDER BY effective_from DESC LIMIT 1"
-    );
-    if (!v) throw new Error('因子库没有生效版本，无法核算（请先发布 factor_version）');
-    factorVersion = v.version;
+    ).catch(() => null);
+    if (v && /MEE[-_]?47|v2026\.2/i.test(String(v.version))) {
+      factorVersion = String(v.version);
+    } else {
+      factorVersion = M.DEFAULT_FACTOR_VERSION_NEW;
+    }
   }
 
   /* 2.3 装载活动数据 */
@@ -237,7 +242,7 @@ async function compute(p) {
     ? { value: Number(ent.annual_output), unit: '万元' } : null;
 
   const calc = M.calcEnterprise({
-    industry: ent.industry, region: gridRegion, year,
+    industry: ent.industry, region: gridRegion, year, factorVersion,
     sources, processes, output,
   });
 

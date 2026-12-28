@@ -149,7 +149,7 @@
       const form = reactive({ month: new Date().getMonth() + 1, sourceCode: 'COAL', quantity: '', dataOrigin: 'L3', voucherNo: '', remark: '' });
       const editCode = ref('');
 
-      /* ── ADR-0007：多模态单据 AI 自动取证入账（原件上链） ── */
+      /* ── ADR-0007 + HP-V2-03：多模态单据 / .xlsx 多 Sheet 批量导入 + 合规 OCR 对照 ── */
       const canParseDoc = computed(() => ['ENTERPRISE', 'VERIFIER'].includes(role()));
       const canCommitDoc = computed(() => role() === 'ENTERPRISE');
       const docBusy = ref(false);
@@ -158,6 +158,12 @@
       const docParsed = ref(null);
       const docCommitRes = ref(null);
       const docErr = ref('');
+      const docDragOver = ref(false);
+      const docFactorVersion = ref('v2026.2-MEE47');
+      const docSelectedSheet = ref('');
+      const ocrStatus = ref(null);
+      const lastRawUpload = ref(null);
+      const docPreviewDataUrl = ref('');
       const docDraft = reactive({
         fileName: '',
         sourceSha256: '',
@@ -170,23 +176,41 @@
         evidenceSummary: '',
       });
 
-      async function parseDocPayload(payload) {
+      function fillDraftFromItem(r, fallbackName) {
+        docDraft.fileName = r.fileName || fallbackName || docDraft.fileName || '';
+        if (r.sourceSha256) docDraft.sourceSha256 = r.sourceSha256;
+        docDraft.period = r.period || `${year.value}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+        docDraft.sourceType = r.sourceType || '';
+        docDraft.code = r.code || '';
+        docDraft.quantity = r.normalizedValue !== undefined && r.normalizedValue !== null
+          ? String(r.normalizedValue)
+          : (r.activityValue !== undefined && r.activityValue !== null ? String(r.activityValue) : '');
+        docDraft.unit = r.normalizedUnit || r.unit || '';
+        if (r.extractorMode) docDraft.extractorMode = r.extractorMode;
+        if (r.evidenceSnippets) docDraft.evidenceSummary = (r.evidenceSnippets || []).slice(0, 3).join(' | ');
+      }
+
+      async function parseDocPayload(payload, opts = {}) {
         docBusy.value = true; docErr.value = ''; docCommitRes.value = null;
+        const reqBody = Object.assign({}, payload, {
+          factorVersion: opts.factorVersion || docFactorVersion.value,
+        });
+        if (opts.sheetName) reqBody.sheetName = opts.sheetName;
+        if (opts.sheetIndex) reqBody.sheetIndex = opts.sheetIndex;
         try {
-          const r = await App.API.post('/mrv/ingest-doc/parse', payload);
+          const r = await App.API.post('/mrv/ingest-doc/parse', reqBody);
           docParsed.value = r;
-          docDraft.fileName = r.fileName || payload.fileName || '';
-          docDraft.sourceSha256 = r.sourceSha256 || '';
-          docDraft.period = r.period || `${year.value}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
-          docDraft.sourceType = r.sourceType || '';
-          docDraft.code = r.code || '';
-          docDraft.quantity = r.normalizedValue !== undefined && r.normalizedValue !== null
-            ? String(r.normalizedValue)
-            : (r.activityValue !== undefined && r.activityValue !== null ? String(r.activityValue) : '');
-          docDraft.unit = r.normalizedUnit || r.unit || '';
-          docDraft.extractorMode = r.extractorMode || 'deterministic-rule';
-          docDraft.evidenceSummary = (r.evidenceSnippets || []).slice(0, 3).join(' | ');
-          App.notify.ok(`单据取证完成：${docDraft.fileName}（SHA-256 已生成）`);
+          lastRawUpload.value = {
+            fileName: payload.fileName,
+            mimeType: payload.mimeType,
+            contentText: payload.contentText,
+            contentBase64: payload.contentBase64,
+          };
+          docSelectedSheet.value = opts.sheetName || '';
+          fillDraftFromItem(r, payload.fileName);
+          App.notify.ok(r.isWorkbook
+            ? `Excel 工作簿解析完成：${r.sheetCount || 0} 个 Sheet，有效行 ${(r.batchSummary && r.batchSummary.validRows) || 0} 条`
+            : `单据取证完成：${docDraft.fileName}（SHA-256 已生成）`);
         } catch (e) {
           docParsed.value = null;
           docErr.value = (e && e.message) || '单据取证解析失败';
@@ -196,13 +220,13 @@
         }
       }
 
-      function onDocFileChange(e) {
-        const input = e && e.target;
-        const file = input && input.files && input.files[0];
+      function processLocalFile(file) {
         if (!file) return;
         const isText = /\.(csv|txt|json)$/i.test(file.name)
           || /^text\//i.test(file.type || '')
           || file.type === 'application/json';
+        const isImage = /\.(png|jpg|jpeg|webp)$/i.test(file.name) || /^image\//i.test(file.type || '');
+        docPreviewDataUrl.value = '';
         const reader = new FileReader();
         reader.onerror = () => { docErr.value = '读取本地文件失败'; App.notify.err(docErr.value); };
         reader.onload = () => {
@@ -214,18 +238,50 @@
             });
           } else {
             const raw = String(reader.result || '');
+            if (isImage) docPreviewDataUrl.value = raw;
             const idx = raw.indexOf(',');
             const contentBase64 = idx >= 0 ? raw.slice(idx + 1) : raw;
+            const inferredMime = file.type || (/\.xlsx$/i.test(file.name)
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : 'application/octet-stream');
             parseDocPayload({
               fileName: file.name,
-              mimeType: file.type || 'application/octet-stream',
+              mimeType: inferredMime,
               contentBase64,
             });
           }
-          input.value = '';
         };
         if (isText) reader.readAsText(file, 'utf-8');
         else reader.readAsDataURL(file);
+      }
+
+      function onDocFileChange(e) {
+        const input = e && e.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+        processLocalFile(file);
+        input.value = '';
+      }
+
+      function onDocDrop(e) {
+        e.preventDefault();
+        docDragOver.value = false;
+        if (docBusy.value) return;
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) processLocalFile(file);
+      }
+
+      function switchSheet(sheet) {
+        if (!lastRawUpload.value || docBusy.value) return;
+        if (!sheet) {
+          parseDocPayload(lastRawUpload.value, { factorVersion: docFactorVersion.value });
+        } else {
+          parseDocPayload(lastRawUpload.value, {
+            sheetName: sheet.name,
+            sheetIndex: sheet.index,
+            factorVersion: docFactorVersion.value,
+          });
+        }
       }
 
       async function loadDemoSample(kind) {
@@ -315,7 +371,13 @@
         finally { saving.value = false; }
       }
 
-      onMounted(async () => { await picker.loadEnts(); await load(); });
+      onMounted(async () => {
+        await picker.loadEnts();
+        await load();
+        if (canParseDoc.value) {
+          ocrStatus.value = await App.API.get('/mrv/ingest-doc/ocr-status').catch(() => ({ ocrAvailable: false, mode: 'unconfigured' }));
+        }
+      });
       watch(() => picker.entId.value, load);
 
       const sum = computed(() => (data.value && data.value.summary) || {});
@@ -445,37 +507,67 @@
             }),
           });
 
-          /* ADR-0007：AI 单据取证入账（原件上链）卡片（ENTERPRISE/VERIFIER 可解析，仅 ENTERPRISE 可提交入账，ADMIN 前置隐藏） */
+          /* ADR-0007 + HP-V2-03：单据与 .xlsx 多 Sheet 批量导入 + 合规 OCR 左右对照确认 */
           const docIngestCard = canParseDoc.value ? h('x-card', {
-            title: 'AI 单据取证入账（原件上链 · FILE_ANCHOR）',
-            sub: '上传电费单/燃煤质检单/票据原件 → 自动计算 SHA-256 指纹 + 双模诚实抽取 + 正向预演 → 锚定权威链并强制进入双人复核',
+            title: '单据与 .xlsx 台账导入（原件上链 · FILE_ANCHOR）',
+            sub: '支持 .xlsx 多 Sheet 批量导入与电费/质检单据取证 → 自动计算 SHA-256 指纹 + MEE 2025-47 因子正向预演 → 锚定权威链进入双人复核',
             class: 'mb-14',
           }, {
             actions: () => [
+              h('select', {
+                value: docFactorVersion.value,
+                title: '选择核算电网因子版本',
+                onChange: (e) => {
+                  docFactorVersion.value = e.target.value;
+                  if (lastRawUpload.value) parseDocPayload(lastRawUpload.value, { sheetName: docSelectedSheet.value || undefined, factorVersion: docFactorVersion.value });
+                },
+                style: 'padding:5px 8px;border-radius:7px;background:var(--bg-0);border:1px solid var(--hair);color:var(--tx-0);font-size:12px',
+              }, [
+                h('option', { value: 'v2026.2-MEE47' }, 'MEE 2025-47 (0.5306 · 推荐)'),
+                h('option', { value: 'v2026.1' }, 'v2026.1 历史兼容 (0.5703)'),
+              ]),
               h('button', {
                 class: 'btn sm',
                 disabled: docBusy.value,
                 onClick: () => loadDemoSample('power'),
-              }, '一键加载演示电费结算单'),
+              }, '加载电费样单'),
               h('button', {
                 class: 'btn sm',
                 disabled: docBusy.value,
                 onClick: () => loadDemoSample('coal'),
-              }, '一键加载演示燃煤质检单'),
+              }, '加载燃煤样单'),
             ],
             default: () => h('div', { class: 'card-body', style: 'display:flex;flex-direction:column;gap:12px' }, [
-              h('div', { class: 'flex gap-10 wrap', style: 'align-items:center' }, [
-                h('label', { class: 'btn sm primary', style: 'cursor:pointer;margin:0' }, [
-                  docBusy.value ? '正在取证解析…' : '选择单据原件（CSV / TXT / JSON / PDF / 图片）',
-                  h('input', {
-                    type: 'file',
-                    accept: '.csv,.txt,.json,.pdf,.png,.jpg,.jpeg',
-                    style: 'display:none',
-                    disabled: docBusy.value,
-                    onChange: onDocFileChange,
-                  }),
+              h('div', {
+                class: ['mrv-dropzone', docDragOver.value && 'is-drag'],
+                onDragover: (e) => { e.preventDefault(); docDragOver.value = true; },
+                onDragleave: () => { docDragOver.value = false; },
+                onDrop: onDocDrop,
+              }, [
+                h('div', { class: 'flex between wrap gap-10', style: 'align-items:center' }, [
+                  h('div', { class: 'flex gap-10 wrap', style: 'align-items:center' }, [
+                    h('label', { class: 'btn sm primary', style: 'cursor:pointer;margin:0' }, [
+                      docBusy.value ? '正在解析工作簿 / 单据…' : '拖拽或选择文件（.xlsx / .csv / .txt / .json / .pdf / 图片）',
+                      h('input', {
+                        type: 'file',
+                        accept: '.xlsx,.csv,.txt,.json,.pdf,.png,.jpg,.jpeg',
+                        style: 'display:none',
+                        disabled: docBusy.value,
+                        onChange: onDocFileChange,
+                      }),
+                    ]),
+                    h('span', { class: 'tiny dim' }, '支持真实多 Sheet .xlsx 台账（≤ 5 MB），零重依赖原生 OOXML 解析'),
+                  ]),
+                  ocrStatus.value ? h('span', {
+                    class: ['hh-badge', ocrStatus.value.ocrAvailable ? 'hh-badge--ok' : 'hh-badge--degraded'],
+                    title: ocrStatus.value.ocrAvailable
+                      ? `已接入合规 OCR 适配器（${ocrStatus.value.mode}）`
+                      : '当前未配置 OCR_API_ENDPOINT / OCR_API_KEY；扫描件/图片将提供左右对照人工确认引导，绝不编造数字',
+                  }, [
+                    h('span', { class: 'hh-pulse' }),
+                    ocrStatus.value.ocrAvailable ? '合规 OCR 已就绪' : 'OCR 未配置 · 人工对照模式',
+                  ]) : null,
                 ]),
-                h('span', { class: 'tiny dim' }, '支持单文件 ≤ 1.5 MB；离线冷备自动切换确定性规则引擎，绝不伪造抽取结果'),
               ]),
 
               docErr.value && h('div', { class: 'mrv-bad' }, docErr.value),
@@ -483,16 +575,43 @@
               docParsed.value && (() => {
                 const dp = docParsed.value;
                 const isLlm = dp.extractorMode === 'llm-multimodal';
+                const isXlsx = dp.extractorMode === 'xlsx-ooxml-native' || dp.isWorkbook;
+                const bs = dp.batchSummary || null;
+                const sheets = Array.isArray(dp.sheets) ? dp.sheets : [];
+                const batchItems = Array.isArray(dp.batchItems) ? dp.batchItems : [];
+                const sbs = dp.sideBySideConfirm || null;
+                const showOcrSplit = !!(sbs || dp.ocrAvailable === false && dp.confidence === 0);
+
+                const draftFieldsEl = h('div', { class: 'mrv-form' }, [
+                  h('div', {}, [h('label', {}, '核算周期（period）'), h('input', {
+                    value: docDraft.period, onInput: (e) => { docDraft.period = e.target.value; },
+                  })]),
+                  h('div', {}, [h('label', {}, '排放源类型（sourceType）'), h('input', {
+                    value: docDraft.sourceType, onInput: (e) => { docDraft.sourceType = e.target.value; },
+                  })]),
+                  h('div', {}, [h('label', {}, '源编码（code）'), h('input', {
+                    value: docDraft.code, onInput: (e) => { docDraft.code = e.target.value; },
+                  })]),
+                  h('div', {}, [h('label', {}, '活动数据量（可微调确认）'), h('input', {
+                    type: 'number', step: '0.001', value: docDraft.quantity,
+                    onInput: (e) => { docDraft.quantity = e.target.value; },
+                  })]),
+                  h('div', {}, [h('label', {}, '单位（unit）'), h('input', {
+                    value: docDraft.unit, onInput: (e) => { docDraft.unit = e.target.value; },
+                  })]),
+                ]);
+
                 return h('div', {
                   style: 'border:1px solid var(--hh-line-2, var(--hair));border-radius:10px;padding:13px 15px;background:var(--hh-panel-2, rgba(255,255,255,.02))',
                 }, [
                   h('div', { class: 'flex between wrap gap-8 mb-12', style: 'align-items:center' }, [
                     h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
-                      h('span', { class: ['hh-badge', isLlm ? 'hh-badge--ok' : 'hh-badge--degraded'] }, [
+                      h('span', { class: ['hh-badge', (isLlm || isXlsx) ? 'hh-badge--ok' : 'hh-badge--degraded'] }, [
                         h('span', { class: 'hh-pulse' }),
-                        isLlm ? 'AI 多模态抽取' : '确定性离线引擎',
+                        isXlsx ? 'OOXML 多 Sheet 引擎' : (isLlm ? 'AI 多模态抽取' : '确定性离线引擎'),
                       ]),
                       tierTag(dp.qualityTier || 'L2'),
+                      h('span', { class: 'hh-badge' }, `因子 ${dp.factorVersion || docFactorVersion.value}`),
                       h('span', { class: 'hh-badge' }, `置信度 ${Math.round(Number(dp.confidence || 0) * 100)}%`),
                       h('span', { class: 'tiny dim hh-num' }, `${dp.fileName} · ${num(dp.fileBytes || 0, 0)} B`),
                     ]),
@@ -501,6 +620,52 @@
                       style: 'font-size:15px;font-weight:700;color:var(--hh-ok-tx, #6ee7b7)',
                     }, `正向预演：${num(dp.estimatedEmissionTco2, 3)} tCO₂e`),
                   ]),
+
+                  /* 多 Sheet 切换栏与 batchSummary（.xlsx 工作簿） */
+                  sheets.length ? h('div', { class: 'mb-12' }, [
+                    h('div', { class: 'tiny dim mb-6' }, `工作表选择（共 ${sheets.length} 个 Sheet，点击切换单独解析）：`),
+                    h('div', { class: 'flex gap-6 wrap mb-8' }, [
+                      h('button', {
+                        class: ['btn xs', !docSelectedSheet.value && 'primary'],
+                        disabled: docBusy.value,
+                        onClick: () => switchSheet(null),
+                      }, '全部 Sheet'),
+                      ...sheets.map((sh) => h('button', {
+                        class: ['btn xs', (docSelectedSheet.value === sh.name || (sh.selected && docSelectedSheet.value)) && 'primary'],
+                        disabled: docBusy.value,
+                        onClick: () => switchSheet(sh),
+                      }, `${sh.name} (${sh.validCount}/${sh.itemCount})`)),
+                    ]),
+                    bs ? h('div', { class: 'mrv-ok', style: 'margin-top:0' }, [
+                      h('b', {}, '工作簿批量解析汇总（batchSummary）：'),
+                      `共 ${bs.totalRows} 行 · 有效 ${bs.validRows} 行 · 缺口 ${bs.invalidRows} 行 · 合计预演碳排 ${num(bs.totalEstimatedEmissionTco2, 3)} tCO₂e`,
+                    ]) : null,
+                    batchItems.length ? h('div', { class: 'mt-8', style: 'max-height:190px;overflow:auto;border:1px solid var(--hair);border-radius:8px' }, [
+                      h('x-table', {
+                        columns: [
+                          { key: 'period', title: '周期', width: '90px' },
+                          { key: 'code', title: '源编码', width: '100px' },
+                          { key: 'activityValue', title: '数量', align: 'right', width: '90px' },
+                          { key: 'unit', title: '单位', width: '70px' },
+                          { key: 'estimatedEmissionTco2', title: '预演排放(t)', align: 'right', width: '110px' },
+                          { key: 'valid', title: '状态', width: '80px' },
+                          { key: 'pick', title: '确认入账', width: '90px' },
+                        ],
+                        rows: batchItems.slice(0, 30),
+                        rowKey: (r, idx) => String(idx),
+                      }, {
+                        'col-period': ({ row }) => h('span', { class: 'mono tiny' }, row.period || '—'),
+                        'col-code': ({ row }) => h('span', { class: 'mono tiny' }, row.code || '—'),
+                        'col-activityValue': ({ row }) => num(row.normalizedValue ?? row.activityValue, 3),
+                        'col-estimatedEmissionTco2': ({ row }) => num(row.estimatedEmissionTco2, 3),
+                        'col-valid': ({ row }) => h('span', { class: ['tag plain', row.valid ? 't-chain' : 't-warn'] }, row.valid ? '有效' : '缺口'),
+                        'col-pick': ({ row }) => h('button', {
+                          class: 'btn xs',
+                          onClick: () => { fillDraftFromItem(row, dp.fileName); App.notify.info(`已填入第 ${row.rowIndex || ''} 行待入账`); },
+                        }, '填入表单'),
+                      }),
+                    ]) : null,
+                  ]) : null,
 
                   h('div', { class: 'mb-12' }, [
                     h('div', { class: 'tiny dim mb-4' }, '原件 SHA-256 指纹（点击复制，提交后写入权威链 FILE_ANCHOR 防篡改）'),
@@ -511,24 +676,27 @@
                     }, dp.sourceSha256 || '—'),
                   ]),
 
-                  h('div', { class: 'mrv-form' }, [
-                    h('div', {}, [h('label', {}, '核算周期（period）'), h('input', {
-                      value: docDraft.period, onInput: (e) => { docDraft.period = e.target.value; },
-                    })]),
-                    h('div', {}, [h('label', {}, '排放源类型（sourceType）'), h('input', {
-                      value: docDraft.sourceType, onInput: (e) => { docDraft.sourceType = e.target.value; },
-                    })]),
-                    h('div', {}, [h('label', {}, '源编码（code）'), h('input', {
-                      value: docDraft.code, onInput: (e) => { docDraft.code = e.target.value; },
-                    })]),
-                    h('div', {}, [h('label', {}, '活动数据量（可微调确认）'), h('input', {
-                      type: 'number', step: '0.001', value: docDraft.quantity,
-                      onInput: (e) => { docDraft.quantity = e.target.value; },
-                    })]),
-                    h('div', {}, [h('label', {}, '单位（unit）'), h('input', {
-                      value: docDraft.unit, onInput: (e) => { docDraft.unit = e.target.value; },
-                    })]),
-                  ]),
+                  /* OCR 左右对照确认区 vs 常规确认表单 */
+                  showOcrSplit ? h('div', { class: 'mrv-ocr-split mb-12' }, [
+                    h('div', { style: 'border:1px solid var(--hair);border-radius:8px;padding:12px;background:var(--bg-0)' }, [
+                      h('div', { class: 'flex between mb-8', style: 'align-items:center' }, [
+                        h('b', { style: 'font-size:12.5px' }, '左栏 · 原件 / OCR 识别对照'),
+                        h('span', { class: ['hh-badge', dp.ocrAvailable ? 'hh-badge--ok' : 'hh-badge--degraded'] },
+                          dp.ocrAvailable ? 'OCR 已提取' : '未配置 OCR · 人工核对'),
+                      ]),
+                      docPreviewDataUrl.value
+                        ? h('img', { src: docPreviewDataUrl.value, alt: dp.fileName, style: 'max-width:100%;max-height:220px;border-radius:6px;border:1px solid var(--hair);margin-bottom:8px;display:block' })
+                        : null,
+                      sbs && sbs.ocrTextPreview
+                        ? h('pre', { class: 'mono-pre', style: 'max-height:180px;font-size:11px' }, sbs.ocrTextPreview)
+                        : h('div', { class: 'mrv-warn', style: 'margin:0' },
+                          dp.ocrGuide || '当前环境未配置合规 OCR 服务（OCR_API_ENDPOINT / OCR_API_KEY）。系统绝不编造数字，请对照原始扫描件在右侧人工核对并填报活动数据，原件 SHA-256 仍会完整锚定上链。'),
+                    ]),
+                    h('div', { style: 'border:1px solid var(--hair);border-radius:8px;padding:12px;background:var(--bg-0)' }, [
+                      h('b', { style: 'font-size:12.5px;display:block;margin-bottom:8px' }, '右栏 · 人工核对与结构化入账字段'),
+                      draftFieldsEl,
+                    ]),
+                  ]) : draftFieldsEl,
 
                   h('div', { class: 'tiny muted mb-8', style: 'line-height:1.7' },
                     `匹配因子：${dp.factorName || '—'}（${dp.factorSource || 'methodology.js'}） · 推导式：${dp.formula || '—'}`),
@@ -1169,7 +1337,7 @@
   });
 
   /* ==================================================================
-   * 5. CBAM 证书
+   * 5. CBAM 证书（V2.0：产线级分摊 + 前体材料 + Annex II 边界 + 欧盟官方模板导出）
    * ================================================================== */
   const PageMrvCbam = defineComponent({
     name: 'page-mrv-cbam',
@@ -1178,19 +1346,60 @@
       const picker = useEntPicker();
       const year = ref(new Date().getFullYear());
       const cnCode = ref('76011000');
-      const qty = ref('');
+      const qty = ref('5000');
       const originPaid = ref('');
+      const factorVersion = ref('v2026.2-MEE47');
+      const useLineMode = ref(false);
+      const lineForm = reactive({ name: '1号出口精轧产线', exportQtyTon: '5000', lineDirectTco2: '6800', lineIndirectTco2: '0' });
+      const precursors = ref([]);
       const calc = ref(null);
       const certs = ref([]);
       const busy = ref(false);
+      const exportBusy = ref(false);
       const factorTable = ref(null);
 
       const PRODUCTS = [
-        ['72083900', '热轧板卷（钢铁）'], ['72149100', '型钢棒材（钢铁）'],
-        ['76011000', '未锻轧铝'], ['76061200', '铝板带'],
-        ['25231000', '水泥熟料'], ['25232900', '硅酸盐水泥'],
-        ['31021000', '氮肥（尿素）'], ['27160000', '电力'],
+        ['72083900', '热轧板卷（钢铁 · Annex II 仅 Scope 1）'], ['72149100', '型钢棒材（钢铁 · 仅 Scope 1）'],
+        ['76011000', '未锻轧铝（铝 · Annex II 仅 Scope 1）'], ['76061200', '铝板带（铝 · 仅 Scope 1）'],
+        ['25231000', '水泥熟料（水泥 · Scope 1+2）'], ['25232900', '硅酸盐水泥（水泥 · Scope 1+2）'],
+        ['31021000', '氮肥/尿素（化肥 · Scope 1+2）'], ['27160000', '电力（电力 · Scope 1+2）'],
+        ['28041000', '工业氢（氢 · Annex II 仅 Scope 1）'],
       ];
+
+      function addPrecursor() {
+        precursors.value.push({ name: '粗钢坯/氧化铝', cnCode: '72071100', qtyTon: '1000', seeFactor: '1.25' });
+      }
+      function removePrecursor(idx) {
+        precursors.value.splice(idx, 1);
+      }
+
+      function buildCbamPayload() {
+        const body = {
+          entId: picker.entId.value,
+          year: year.value,
+          cnCode: cnCode.value,
+          quantity: Number(useLineMode.value && lineForm.exportQtyTon ? lineForm.exportQtyTon : qty.value),
+          factorVersion: factorVersion.value,
+          originCarbonPriceCny: originPaid.value ? Number(originPaid.value) : undefined,
+        };
+        if (useLineMode.value) {
+          body.productionLine = {
+            name: lineForm.name || '指定出口产线',
+            exportQtyTon: Number(lineForm.exportQtyTon || qty.value),
+            lineDirectTco2: Number(lineForm.lineDirectTco2 || 0),
+            lineIndirectTco2: Number(lineForm.lineIndirectTco2 || 0),
+          };
+          if (precursors.value.length) {
+            body.precursors = precursors.value.map((p) => ({
+              name: p.name || '前体材料',
+              cnCode: p.cnCode || undefined,
+              qtyTon: Number(p.qtyTon || 0),
+              seeFactor: Number(p.seeFactor || 0),
+            }));
+          }
+        }
+        return body;
+      }
 
       async function loadCerts() {
         if (!picker.entId.value) return;
@@ -1201,14 +1410,12 @@
       }
 
       async function doCalc() {
-        if (!qty.value || !isFinite(Number(qty.value))) { App.notify.err('请填写申报数量'); return; }
+        const qVal = Number(useLineMode.value && lineForm.exportQtyTon ? lineForm.exportQtyTon : qty.value);
+        if (!qVal || !isFinite(qVal) || qVal <= 0) { App.notify.err('请填写有效的申报数量'); return; }
         busy.value = true;
         try {
-          calc.value = await App.API.post('/settlement/cbam/calculate', {
-            entId: picker.entId.value, year: year.value, cnCode: cnCode.value,
-            quantity: Number(qty.value),
-            originCarbonPriceCny: originPaid.value ? Number(originPaid.value) : undefined,
-          });
+          calc.value = await App.API.post('/settlement/cbam/calculate', buildCbamPayload());
+          App.notify.ok('CBAM 证书测算完成');
         } catch (e) { App.notify.err(e.message); calc.value = null; }
         finally { busy.value = false; }
       }
@@ -1218,14 +1425,31 @@
         if (!(await App.confirm(`生成 CBAM 证书并上链？\n\n应缴排放 ${num(calc.value.payableEmission, 3)} tCO₂e\n净应付 ${num(calc.value.netPayableCny, 2)} 元`))) return;
         busy.value = true;
         try {
-          const r = await App.API.post('/settlement/cbam/certificate', {
-            entId: picker.entId.value, year: year.value, cnCode: cnCode.value,
-            quantity: Number(qty.value), originCarbonPriceCny: originPaid.value ? Number(originPaid.value) : undefined,
-          });
+          const r = await App.API.post('/settlement/cbam/certificate', buildCbamPayload());
           App.notify.ok(`证书已生成：${r.certNo}`);
           await loadCerts();
         } catch (e) { App.notify.err(e.message); }
         finally { busy.value = false; }
+      }
+
+      async function exportOfficialTemplate(fmt) {
+        exportBusy.value = true;
+        try {
+          const payload = Object.assign(buildCbamPayload(), { format: fmt });
+          const r = await App.API.post('/intl/cbam/export-template', payload);
+          if (!r || !r.content) throw new Error('导出返回内容为空');
+          const blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = r.fileName || `CBAM_Communication_Template_${cnCode.value}_${year.value}.${fmt}`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          App.notify.ok(`已导出欧盟 CBAM 官方申报模板（${fmt.toUpperCase()}）：${a.download}`);
+        } catch (e) { App.notify.err(e.message || '导出欧盟 CBAM 官方模板失败'); }
+        finally { exportBusy.value = false; }
       }
 
       onMounted(async () => {
@@ -1236,32 +1460,107 @@
       watch(() => picker.entId.value, loadCerts);
 
       return () => h('x-page', {
-        title: 'CBAM 证书',
-        desc: 'CBAM 的商业核心不是报表，而是证书：应缴排放 = 内含排放 − 免费配额×递减系数；金额 = 应缴 × EUA 价 × 汇率 − 原产国已付碳价。',
+        title: '欧盟 CBAM 申报与证书',
+        desc: '支持产线级分摊 + 前体材料 + EU 2023/956 Annex II 边界校验 + 一键导出欧盟官方 Communication Template（XML / CSV）。',
       }, {
-        actions: () => entSelect(picker),
+        actions: () => [
+          entSelect(picker),
+          h('span', { class: 'hh-badge hh-badge--ok', title: '生态环境部 2025 年第 47 号公告最新全国电网平均二氧化碳排放因子' }, [
+            h('span', { class: 'hh-pulse' }),
+            factorVersion.value === 'v2026.2-MEE47' ? 'MEE 2025-47 (0.5306)' : 'v2026.1 (0.5703)',
+          ]),
+          h('button', {
+            class: 'btn sm',
+            disabled: exportBusy.value,
+            onClick: () => exportOfficialTemplate('xml'),
+          }, exportBusy.value ? '导出中…' : '导出欧盟 CBAM 官方模板 (XML)'),
+          h('button', {
+            class: 'btn sm',
+            disabled: exportBusy.value,
+            onClick: () => exportOfficialTemplate('csv'),
+          }, '导出官方模板 (CSV)'),
+        ],
         default: () => {
-          const formCard = h('x-card', { title: '证书测算' }, {
+          const formCard = h('x-card', {
+            title: 'CBAM 证书测算与产线/前体分摊',
+            sub: '优先按出口产线实测直接排放 + 前体材料精准核算 SEE；未开启产线明细时自动降级为全厂均值并显式打标',
+          }, {
             default: () => h('div', { class: 'card-body' }, [
               h('div', { class: 'mrv-form' }, [
                 h('div', {}, [h('label', {}, '商品（CN Code）'), h('select', {
                   value: cnCode.value, onChange: (e) => { cnCode.value = e.target.value; },
                 }, PRODUCTS.map(([c, n]) => h('option', { value: c }, `${c} ${n}`)))]),
-                h('div', {}, [h('label', {}, '申报数量'), h('input', {
-                  type: 'number', step: '1', value: qty.value, placeholder: '如 50000',
-                  onInput: (e) => { qty.value = e.target.value; },
+                h('div', {}, [h('label', {}, '申报数量（吨）'), h('input', {
+                  type: 'number', step: '1', value: qty.value, placeholder: '如 5000',
+                  onInput: (e) => { qty.value = e.target.value; if (useLineMode.value) lineForm.exportQtyTon = e.target.value; },
                 })]),
                 h('div', {}, [h('label', {}, '原产国已付碳价（元）'), h('input', {
-                  type: 'number', step: '1', value: originPaid.value, placeholder: '可空',
+                  type: 'number', step: '1', value: originPaid.value, placeholder: '可空（EU Art.9 抵扣）',
                   onInput: (e) => { originPaid.value = e.target.value; },
                 })]),
-                h('div', { style: 'display:flex;align-items:flex-end;gap:8px' }, [
-                  h('button', { class: 'btn sm primary', onClick: doCalc, disabled: busy.value }, busy.value ? '计算中…' : '测算'),
-                  calc.value ? h('button', { class: 'btn sm', onClick: issue }, '生成证书') : null,
-                ]),
+                h('div', {}, [h('label', {}, '电网排放因子版本'), h('select', {
+                  value: factorVersion.value, onChange: (e) => { factorVersion.value = e.target.value; },
+                }, [
+                  h('option', { value: 'v2026.2-MEE47' }, 'MEE 2025-47 (0.5306 tCO₂/MWh · 最新)'),
+                  h('option', { value: 'v2026.1' }, 'v2026.1 历史兼容 (0.5703 tCO₂/MWh)'),
+                ])]),
               ]),
+
+              /* 可选产线级分摊与前体材料表单 */
+              h('div', { style: 'margin:10px 0 12px;padding:11px 13px;border-radius:9px;border:1px solid var(--hair);background:var(--bg-0)' }, [
+                h('div', { class: 'flex between wrap gap-8', style: 'align-items:center' }, [
+                  h('label', { style: 'display:inline-flex;align-items:center;gap:8px;font-size:12.8px;font-weight:600;color:var(--tx-0);cursor:pointer;margin:0' }, [
+                    h('input', {
+                      type: 'checkbox',
+                      checked: useLineMode.value,
+                      onChange: (e) => { useLineMode.value = e.target.checked; },
+                    }),
+                    '启用产线/产品级精准分摊（productionLine + precursors）',
+                  ]),
+                  useLineMode.value
+                    ? h('button', { class: 'btn xs', onClick: addPrecursor }, '+ 添加前体材料')
+                    : h('span', { class: 'tiny dim' }, '未启用时默认采用全厂均值（PLANT_AVERAGE_FALLBACK）'),
+                ]),
+                useLineMode.value ? h('div', { class: 'mt-12' }, [
+                  h('div', { class: 'mrv-form' }, [
+                    h('div', {}, [h('label', {}, '产线名称（name）'), h('input', {
+                      value: lineForm.name, onInput: (e) => { lineForm.name = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '产线出口量（exportQtyTon）'), h('input', {
+                      type: 'number', value: lineForm.exportQtyTon,
+                      onInput: (e) => { lineForm.exportQtyTon = e.target.value; qty.value = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '产线实测直接排放（lineDirectTco2）'), h('input', {
+                      type: 'number', step: '0.1', value: lineForm.lineDirectTco2,
+                      onInput: (e) => { lineForm.lineDirectTco2 = e.target.value; },
+                    })]),
+                    h('div', {}, [h('label', {}, '产线间接排放（仅水泥/化肥/电力生效）'), h('input', {
+                      type: 'number', step: '0.1', value: lineForm.lineIndirectTco2,
+                      onInput: (e) => { lineForm.lineIndirectTco2 = e.target.value; },
+                    })]),
+                  ]),
+                  precursors.value.length ? h('div', { class: 'mt-8', style: 'display:flex;flex-direction:column;gap:8px' }, [
+                    h('div', { class: 'tiny dim' }, '前体材料明细（EU 2023/1773 Annex III）：'),
+                    ...precursors.value.map((pr, idx) => h('div', { class: 'mrv-form', style: 'margin-bottom:0;align-items:flex-end' }, [
+                      h('div', {}, [h('label', {}, '前体名称'), h('input', { value: pr.name, onInput: (e) => { pr.name = e.target.value; } })]),
+                      h('div', {}, [h('label', {}, 'CN 编码'), h('input', { value: pr.cnCode, onInput: (e) => { pr.cnCode = e.target.value; } })]),
+                      h('div', {}, [h('label', {}, '消耗量(t)'), h('input', { type: 'number', value: pr.qtyTon, onInput: (e) => { pr.qtyTon = e.target.value; } })]),
+                      h('div', {}, [h('label', {}, '前体 SEE(tCO₂e/t)'), h('input', { type: 'number', step: '0.01', value: pr.seeFactor, onInput: (e) => { pr.seeFactor = e.target.value; } })]),
+                      h('div', {}, [h('button', { class: 'btn xs danger', onClick: () => removePrecursor(idx) }, '移除')]),
+                    ])),
+                  ]) : null,
+                ]) : null,
+              ]),
+
+              h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                h('button', { class: 'btn sm primary', onClick: doCalc, disabled: busy.value }, busy.value ? '计算中…' : '测算 CBAM 证书'),
+                calc.value ? h('button', { class: 'btn sm', onClick: issue, disabled: busy.value }, '生成正式证书并上链') : null,
+                h('button', { class: 'btn sm ghost', onClick: () => exportOfficialTemplate('xml'), disabled: exportBusy.value }, '一键导出欧盟官方 XML'),
+                h('button', { class: 'btn sm ghost', onClick: () => exportOfficialTemplate('csv'), disabled: exportBusy.value }, '一键导出欧盟官方 CSV'),
+              ]),
+
               factorTable.value && factorTable.value.schedule
-                ? h('div', { style: 'margin-top:10px' }, [
+                ? h('div', { style: 'margin-top:12px' }, [
                   h('div', { class: 'tiny dim', style: 'margin-bottom:5px' }, 'CBAM 免费配额退坡系数（EU 2023/956 Art.10a 阶梯表，2034 年起归零）：'),
                   h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' }, factorTable.value.schedule.map((s) =>
                     h('span', {
@@ -1274,7 +1573,29 @@
           let resultCard = null;
           if (calc.value) {
             const c = calc.value;
+            const ab = c.annexIIBoundary || null;
+            const isLine = c.allocationMode === 'PRODUCTION_LINE_PRECURSORS';
             resultCard = h('div', {}, [
+              /* 分摊口径 + Annex II 边界 + MEE 2025-47 因子标识条 */
+              h('div', { class: 'card mb-14' }, [
+                h('div', { class: 'card-body', style: 'display:flex;flex-direction:column;gap:8px' }, [
+                  h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                    h('span', { class: ['hh-badge', isLine ? 'hh-badge--ok' : 'hh-badge--degraded'] }, [
+                      h('span', { class: 'hh-pulse' }),
+                      isLine ? `分摊口径：产线+前体精准核算 (${c.allocationMode})` : `分摊口径：全厂均值降级 (${c.allocationMode || 'PLANT_AVERAGE_FALLBACK'})`,
+                    ]),
+                    ab ? h('span', { class: ['hh-badge', ab.scopeRule === 'SCOPE_1_ONLY' ? 'hh-badge--degraded' : 'hh-badge--ok'] },
+                      ab.scopeRule === 'SCOPE_1_ONLY' ? 'Annex II：仅 Scope 1（禁用绿电抵扣）' : 'Annex II：Scope 1 + Scope 2') : null,
+                    h('span', { class: 'hh-badge' },
+                      factorVersion.value === 'v2026.2-MEE47' ? '电网因子：MEE 2025-47 (0.5306)' : '电网因子：v2026.1 (0.5703)'),
+                  ]),
+                  ab && ab.note ? h('div', { class: ab.scopeRule === 'SCOPE_1_ONLY' ? 'mrv-warn' : 'mrv-ok', style: 'margin:0' }, [
+                    h('b', {}, `${ab.regulation || 'EU 2023/956 Annex II'}：`),
+                    ab.note,
+                  ]) : null,
+                ]),
+              ]),
+
               h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fit,minmax(168px,1fr));margin-bottom:14px' }, [
                 h('x-kpi', { label: '内含排放', value: num(c.embeddedTotal, 1), sub: `强度 ${num(c.embeddedIntensity, 4)} ${c.embeddedIntensityUnit}` }),
                 h('x-kpi', { label: '免费配额', value: num(c.freeAllocation, 1), sub: `系数 ${c.cbamFactor}` }),
@@ -1282,7 +1603,7 @@
                 h('x-kpi', { label: '净应付', value: num(c.netPayableCny, 0), sub: '元' }),
               ]),
               h('x-card', { title: '计算链（逐步可复核）' }, {
-                default: () => h('div', { class: 'card-body' }, c.steps.map((s) => h('div', { class: 'mrv-step' }, [
+                default: () => h('div', { class: 'card-body' }, (c.steps || []).map((s) => h('div', { class: 'mrv-step' }, [
                   h('div', { class: 'no' }, String(s.step)),
                   h('div', {}, [
                     h('div', { class: 'tt' }, `${s.name} = ${num(s.value, 3)} ${s.unit || ''}`),

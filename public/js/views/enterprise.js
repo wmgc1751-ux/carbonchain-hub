@@ -100,6 +100,7 @@
         if (err.value) return h('div', {}, [h('x-page', { title: '企业总览' }), h('div', { class: 'alertbar err' }, [h('x-icon', { name: 'alert', size: 15 }), err.value])]);
         if (!d.value) return h('div', { class: 'grid g4' }, Array.from({ length: 4 }).map(() => h('div', { class: 'skel', style: 'height:118px' })));
         const e = d.value.enterprise, k = d.value.kpi, q = d.value.currentQuota;
+        const isCommercial = !!(App.isCommercialMode && App.isCommercialMode());
 
         return h('div', {}, [
           h('x-page', {
@@ -109,17 +110,22 @@
               e.industry || '—',
               [e.region, e.city].filter(Boolean).join('') || '—',
               e.scale ? `${e.scale}企业` : '—',
-              `主体编号 ${e.code || '—'}（演示）`,
+              isCommercial ? `主体编号 ${e.code || '—'}` : `主体编号 ${e.code || '—'}（演示）`,
               `碳信用分 ${e.creditScore ?? '—'}`,
             ].join(' · '),
           }, {
-            actions: () => [
-              h('button', { class: 'btn sm', onClick: () => App.go('/ent/reports') }, [h('x-icon', { name: 'report', size: 14 }), '碳排上报']),
-              h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/dynamic') }, [h('x-icon', { name: 'leaf', size: 14 }), '动态核算']),
-            ],
+            actions: () => isCommercial
+              ? [
+                h('button', { class: 'btn sm', onClick: () => App.go('/mrv/activity') }, [h('x-icon', { name: 'report', size: 14 }), '单据导入']),
+                h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/mrv/cbam') }, [h('x-icon', { name: 'globe', size: 14 }), 'CBAM 申报']),
+              ]
+              : [
+                h('button', { class: 'btn sm', onClick: () => App.go('/ent/reports') }, [h('x-icon', { name: 'report', size: 14 }), '碳排上报']),
+                h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/dynamic') }, [h('x-icon', { name: 'leaf', size: 14 }), '动态核算']),
+              ],
             default: () => [
-              /* 链上身份 */
-              h('div', { class: 'card mb-16' }, [
+              /* 链上身份（纯净版隐藏科研边界长说明与冗余跳链按钮） */
+              !isCommercial && h('div', { class: 'card mb-16' }, [
                 h('div', { class: 'card-body', style: 'display:flex;align-items:center;gap:16px;flex-wrap:wrap' }, [
                   h('div', { class: 'brand-mark', style: 'background:linear-gradient(135deg,#f5a524,#b45309)' }, [h('x-icon', { name: 'wallet', size: 19 })]),
                   h('div', { class: 'flex-1', style: 'min-width:260px' }, [

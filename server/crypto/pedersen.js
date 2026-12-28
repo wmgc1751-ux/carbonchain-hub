@@ -54,7 +54,7 @@ const C = require('./curve');
  * 尝试-递增法哈希到曲线（try-and-increment）。
  *
  * 算法：
- *   1. 计算 x = SHA256(domain || counter) mod p
+ *   1. 计算 x = SM3(domain || counter) mod p（全链路国密 SM3，GB/T 32905-2016）
  *   2. 检查 y² = x³ + ax + b 是否有解（用 Legendre 符号：y² 的 (p−1)/2 次幂）
  *   3. 若无解，counter++ 重试；若有解，取 y 为任一平方根（取偶/奇由约定决定）
  *
@@ -65,13 +65,10 @@ const C = require('./curve');
  * @returns {object} Jacobian 点
  */
 function hashToCurve(domain) {
-  const crypto = require('crypto');
   const P = C.P;
   const exp = (P - 1n) / 2n;   // Legendre 符号的指数
   for (let ctr = 0; ctr < 1000; ctr++) {
-    const h = crypto.createHash('sha256')
-      .update(`${domain}|${ctr}`)
-      .digest('hex');
+    const h = C.sm3Hex(`${domain}|${ctr}`);
     const x = C.mod(BigInt('0x' + h));
     /* y² = x³ + ax + b */
     const rhs = C.mod(x * x * x + C.A * x + C.B);

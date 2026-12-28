@@ -1,0 +1,117 @@
+# =====================================================================
+#  碳链通 CarbonChain Hub —— 企业内网单机私有化生产编排（L3 双库物理隔离）
+#  特性：
+#   1. 数据 100% 不出厂、不出境，零公网依赖，支持离线镜像导入
+#   2. L3 物理隔离：业务库 (mysql-biz) 与联盟链账本库 (mysql-ledger) 独立实例/数据卷
+#   3. Fail-Closed 安全基线：关闭 DEMO_ACCOUNTS，全部密钥强制外部注入，无弱默认值
+#   4. 独立 keystore 持久化卷，支持 scrypt-v2 密文落盘与容器重建不丢密钥
+#
+#  用法：
+#   cp .env.prod.example .env.prod   # 生成强随机密钥并填入
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+# =====================================================================
+services:
+  mysql-biz:
+    image: mysql:8.0
+    container_name: cch-mysql-biz
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?请设置强随机 DB_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-carbon_chain}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - biz-db-data:/var/lib/mysql
+    networks:
+      - cch-internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mysql-ledger:
+    image: mysql:8.0
+    container_name: cch-mysql-ledger
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${LEDGER_DB_PASSWORD:?请设置独立的强随机 LEDGER_DB_PASSWORD}
+      MYSQL_DATABASE: ${LEDGER_DB_NAME:-carbon_chain_ledger}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - ledger-db-data:/var/lib/mysql
+    networks:
+      - cch-internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cch-app
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND_HOST:-127.0.0.1}:${APP_PORT:-8300}:8300"
+    environment:
+      NODE_ENV: production
+      PORT: "8300"
+      # 商业生产纯净基线：严禁开启演示账号，严禁绕过实例锁
+      DEMO_ACCOUNTS: "false"
+      INSTANCE_LOCK: "1"
+      DEFAULT_UI_MODE: ${DEFAULT_UI_MODE:-commercial}
+      # 业务数据库（L3 业务面）
+      DB_HOST: mysql-biz
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD: ${DB_PASSWORD:?请设置 DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-carbon_chain}
+      # 独立账本数据库（L3 物理隔离账本面）
+      LEDGER_DB_HOST: mysql-ledger
+      LEDGER_DB_PORT: "3306"
+      LEDGER_DB_USER: root
+      LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:?请设置 LEDGER_DB_PASSWORD}
+      LEDGER_DB_NAME: ${LEDGER_DB_NAME:-carbon_chain_ledger}
+      # 强随机安全密钥（无默认值，缺一即 Fail-Closed 拒启）
+      JWT_SECRET: ${JWT_SECRET:?请设置至少 32 位强随机 JWT_SECRET}
+      KEYSTORE_SECRET: ${KEYSTORE_SECRET:?请设置至少 24 位强随机 KEYSTORE_SECRET}
+      KEYSTORE_MASTER_SEED: ${KEYSTORE_MASTER_SEED:?请设置至少 32 位强随机 KEYSTORE_MASTER_SEED}
+      HJ212_PW: ${HJ212_PW:?请设置 HJ212_PW}
+      MINI_ANCHOR_TOKEN: ${MINI_ANCHOR_TOKEN:?请设置 MINI_ANCHOR_TOKEN}
+      # 可选：企业内网或合规 OCR 服务适配器（未配置则诚实降级为人工确认）
+      OCR_API_ENDPOINT: ${OCR_API_ENDPOINT:-}
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      # 默认关闭高频模拟 CEMS（对接真实 HJ 212 时按需调整）
+      CEMS_INTERVAL_MS: ${CEMS_INTERVAL_MS:-86400000}
+    volumes:
+      - keystore-data:/app/server/blockchain/.keys
+    networks:
+      - cch-internal
+    depends_on:
+      mysql-biz:
+        condition: service_healthy
+      mysql-ledger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8300/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+
+networks:
+  cch-internal:
+    driver: bridge
+
+volumes:
+  biz-db-data:
+  ledger-db-data:
+  keystore-data:

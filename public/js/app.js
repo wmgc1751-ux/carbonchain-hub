@@ -21,12 +21,12 @@
    *  /mrv/factor 是**排放因子台账**，纯公开数据 —— 因子必须可被任何人（含
    *  第三方核查机构、进口商、监管方）复核，这是「核算可验证」的前提。
    *  要求登录才能查因子，等于要求"先相信再验证"。 */
-  const OPEN_ROUTES = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk',
+  const OPEN_ROUTES = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk', '/zk/dpp',
     /* 真实数据层：公开数据集 + 实时运转状态，刻意不设登录门槛。
      * 这不是"偷懒少写鉴权"，而是一个设计选择：可核验性 ≠ 权限。 */
     '/real', '/twin'];
   /** 全屏独立页：不套应用外壳（无侧边栏），大盘 / 大屏类页面走公开布局渲染 */
-  const STANDALONE_PREFIX = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice'];
+  const STANDALONE_PREFIX = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/zk/dpp'];
   /** 额外角色授权：路径不落在角色前缀下、但确属该角色职能的路由。
    *  /ops 生产运维监控挂在监管端菜单的「系统治理」分组，而 REGULATOR 的
    *  前缀是 /reg，不加这条会被守卫误判为越权。
@@ -160,6 +160,9 @@
     ['/admin/mrv/factor', 'page-mrv-factor'],
     /* 零知识碳核算（隐私保护型 MRV）—— 企业不交原始数据也能被监管验证 */
     ['/zk', 'page-zk'],
+    ['/zk/dpp/en/:id', 'page-zk-dpp-en'],
+    ['/zk/dpp/en', 'page-zk-dpp-en'],
+    ['/zk/dpp/verify', 'page-zk-dpp-en'],
     ['/ent/zk', 'page-ent-zk'],
     ['/reg/zk', 'page-reg-zk'],
     ['/admin/zk', 'page-reg-zk'],
@@ -383,7 +386,80 @@
   /* 路由访问模型对外只读暴露 —— 供 server/scripts/cdp-check.js 用同一套判据穷举断言
      「侧边栏里的每一项、每个角色都进得去」。历史上 /matrix 与 /ops 都是因为
      菜单与守卫两份名单不一致而变成死链，这个断言就是为了让同类缺陷跑不掉。 */
-  App.routeAccess = { OPEN_ROUTES, STANDALONE_PREFIX, EXTRA_ALLOW, ROLE_HOME, ROLE_PREFIX, MENUS, ROUTES, canEnter };
+  /* V2.0 企业生产纯净版：将 27 个企业菜单收敛为 6 个核心干活菜单，
+   * 自动隐藏 3D 孪生、区块链浏览器、科研验证中心及科研演示标注（国赛全功能版完整保留）。 */
+  const MENUS_ENTERPRISE_COMMERCIAL = [
+    { group: '生产工作台（纯净版）', items: [
+      { path: '/ent/overview', icon: 'dash', label: '工作台总览' },
+      { path: '/mrv/activity', icon: 'report', label: '单据与台账导入' },
+      { path: '/ent/uncertainty', icon: 'target', label: '核查排雷与不确定度' },
+      { path: '/mrv/calc', icon: 'shield', label: '国内履约核算' },
+      { path: '/ent/mrv/cbam', icon: 'globe', label: '欧盟 CBAM 申报' },
+      { path: '/ent/zk', icon: 'lock', label: 'ZK 碳护照' },
+    ] },
+  ];
+
+  const ENT_MODE_KEY = 'cch_ent_mode';
+  function getUrlEntMode() {
+    try {
+      const qs = new URLSearchParams(location.search || '');
+      const hashQs = (location.hash && location.hash.includes('?'))
+        ? new URLSearchParams(location.hash.split('?')[1])
+        : null;
+      return (qs.get('mode') || (hashQs && hashQs.get('mode')) || '').toLowerCase();
+    } catch (e) {
+      return '';
+    }
+  }
+  function detectInitialEntMode() {
+    try {
+      const m = getUrlEntMode();
+      if (m === 'commercial') {
+        localStorage.setItem(ENT_MODE_KEY, 'commercial');
+        return 'commercial';
+      }
+      if (m === 'research') {
+        localStorage.setItem(ENT_MODE_KEY, 'research');
+        return 'research';
+      }
+      const saved = localStorage.getItem(ENT_MODE_KEY);
+      return saved === 'commercial' ? 'commercial' : 'research';
+    } catch (e) {
+      return 'research';
+    }
+  }
+  const entModeState = reactive({ mode: detectInitialEntMode() });
+  App.commercialMode = entModeState;
+  App.isCommercialMode = () => !!(App.Store.user && App.Store.user.role === 'ENTERPRISE' && entModeState.mode === 'commercial');
+  App.setCommercialMode = (on) => {
+    entModeState.mode = on ? 'commercial' : 'research';
+    try { localStorage.setItem(ENT_MODE_KEY, entModeState.mode); } catch (e) { /* ignore */ }
+    document.body.classList.toggle('ent-commercial', App.isCommercialMode());
+  };
+
+  /** 当 URL 未携带 ?mode= 且 localStorage 尚未保存用户偏好时，
+   *  读取 /api/health 顶层 defaultUiMode（commercial | research），
+   *  不覆盖用户手动切换过的 localStorage 偏好。 */
+  async function syncDefaultUiModeFromHealth() {
+    if (getUrlEntMode()) return;
+    try {
+      if (localStorage.getItem(ENT_MODE_KEY)) return;
+    } catch (e) { /* 隐私模式继续按服务端默认判断 */ }
+    try {
+      const base = (App.API && App.API.BASE) ? String(App.API.BASE).replace(/\/$/, '') : '/api';
+      const resp = await fetch(base + '/health', { cache: 'no-store' });
+      if (!resp || !resp.ok) return;
+      const json = await resp.json();
+      const dm = String((json && (json.defaultUiMode || (json.data && json.data.defaultUiMode))) || '').toLowerCase();
+      try { if (localStorage.getItem(ENT_MODE_KEY)) return; } catch (e) { /* ignore */ }
+      if (dm === 'commercial') {
+        entModeState.mode = 'commercial';
+        document.body.classList.toggle('ent-commercial', App.isCommercialMode());
+      }
+    } catch (e) { /* 离线或探测失败不影响启动 */ }
+  }
+
+  App.routeAccess = { OPEN_ROUTES, STANDALONE_PREFIX, EXTRA_ALLOW, ROLE_HOME, ROLE_PREFIX, MENUS, MENUS_ENTERPRISE_COMMERCIAL, ROUTES, canEnter };
 
   const CRUMB = {
     '/ent/overview': ['企业端', '企业总览'], '/ent/reports': ['企业端', '碳排放上报'],
@@ -466,6 +542,8 @@
     '/reg/mrv/compliance': ['监管端', '履约清缴监管'],
     '/admin/mrv/factor': ['管理端', '因子库维护'],
     '/zk': ['公开', '零知识碳核算'],
+    '/zk/dpp/en': ['Public', 'ZK-DPP Verification'],
+    '/zk/dpp/verify': ['Public', 'ZK-DPP Verification'],
     '/ent/zk': ['企业端', '隐私承诺（零知识）'],
     '/reg/zk': ['监管端', '零知识验证'],
     '/admin/zk': ['管理端', '零知识验证'],
@@ -645,6 +723,32 @@
         if (!App.Store.user) return true;
         return matchPrefix(STANDALONE_PREFIX, Router.path);
       });
+      const isEnglishDppRoute = computed(() => Router.path === '/zk/dpp/en'
+        || Router.path.startsWith('/zk/dpp/en/')
+        || Router.path === '/zk/dpp/verify');
+      const isEnterprise = computed(() => !!(App.Store.user && App.Store.user.role === 'ENTERPRISE'));
+      const isCommercial = computed(() => isEnterprise.value && entModeState.mode === 'commercial');
+
+      function syncCommercialBodyClass() {
+        document.body.classList.toggle('ent-commercial', isCommercial.value);
+      }
+      Vue.watch(isCommercial, syncCommercialBodyClass, { immediate: true });
+      Vue.watch(() => Router.query && Router.query.mode, (m) => {
+        if (String(m || '').toLowerCase() === 'commercial') App.setCommercialMode(true);
+        else if (String(m || '').toLowerCase() === 'research') App.setCommercialMode(false);
+      }, { immediate: true });
+
+      function toggleCommercialMode() {
+        const next = !isCommercial.value;
+        App.setCommercialMode(next);
+        App.notify.ok(next
+          ? '已切换至「生产工作台（纯净版）」：收敛为 6 个核心干活菜单，隐藏科研演示模块'
+          : '已切换至「全功能科研演示版」：已恢复完整菜单与科研演示视图');
+        if (next) {
+          const allowed = MENUS_ENTERPRISE_COMMERCIAL[0].items.map((x) => x.path);
+          if (!allowed.includes(Router.path)) App.go('/ent/overview');
+        }
+      }
 
       /* 链是否真的连上：以「有没有可用链顶」为准，不看 Store.chain 是否为空对象。
        * height 为 -1 表示 stats() 既没有内存链顶、也没能从库里回查到链顶，
@@ -654,11 +758,16 @@
         return !!c && Number(c.height) >= 0;
       });
 
-      const menus = computed(() => (App.Store.user ? (MENUS[App.Store.user.role] || []) : []));
+      const menus = computed(() => {
+        if (!App.Store.user) return [];
+        if (isCommercial.value) return MENUS_ENTERPRISE_COMMERCIAL;
+        return MENUS[App.Store.user.role] || [];
+      });
       const crumb = computed(() => {
         if (Router.path.startsWith('/explorer/block')) return ['公开', '区块详情'];
         if (Router.path.startsWith('/explorer/tx')) return ['公开', '交易详情'];
         if (Router.path.startsWith('/notice/')) return ['公开', '公告详情'];
+        if (Router.path.startsWith('/zk/dpp/')) return ['Public', 'ZK-DPP Verification'];
         return CRUMB[Router.path] || ['', Router.path];
       });
       const title = computed(() => (crumb.value[1] || '碳链通'));
@@ -720,7 +829,9 @@
        * 既不利于用户在多标签场景下辨识，也让浏览器历史记录无法区分页面。
        * 公开页只写页面名；业务页写成「页面名 · 碳链通」。 */
       Vue.watch(title, (t) => {
-        document.title = `${t} · 碳链通 CarbonChain Hub`;
+        document.title = isEnglishDppRoute.value
+          ? 'ZK-DPP Carbon Passport Verification · CarbonChain Hub'
+          : `${t} · 碳链通 CarbonChain Hub`;
       }, { immediate: true });
 
       async function refreshChain() {
@@ -757,6 +868,7 @@
         guard();
         refreshChain();
         syncMe();
+        syncDefaultUiModeFromHealth();
         chainTimer = setInterval(refreshChain, 30000);
         /* 投屏模式状态还原（刷新页面不丢）+ 导航搜索快捷键 */
         try { presenting.value = localStorage.getItem('cc_present') === '1'; } catch (e) { presenting.value = false; }
@@ -925,8 +1037,10 @@
           'aria-label': '回到顶部',
           onClick: () => window.scrollTo({ top: 0, behavior: 'smooth' }),
         }, '↑'),
-        /* 公开布局 */
-        isPublicRoute.value
+        /* 公开布局（纯英文 H5 ZK-DPP 核验页独立全屏渲染，不套中文顶栏） */
+        isEnglishDppRoute.value
+          ? h('div', {}, [h(view.value, viewProps())])
+          : isPublicRoute.value
           ? h('div', {}, [
             h('div', { class: 'topbar topbar-public', style: 'position:sticky' }, [
               /* 品牌区（Logo + 站名）可点：从任意公开页一键回主页 */
@@ -1006,6 +1120,20 @@
                   h('b', {}, crumb.value[1] || ''),
                 ]),
                 h('div', { class: 'topbar-right' }, [
+                  /* V2.0 企业端专属：一键切换「生产工作台（纯净版）」/「全功能科研演示版」 */
+                  isEnterprise.value
+                    ? h('button', {
+                      class: ['hh-mode-switch', !isCommercial.value && 'is-research'],
+                      title: isCommercial.value
+                        ? '当前：生产工作台（纯净版）· 点击切回全功能科研演示版'
+                        : '当前：全功能科研演示版 · 点击切换至 6 菜单生产工作台（纯净版）',
+                      'aria-label': isCommercial.value ? '切换至全功能科研演示版' : '切换至生产工作台纯净版',
+                      onClick: toggleCommercialMode,
+                    }, [
+                      h('span', { class: 'hh-mode-dot' }),
+                      isCommercial.value ? '生产工作台（纯净版）' : '全功能科研演示版',
+                    ])
+                    : null,
                   /* 全局实时通知中心（工作台顶栏 —— 覆盖企业/核查/监管/交易/管理全部角色） */
                   h(App.NoticeBell),
                   h('span', { class: 'chip live' }, [h('x-icon', { name: 'chain', size: 14 }), `链高度 ${App.Store.chain.height || '-'}`, snapInfo.value ? h('span', { class: 'snap-badge', style: 'background:rgba(244,63,94,.18);color:#fda4af;border-color:rgba(244,63,94,.35)', title: (snapInfo.value.error || '后端不可达') + ' —— 数据无法加载，且不会回放旧快照' }, snapInfo.value.text) : null]),
@@ -1112,7 +1240,7 @@
          * 它自己管显示/隐藏（默认收成一个圆钮），因此不遮挡现有页面内容。
          * 未登录时也显示 —— 顾问会明确说"需要登录才能查企业数据"，
          * 而不是整块消失让人以为功能不存在。 */
-        App.Copilot ? h(App.Copilot) : null,
+        !isEnglishDppRoute.value && App.Copilot ? h(App.Copilot) : null,
       ]);
     },
   });

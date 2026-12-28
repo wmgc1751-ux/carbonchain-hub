@@ -1,12 +1,14 @@
 /**
- * docIngest.js —— ADR-0007 电子单据智能取证抽取 + 原件哈希上链入账 MRV
+ * docIngest.js —— ADR-0007 / HP-V2-02 电子单据与多 Sheet 台账智能取证抽取 + 原件哈希上链入账 MRV
  * ==================================================================================
- * 核心设计（诚实口径 V1.0）：
+ * 核心设计（诚实口径 V2.0）：
  *   1. 原件 SHA-256 指纹锚定：对原始字节立即算 64 位 SHA-256，入账时以 FILE_ANCHOR 永久上链；
- *   2. 双态诚实抽取：支持文本/CSV/JSON 电子单据的确定性规则抽取（'deterministic-rule'）及
- *      可选在线文本 LLM 辅助抽取（'llm-text'，绝不虚标 'llm-multimodal'）；
- *      纯二进制图片扫描件的视觉 OCR 规划于 V2.0，当前如实提示边界且绝不编造数字；
- *   3. 强制双人复核门控：入账仅写入 activity_data.status = 'SUBMITTED'（data_origin = 'L2'），
+ *   2. 零重依赖多 Sheet `.xlsx` 原生解析：基于 Node 原生 `zlib` 解析 OOXML ZIP（上限 5 MB），
+ *      读取 `xl/sharedStrings.xml` 与 `xl/worksheets/sheet*.xml`，支持多 Sheet 批量识别与碳排预演；
+ *   3. 标准化合规 `ocrAdapter` 钩子：配置 `OCR_API_ENDPOINT` + `OCR_API_KEY`（或自定义适配器）即调用外部合规 OCR
+ *      并返回左右对照确认结构；未配置时诚实返回 `ocrAvailable: false` 与人工确认引导，绝不编造数字；
+ *   4. 双版本电网因子对齐：默认采用 `v2026.2-MEE47`（0.5306 tCO2/MWh），支持显式切换 `v2026.1`（0.5703）；
+ *   5. 强制双人复核门控：入账仅写入 activity_data.status = 'SUBMITTED'（data_origin = 'L2'），
  *      绝不绕过核查复核直接置 REVIEWED，且保护已复核记录不被覆盖。
  *
  * @module services/docIngest
@@ -14,11 +16,424 @@
 'use strict';
 
 const crypto = require('crypto');
+const zlib = require('zlib');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 const M = require('./methodology');
 
-const MAX_FILE_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MB 上限
+const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB 上限（HP-V2-02 支持多 Sheet .xlsx 批量导入）
+const MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 20 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 64;
+
+/** 可注入的外部合规 OCR 适配器（便于测试或企业私有化接入自定义 OCR 网关） */
+let customOcrAdapter = null;
+
+function setOcrAdapter(fn) {
+  customOcrAdapter = typeof fn === 'function' ? fn : null;
+}
+
+function getOcrStatus() {
+  const endpoint = String(process.env.OCR_API_ENDPOINT || '').trim();
+  const apiKey = String(process.env.OCR_API_KEY || '').trim();
+  const configured = !!(customOcrAdapter || (endpoint && apiKey));
+  return {
+    ocrAvailable: configured,
+    mode: customOcrAdapter ? 'custom-adapter' : (endpoint && apiKey ? 'http-env-adapter' : 'unconfigured'),
+    endpointConfigured: !!endpoint,
+  };
+}
+
+/**
+ * 标准化合规 OCR 适配器调用入口：
+ *   - 优先调用 setOcrAdapter 注入的适配器；
+ *   - 其次检查环境变量 OCR_API_ENDPOINT + OCR_API_KEY 发起标准 HTTP POST JSON 调用；
+ *   - 未配置时诚实返回 { ocrAvailable: false }，绝不伪造文本或数字。
+ */
+async function invokeOcrAdapter({ rawBuf, fileName, mimeType, sourceSha256 }) {
+  if (customOcrAdapter) {
+    const out = await customOcrAdapter({ rawBuf, fileName, mimeType, sourceSha256 });
+    return { ocrAvailable: true, provider: (out && out.provider) || 'custom-ocr-adapter', ...(out || {}) };
+  }
+  const endpoint = String(process.env.OCR_API_ENDPOINT || '').trim();
+  const apiKey = String(process.env.OCR_API_KEY || '').trim();
+  if (!endpoint || !apiKey) {
+    return {
+      ocrAvailable: false,
+      provider: null,
+      text: '',
+      fields: null,
+      guide: '当前环境未配置外部合规 OCR 引擎（未设置 OCR_API_ENDPOINT / OCR_API_KEY），系统绝不编造未识别数字；原件 SHA-256 指纹已生成，请对照原件人工确认后入账锚定。',
+    };
+  }
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      'X-API-Key': apiKey,
+    },
+    body: JSON.stringify({
+      fileName,
+      mimeType,
+      sourceSha256,
+      contentBase64: rawBuf.toString('base64'),
+    }),
+  });
+  if (!resp.ok) {
+    throw makeErr(`外部 OCR 服务返回 HTTP ${resp.status}`, 502);
+  }
+  const json = await resp.json();
+  return {
+    ocrAvailable: true,
+    provider: json.provider || endpoint,
+    text: String(json.text || json.contentText || ''),
+    blocks: Array.isArray(json.blocks) ? json.blocks : [],
+    fields: json.fields && typeof json.fields === 'object' ? json.fields : null,
+  };
+}
+
+/* ==================================================================================
+ * 原生零依赖 OOXML (.xlsx) ZIP 解压与多 Sheet XML 解析器（基于 Node 内置 zlib）
+ * ================================================================================== */
+
+function isXlsxFile(mimeType, fileName, rawBuf) {
+  const m = String(mimeType || '').toLowerCase();
+  const f = String(fileName || '').toLowerCase();
+  if (f.endsWith('.xlsx') || m.includes('spreadsheetml')) return true;
+  // ZIP 魔数 PK\x03\x04 且文件名不含其他明确非 xlsx 后缀
+  if (rawBuf && rawBuf.length >= 4 && rawBuf[0] === 0x50 && rawBuf[1] === 0x4b && rawBuf[2] === 0x03 && rawBuf[3] === 0x04) {
+    if (f.endsWith('.xlsx') || !/\.(zip|docx|pptx|jar|apk)$/i.test(f)) return true;
+  }
+  return false;
+}
+
+function xmlUnescape(s) {
+  return String(s || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&');
+}
+
+function extractZipEntries(buf) {
+  // 从尾部向前寻找 EOCD 签名 0x06054b50（最多回溯 65557 字节）
+  const minPos = Math.max(0, buf.length - 65557);
+  let eocdPos = -1;
+  for (let i = buf.length - 22; i >= minPos; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) throw makeErr('非法 .xlsx 文件：未找到 ZIP 结束目录签名', 400);
+
+  const entryCount = buf.readUInt16LE(eocdPos + 10);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+  if (entryCount > MAX_ZIP_ENTRIES) {
+    throw makeErr(`.xlsx 内部条目数 ${entryCount} 超出安全上限 ${MAX_ZIP_ENTRIES}`, 400);
+  }
+
+  const entries = new Map();
+  let pos = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let idx = 0; idx < entryCount && pos + 46 <= buf.length; idx++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    const name = buf.slice(pos + 46, pos + 46 + nameLen).toString('utf8');
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    // 仅解压解析所需的 XML/rels 条目，节省内存与 CPU
+    if (!/^(xl\/.*|\[Content_Types\]\.xml|_rels\/.*)$/i.test(name)) continue;
+    if (uncompSize > MAX_ZIP_ENTRY_BYTES) {
+      throw makeErr(`.xlsx 条目 ${name} 解压体积超出安全上限`, 413);
+    }
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      continue;
+    }
+    const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    const compSlice = buf.slice(dataStart, dataStart + compSize);
+
+    let dataBuf;
+    if (method === 0) {
+      dataBuf = compSlice;
+    } else if (method === 8) {
+      dataBuf = zlib.inflateRawSync(compSlice, { maxOutputLength: MAX_ZIP_ENTRY_BYTES });
+    } else {
+      continue;
+    }
+    totalUncompressed += dataBuf.length;
+    if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+      throw makeErr('.xlsx 解压总体积超出安全上限（20 MB）', 413);
+    }
+    entries.set(name, dataBuf.toString('utf8'));
+  }
+  return entries;
+}
+
+function parseSharedStringsXml(xml) {
+  if (!xml) return [];
+  const out = [];
+  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  let m;
+  while ((m = siRe.exec(xml)) !== null) {
+    const inner = m[1];
+    const parts = [];
+    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    let tm;
+    while ((tm = tRe.exec(inner)) !== null) {
+      parts.push(xmlUnescape(tm[1]));
+    }
+    out.push(parts.join(''));
+  }
+  return out;
+}
+
+function colRefToIndex(ref) {
+  const letters = String(ref || '').replace(/\d+/g, '').toUpperCase();
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return Math.max(0, col - 1);
+}
+
+function parseWorksheetXml(xml, sharedStrings) {
+  const rows = [];
+  if (!xml) return rows;
+  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  let rm;
+  while ((rm = rowRe.exec(xml)) !== null) {
+    const rowArr = [];
+    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    let cm;
+    let autoCol = 0;
+    while ((cm = cellRe.exec(rm[1])) !== null) {
+      const attrs = cm[1];
+      const body = cm[2];
+      const rMatch = attrs.match(/\br="([^"]+)"/);
+      const tMatch = attrs.match(/\bt="([^"]+)"/);
+      const colIdx = rMatch ? colRefToIndex(rMatch[1]) : autoCol;
+      autoCol = colIdx + 1;
+      const cellType = tMatch ? tMatch[1] : '';
+
+      let val = '';
+      if (cellType === 'inlineStr') {
+        const parts = [];
+        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        let tm;
+        while ((tm = tRe.exec(body)) !== null) parts.push(xmlUnescape(tm[1]));
+        val = parts.join('');
+      } else {
+        const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+        const raw = vMatch ? xmlUnescape(vMatch[1]) : '';
+        if (cellType === 's') {
+          const idx = Number(raw);
+          val = Number.isInteger(idx) && sharedStrings[idx] !== undefined ? sharedStrings[idx] : '';
+        } else {
+          val = raw;
+        }
+      }
+      while (rowArr.length < colIdx) rowArr.push('');
+      rowArr[colIdx] = String(val).trim();
+    }
+    if (rowArr.some((c) => c !== '')) rows.push(rowArr);
+  }
+  return rows;
+}
+
+function parseXlsxWorkbook(rawBuf) {
+  const entries = extractZipEntries(rawBuf);
+  const sharedStrings = parseSharedStringsXml(entries.get('xl/sharedStrings.xml'));
+  const wbXml = entries.get('xl/workbook.xml') || '';
+  const relsXml = entries.get('xl/_rels/workbook.xml.rels') || '';
+
+  const relMap = new Map();
+  const relRe = /<Relationship\b([^>]*)\/?>/g;
+  let relM;
+  while ((relM = relRe.exec(relsXml)) !== null) {
+    const a = relM[1];
+    const idM = a.match(/\bId="([^"]+)"/);
+    const tgtM = a.match(/\bTarget="([^"]+)"/);
+    if (idM && tgtM) {
+      const target = tgtM[1].replace(/^\/+/, '');
+      relMap.set(idM[1], target.startsWith('xl/') ? target : `xl/${target}`);
+    }
+  }
+
+  const sheetSpecs = [];
+  const shRe = /<sheet\b([^>]*)\/?>/g;
+  let shM;
+  let seq = 1;
+  while ((shM = shRe.exec(wbXml)) !== null) {
+    const a = shM[1];
+    const nameM = a.match(/\bname="([^"]+)"/);
+    const ridM = a.match(/\br:id="([^"]+)"/);
+    const path = (ridM && relMap.get(ridM[1])) || `xl/worksheets/sheet${seq}.xml`;
+    sheetSpecs.push({ index: seq, name: nameM ? xmlUnescape(nameM[1]) : `Sheet${seq}`, path });
+    seq++;
+  }
+
+  if (!sheetSpecs.length) {
+    for (const key of [...entries.keys()].sort()) {
+      if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(key)) {
+        sheetSpecs.push({ index: sheetSpecs.length + 1, name: `Sheet${sheetSpecs.length + 1}`, path: key });
+      }
+    }
+  }
+
+  return sheetSpecs.map((spec) => {
+    const rows = parseWorksheetXml(entries.get(spec.path), sharedStrings);
+    return { ...spec, rows };
+  });
+}
+
+function parseSheetRowsToItems(sheet, opts = {}) {
+  const rows = sheet.rows || [];
+  if (!rows.length) return { headers: [], items: [] };
+
+  // 查找表头行（优先包含“期间/年份/能源/品种/数量/消耗/电量”等关键字）
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(5, rows.length); i++) {
+    const joined = rows[i].join(' ');
+    if (/期间|月份|年度|能源|燃料|品种|排放源|数量|消耗|用电|单位/i.test(joined)) {
+      headerIdx = i;
+      break;
+    }
+  }
+  const headers = rows[headerIdx].map((h) => String(h || '').trim());
+  const findCol = (re) => headers.findIndex((h) => re.test(h));
+
+  const colPeriod = findCol(/核算期间|期间|账期|月份|period/i);
+  const colYear = findCol(/^年|年度|year/i);
+  const colMonth = findCol(/^月|月份|month/i);
+  const colSource = findCol(/排放源|燃料|能源|品种|类型|项目|source|fuel/i);
+  const colQty = findCol(/消耗量|用电量|数量|用量|活动数据|quantity|amount|数值/i);
+  const colUnit = findCol(/单位|unit/i);
+  const colRegion = findCol(/区域|电网|region/i);
+  const colVoucher = findCol(/凭证|单号|发票|voucher/i);
+  const colLab = findCol(/化验|质检|lab/i);
+  const colNcv = findCol(/热值|发热量|ncv/i);
+
+  const items = [];
+  const hasStructuredCols = colSource >= 0 && colQty >= 0;
+
+  if (hasStructuredCols) {
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const row = rows[r];
+      if (!row || !row.some((c) => c !== '')) continue;
+      const srcCell = String(row[colSource] || '').trim();
+      const qtyRawStr = String(row[colQty] || '').replace(/,/g, '').trim();
+      const rawVal = Number(qtyRawStr);
+      const unitCell = colUnit >= 0 ? String(row[colUnit] || '').trim() : '';
+      const regionCell = colRegion >= 0 ? String(row[colRegion] || '').trim() : '';
+
+      let periodStr = null;
+      if (colPeriod >= 0 && row[colPeriod]) {
+        const pi = parsePeriod(String(row[colPeriod]));
+        periodStr = pi ? pi.period : null;
+      } else if (colYear >= 0 && colMonth >= 0 && row[colYear] && row[colMonth]) {
+        const yy = Number(row[colYear]);
+        const mm = Number(row[colMonth]);
+        if (yy >= 2000 && yy <= 2099 && mm >= 1 && mm <= 12) {
+          periodStr = `${yy}-${String(mm).padStart(2, '0')}`;
+        }
+      }
+
+      const srcInfo = detectSourceAndFactor(`${srcCell} ${regionCell} ${unitCell}`, opts);
+      const gaps = [];
+      if (!periodStr) gaps.push('缺少合法核算期间(YYYY-MM)');
+      if (!srcInfo) gaps.push(`未识别排放源「${srcCell}」`);
+      if (!Number.isFinite(rawVal) || rawVal <= 0) gaps.push(`活动数据量非法「${qtyRawStr}」`);
+
+      let norm = { value: null, unit: unitCell || (srcInfo ? srcInfo.targetUnit : '') };
+      let estimatedEmissionTco2 = null;
+      let formula = null;
+      if (srcInfo && Number.isFinite(rawVal) && rawVal > 0) {
+        norm = normalizeQuantity(rawVal, unitCell || srcInfo.targetUnit, srcInfo.targetUnit);
+        estimatedEmissionTco2 = Number((norm.value * srcInfo.ef).toFixed(4));
+        formula = `${norm.value} ${norm.unit} × ${srcInfo.ef} tCO2/${srcInfo.targetUnit} = ${estimatedEmissionTco2} tCO2e`;
+      }
+
+      items.push({
+        sheetName: sheet.name,
+        rowIndex: r + 1,
+        period: periodStr,
+        sourceType: srcInfo ? srcInfo.sourceType : null,
+        code: srcInfo ? srcInfo.code : null,
+        factorName: srcInfo ? srcInfo.factorName : srcCell,
+        factorVersion: srcInfo ? srcInfo.factorVersion : null,
+        activityValue: Number.isFinite(rawVal) ? rawVal : null,
+        unit: unitCell || (srcInfo ? srcInfo.targetUnit : null),
+        normalizedValue: norm.value,
+        normalizedUnit: norm.unit || null,
+        ef: srcInfo ? srcInfo.ef : null,
+        factorSource: srcInfo ? srcInfo.factorSource : null,
+        estimatedEmissionTco2,
+        formula,
+        voucherNo: colVoucher >= 0 && row[colVoucher] ? String(row[colVoucher]).slice(0, 60) : null,
+        labReportNo: colLab >= 0 && row[colLab] ? String(row[colLab]).slice(0, 60) : null,
+        measuredNcv: colNcv >= 0 && Number(row[colNcv]) > 0 ? Number(row[colNcv]) : null,
+        qualityTier: gaps.length === 0 ? 'Q2' : 'Q3',
+        valid: gaps.length === 0,
+        gaps,
+      });
+    }
+  } else {
+    // 非标准列结构（例如键值对表单 Sheet）：拼接为文本走确定性单据抽取
+    const flatText = rows.map((r) => r.join(' ')).join('\n');
+    const periodInfo = parsePeriod(flatText);
+    const srcInfo = detectSourceAndFactor(flatText, opts);
+    const qtyInfo = parseQuantity(flatText, srcInfo ? srcInfo.targetUnit : null);
+    const meta = extractMetadata(flatText);
+    const gaps = [];
+    if (!periodInfo) gaps.push('未识别核算期间');
+    if (!srcInfo) gaps.push('未识别排放源');
+    if (!qtyInfo) gaps.push('未识别活动数据量');
+    const estimatedEmissionTco2 = (srcInfo && qtyInfo && qtyInfo.normalizedValue > 0)
+      ? Number((qtyInfo.normalizedValue * srcInfo.ef).toFixed(4))
+      : null;
+    items.push({
+      sheetName: sheet.name,
+      rowIndex: 1,
+      period: periodInfo ? periodInfo.period : null,
+      sourceType: srcInfo ? srcInfo.sourceType : null,
+      code: srcInfo ? srcInfo.code : null,
+      factorName: srcInfo ? srcInfo.factorName : null,
+      factorVersion: srcInfo ? srcInfo.factorVersion : null,
+      activityValue: qtyInfo ? qtyInfo.rawVal : null,
+      unit: qtyInfo ? qtyInfo.rawUnit : null,
+      normalizedValue: qtyInfo ? qtyInfo.normalizedValue : null,
+      normalizedUnit: qtyInfo ? qtyInfo.normalizedUnit : null,
+      ef: srcInfo ? srcInfo.ef : null,
+      factorSource: srcInfo ? srcInfo.factorSource : null,
+      estimatedEmissionTco2,
+      formula: estimatedEmissionTco2 !== null
+        ? `${qtyInfo.normalizedValue} ${qtyInfo.normalizedUnit} × ${srcInfo.ef} tCO2/${srcInfo.targetUnit} = ${estimatedEmissionTco2} tCO2e`
+        : null,
+      voucherNo: meta.voucherNo,
+      labReportNo: meta.labReportNo,
+      measuredNcv: meta.measuredNcv,
+      qualityTier: gaps.length === 0 ? 'Q2' : 'Q3',
+      valid: gaps.length === 0,
+      gaps,
+    });
+  }
+
+  return { headers, items };
+}
 
 const SAMPLE_DOCUMENTS = [
   {
@@ -118,54 +533,52 @@ function parsePeriod(text) {
   return null;
 }
 
-function detectSourceAndFactor(text) {
+function detectSourceAndFactor(text, opts = {}) {
   const t = text;
-  if (/电费|用电量|购入电力|有功电量|电网|kwh|mwh/i.test(t)) {
+  const factorVersion = opts.factorVersion || M.DEFAULT_FACTOR_VERSION_NEW;
+  if (/电费|用电量|购入电力|有功电量|电网|外购电|电力|power|kwh|mwh/i.test(t)) {
     const regionMatch = t.match(/(华北|东北|华东|华中|西北|南方|西南)/);
     const region = regionMatch ? regionMatch[1] : null;
-    const gridInfo = region && M.REGION_GRID_FACTOR[region] ? M.REGION_GRID_FACTOR[region] : null;
-    const ef = gridInfo ? gridInfo.ef : M.FUEL_FACTORS.POWER.directEf;
-    const factorSource = gridInfo
-      ? `生态环境部《2022年电力二氧化碳排放因子》${region}区域电网（${ef} tCO2/MWh）`
-      : M.FUEL_FACTORS.POWER.src;
+    const fac = M.getFactor('POWER', { region, factorVersion });
     return {
       sourceType: 'ELECTRICITY',
       dbSourceType: 'INDIRECT',
       code: 'POWER',
-      factorName: region ? `外购电力（${region}电网）` : '外购电力（全国均值）',
-      ef,
+      factorName: region ? `外购电力（${region}电网）` : `外购电力（全国均值·${fac.factorVersion}）`,
+      factorVersion: fac.factorVersion,
+      ef: fac.ef,
       targetUnit: 'MWh',
-      factorSource,
+      factorSource: fac.source,
       region,
     };
   }
-  if (/天然气|燃气|气量/i.test(t)) {
+  if (/天然气|燃气|气量|\bgas\b/i.test(t)) {
     const f = M.FUEL_FACTORS.GAS;
     const ef = Number((f.ncv / 1000 * f.cc * f.of * M.C_TO_CO2).toFixed(6));
-    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'GAS', factorName: '天然气', ef, targetUnit: '万m³', factorSource: f.src, region: null };
+    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'GAS', factorName: '天然气', factorVersion, ef, targetUnit: '万m³', factorSource: f.src, region: null };
   }
-  if (/柴油/i.test(t)) {
+  if (/柴油|\bdiesel\b/i.test(t)) {
     const f = M.FUEL_FACTORS.DIESEL;
     const ef = Number((f.ncv / 1000 * f.cc * f.of * M.C_TO_CO2).toFixed(6));
-    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'DIESEL', factorName: '柴油', ef, targetUnit: 't', factorSource: f.src, region: null };
+    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'DIESEL', factorName: '柴油', factorVersion, ef, targetUnit: 't', factorSource: f.src, region: null };
   }
-  if (/焦炭/i.test(t)) {
+  if (/焦炭|\bcoke\b/i.test(t)) {
     const f = M.FUEL_FACTORS.COKE;
     const ef = Number((f.ncv / 1000 * f.cc * f.of * M.C_TO_CO2).toFixed(6));
-    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'COKE', factorName: '焦炭', ef, targetUnit: 't', factorSource: f.src, region: null };
+    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'COKE', factorName: '焦炭', factorVersion, ef, targetUnit: 't', factorSource: f.src, region: null };
   }
-  if (/原煤|烟煤|燃煤|褐煤|无烟煤|煤耗/i.test(t)) {
+  if (/原煤|烟煤|燃煤|褐煤|无烟煤|煤耗|\bcoal\b/i.test(t)) {
     const f = M.FUEL_FACTORS.COAL;
     const ef = Number((f.ncv / 1000 * f.cc * f.of * M.C_TO_CO2).toFixed(6));
-    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'COAL', factorName: '原煤/烟煤', ef, targetUnit: 't', factorSource: f.src, region: null };
+    return { sourceType: 'FUEL', dbSourceType: 'FUEL', code: 'COAL', factorName: '原煤/烟煤', factorVersion, ef, targetUnit: 't', factorSource: f.src, region: null };
   }
-  if (/热力|蒸汽/i.test(t)) {
+  if (/热力|蒸汽|\bheat\b/i.test(t)) {
     const f = M.FUEL_FACTORS.HEAT;
-    return { sourceType: 'HEAT', dbSourceType: 'INDIRECT', code: 'HEAT', factorName: '外购热力', ef: f.directEf, targetUnit: 'GJ', factorSource: f.src, region: null };
+    return { sourceType: 'HEAT', dbSourceType: 'INDIRECT', code: 'HEAT', factorName: '外购热力', factorVersion, ef: f.directEf, targetUnit: 'GJ', factorSource: f.src, region: null };
   }
-  if (/熟料|水泥/i.test(t)) {
+  if (/熟料|水泥|cement_clinker/i.test(t)) {
     const f = M.PROCESS_FACTORS.CEMENT_CLINKER;
-    return { sourceType: 'PROCESS', dbSourceType: 'PROCESS', code: 'CEMENT_CLINKER', factorName: f.cn, ef: f.ef, targetUnit: 't 熟料', factorSource: f.src, region: null };
+    return { sourceType: 'PROCESS', dbSourceType: 'PROCESS', code: 'CEMENT_CLINKER', factorName: f.cn, factorVersion, ef: f.ef, targetUnit: 't 熟料', factorSource: f.src, region: null };
   }
   return null;
 }
@@ -242,11 +655,12 @@ function collectEvidenceSnippets(text) {
 }
 
 /**
- * 解析单据并计算原件 SHA-256 指纹 + 正向预演碳排（纯计算，不落库）。
+ * 解析单据 / 多 Sheet `.xlsx` 台账并计算原件 SHA-256 指纹 + 正向预演碳排（纯计算，不落库）。
  */
 async function parseDocument(p = {}) {
   const fileName = String(p.fileName || 'uploaded-document.txt').trim().slice(0, 120);
   const mimeType = String(p.mimeType || 'text/plain').trim().slice(0, 80);
+  const factorVersion = p.factorVersion || M.DEFAULT_FACTOR_VERSION_NEW;
   const hasBase64 = typeof p.contentBase64 === 'string' && p.contentBase64.trim().length > 0;
   const hasText = typeof p.contentText === 'string' && p.contentText.trim().length > 0;
   if (!hasBase64 && !hasText) {
@@ -259,11 +673,92 @@ async function parseDocument(p = {}) {
 
   if (!rawBuf.length) throw makeErr('单据内容为空', 400);
   if (rawBuf.length > MAX_FILE_BYTES) {
-    throw makeErr(`单据体积 ${(rawBuf.length / 1024 / 1024).toFixed(2)} MB 超出 1.5 MB 上限`, 413);
+    throw makeErr(`单据体积 ${(rawBuf.length / 1024 / 1024).toFixed(2)} MB 超出 5 MB 上限`, 413);
   }
 
   const sourceSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
   const fileBytes = rawBuf.length;
+
+  /* 分支 A：原生零重依赖多 Sheet `.xlsx` 解析（HP-V2-02） */
+  if (hasBase64 && isXlsxFile(mimeType, fileName, rawBuf)) {
+    const rawSheets = parseXlsxWorkbook(rawBuf);
+    const targetSheetName = p.sheetName ? String(p.sheetName).trim() : null;
+    const targetSheetIndex = p.sheetIndex ? Number(p.sheetIndex) : null;
+
+    const sheetsSummary = [];
+    const batchItems = [];
+    for (const sh of rawSheets) {
+      const parsed = parseSheetRowsToItems(sh, { factorVersion });
+      const selected = (!targetSheetName && !targetSheetIndex)
+        || (targetSheetName && sh.name === targetSheetName)
+        || (targetSheetIndex && sh.index === targetSheetIndex);
+      sheetsSummary.push({
+        index: sh.index,
+        name: sh.name,
+        rowCount: sh.rows.length,
+        headers: parsed.headers,
+        itemCount: parsed.items.length,
+        validCount: parsed.items.filter((x) => x.valid).length,
+        selected,
+        previewRows: sh.rows.slice(0, 6),
+      });
+      if (selected) {
+        for (const it of parsed.items) batchItems.push(it);
+      }
+    }
+
+    const validItems = batchItems.filter((x) => x.valid);
+    const primary = validItems[0] || batchItems[0] || null;
+    const totalEstimatedTco2 = Number(
+      validItems.reduce((s, x) => s + (Number(x.estimatedEmissionTco2) || 0), 0).toFixed(4)
+    );
+    const gaps = [];
+    if (!rawSheets.length) gaps.push('未在 .xlsx 工作簿中找到任何工作表');
+    if (!batchItems.length) gaps.push('选中工作表未解析到可入账活动数据行');
+    const invalidCount = batchItems.length - validItems.length;
+    const warnings = invalidCount > 0
+      ? [`共解析 ${batchItems.length} 条记录，其中 ${invalidCount} 条存在字段缺口（已逐行标出，入账时可跳过或人工修正）`]
+      : [];
+
+    return {
+      fileName,
+      fileBytes,
+      sourceSha256,
+      extractorMode: 'xlsx-ooxml-native',
+      factorVersion,
+      ocrAvailable: getOcrStatus().ocrAvailable,
+      confidence: validItems.length > 0 ? 0.95 : 0.3,
+      isWorkbook: true,
+      sheetCount: rawSheets.length,
+      sheets: sheetsSummary,
+      batchSummary: {
+        totalRows: batchItems.length,
+        validRows: validItems.length,
+        invalidRows: invalidCount,
+        totalEstimatedEmissionTco2: totalEstimatedTco2,
+      },
+      batchItems,
+      /* 向下兼容单条字段：取首条有效记录填充 */
+      period: primary ? primary.period : null,
+      sourceType: primary ? primary.sourceType : null,
+      code: primary ? primary.code : null,
+      factorName: primary ? primary.factorName : null,
+      activityValue: primary ? primary.activityValue : null,
+      unit: primary ? primary.unit : null,
+      normalizedValue: primary ? primary.normalizedValue : null,
+      normalizedUnit: primary ? primary.normalizedUnit : null,
+      qualityTier: validItems.length > 0 ? 'Q2' : 'Q3',
+      estimatedEmissionTco2: totalEstimatedTco2 || (primary ? primary.estimatedEmissionTco2 : null),
+      formula: primary ? primary.formula : null,
+      factorSource: primary ? primary.factorSource : null,
+      voucherNo: primary ? primary.voucherNo : null,
+      labReportNo: primary ? primary.labReportNo : null,
+      measuredNcv: primary ? primary.measuredNcv : null,
+      evidenceSnippets: sheetsSummary.map((s) => `[Sheet:${s.name}] 表头: ${s.headers.join(' / ')} (${s.validCount}/${s.itemCount} 有效)`),
+      gaps,
+      warnings,
+    };
+  }
 
   let text = hasText ? p.contentText : '';
   if (!text && isLikelyTextMime(mimeType, fileName)) {
@@ -273,40 +768,63 @@ async function parseDocument(p = {}) {
   const gaps = [];
   const warnings = [];
   let extractorMode = 'deterministic-rule';
+  let ocrResult = null;
 
-  // 纯二进制（图像/扫描 PDF）无可读文本层：诚实披露 V1.0 能力边界，绝不伪造解析字段
+  /* 分支 B：纯二进制（图像/扫描 PDF）无可读文本层 → 调用合规 ocrAdapter 钩子 */
   if (!text.trim()) {
-    gaps.push('当前版本支持文本/CSV/JSON 电子单据抽取，图片扫描件视觉 OCR 规划于 V2.0');
-    warnings.push('系统绝不编造未识别的活动数据；原件 SHA-256 指纹已生成，可随手工核对数值一并上链锚定');
-    return {
-      fileName,
-      fileBytes,
-      sourceSha256,
-      extractorMode,
-      confidence: 0,
-      period: null,
-      sourceType: null,
-      code: null,
-      factorName: null,
-      activityValue: null,
-      unit: null,
-      normalizedValue: null,
-      normalizedUnit: null,
-      qualityTier: 'Q4',
-      estimatedEmissionTco2: null,
-      formula: null,
-      factorSource: null,
-      voucherNo: null,
-      labReportNo: null,
-      measuredNcv: null,
-      evidenceSnippets: [],
-      gaps,
-      warnings,
+    const ocrOut = await invokeOcrAdapter({ rawBuf, fileName, mimeType, sourceSha256 });
+    if (!ocrOut.ocrAvailable) {
+      gaps.push('当前文件为二进制图片/扫描件，且环境未配置合规 OCR 服务（OCR_API_ENDPOINT / OCR_API_KEY）');
+      warnings.push(ocrOut.guide);
+      return {
+        fileName,
+        fileBytes,
+        sourceSha256,
+        extractorMode,
+        factorVersion,
+        ocrAvailable: false,
+        ocrGuide: ocrOut.guide,
+        sideBySideConfirm: {
+          requiresManualEntry: true,
+          fileName,
+          mimeType,
+          sourceSha256,
+          extractedFields: {},
+        },
+        confidence: 0,
+        period: null,
+        sourceType: null,
+        code: null,
+        factorName: null,
+        activityValue: null,
+        unit: null,
+        normalizedValue: null,
+        normalizedUnit: null,
+        qualityTier: 'Q4',
+        estimatedEmissionTco2: null,
+        formula: null,
+        factorSource: null,
+        voucherNo: null,
+        labReportNo: null,
+        measuredNcv: null,
+        evidenceSnippets: [],
+        gaps,
+        warnings,
+      };
+    }
+    extractorMode = 'ocr-adapter';
+    text = String(ocrOut.text || '');
+    ocrResult = {
+      provider: ocrOut.provider,
+      blocksCount: Array.isArray(ocrOut.blocks) ? ocrOut.blocks.length : 0,
+      rawFields: ocrOut.fields || null,
+      reviewRequired: true,
     };
+    warnings.push('已通过合规 OCR 适配器提取单据文本，请务必进行左右对照人工核对后再确认入账');
   }
 
   const periodInfo = parsePeriod(text);
-  const srcInfo = detectSourceAndFactor(text);
+  const srcInfo = detectSourceAndFactor(text, { factorVersion });
   const qtyInfo = parseQuantity(text, srcInfo ? srcInfo.targetUnit : null);
   const meta = extractMetadata(text);
   const evidenceSnippets = collectEvidenceSnippets(text);
@@ -332,6 +850,27 @@ async function parseDocument(p = {}) {
     fileBytes,
     sourceSha256,
     extractorMode,
+    factorVersion: (srcInfo && srcInfo.factorVersion) || factorVersion,
+    ocrAvailable: getOcrStatus().ocrAvailable,
+    ocrResult,
+    sideBySideConfirm: ocrResult ? {
+      requiresManualEntry: false,
+      reviewRequired: true,
+      fileName,
+      mimeType,
+      sourceSha256,
+      ocrTextPreview: text.slice(0, 1200),
+      extractedFields: {
+        period: periodInfo ? periodInfo.period : null,
+        code: srcInfo ? srcInfo.code : null,
+        activityValue: qtyInfo ? qtyInfo.rawVal : null,
+        unit: qtyInfo ? qtyInfo.rawUnit : null,
+        normalizedValue: qtyInfo ? qtyInfo.normalizedValue : null,
+        normalizedUnit: qtyInfo ? qtyInfo.normalizedUnit : null,
+        voucherNo: meta.voucherNo,
+        labReportNo: meta.labReportNo,
+      },
+    } : null,
     confidence,
     period: periodInfo ? periodInfo.period : null,
     sourceType: srcInfo ? srcInfo.sourceType : null,
@@ -484,7 +1023,10 @@ async function commitDocumentToMrv(p = {}) {
 
 module.exports = {
   MAX_FILE_BYTES,
+  getOcrStatus,
+  setOcrAdapter,
   getSampleDocuments,
+  parseXlsxWorkbook,
   parseDocument,
   commitDocumentToMrv,
 };

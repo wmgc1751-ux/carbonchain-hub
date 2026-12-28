@@ -139,7 +139,7 @@
              * 理由：这一页讲的全是"可验证"，如果连"数据本身是真是假"
              * 都含糊其辞，后面的技术主张就没有立足点。
              * 声明内容**来自服务端实时计算**（/api/zk/data-truth），不是写死的文案。 */
-            truth.value ? h('div', { class: 'zk-bad', style: 'margin-bottom:16px' }, [
+            truth.value ? h('div', { class: 'zk-bad research-only', style: 'margin-bottom:16px' }, [
               h('div', { style: 'font-weight:600;margin-bottom:6px;color:var(--tx-0)' },
                 '数据真实性声明（本页必须先说清这一点）'),
               h('p', { style: 'margin:4px 0' }, truth.value.verdict),
@@ -365,7 +365,7 @@
       const year = ref(new Date().getFullYear());
       const list = ref([]);
       const busy = ref(false);
-      const tab = ref('commit');
+      const tab = ref((App.isCommercialMode && App.isCommercialMode()) ? 'dpp' : 'commit');
       /* ── ZK-DPP 零知识产品碳护照状态 ── */
       const userRole = computed(() => (App.Store.user && App.Store.user.role) || '');
       const canIssueDpp = computed(() => ['ENTERPRISE', 'VERIFIER', 'REGULATOR'].includes(userRole.value));
@@ -434,6 +434,21 @@
           App.notify.ok(dppVerify.value.proofValid && dppVerify.value.chainAnchored ? '公开免登录验真通过' : '验真发现异常');
         } catch (e) { App.notify.err(e.message); }
         finally { dppBusy.value = false; }
+      }
+
+      function buildBuyerEnUrl(dppId) {
+        const base = `${location.origin}${location.pathname}`;
+        return `${base}#/zk/dpp/en/${encodeURIComponent(dppId)}`;
+      }
+      function copyBuyerEnLink(dppId) {
+        if (!dppId) return;
+        const url = buildBuyerEnUrl(dppId);
+        App.copyText(url);
+        App.notify.ok('已复制欧盟买方英文验真链接（免登录 H5，可直接附于报价单或二维码）');
+      }
+      function openBuyerEnLink(dppId) {
+        if (!dppId) return;
+        window.open(buildBuyerEnUrl(dppId), '_blank', 'noopener');
       }
       const created = ref(null);       // 刚生成的承诺（含见证）
       const disclosed = ref(null);
@@ -543,7 +558,7 @@
         finally { busy.value = false; }
       }
 
-      onMounted(async () => { await picker.loadEnts(); await load(); });
+      onMounted(async () => { await picker.loadEnts(); await load(); await loadDppList(); });
 
       return () => h('x-page', {
         title: '隐私承诺工作台',
@@ -551,8 +566,10 @@
       }, {
         /* zk 双入口合并后，原理演示页（/zk）从这里进入（2026-10-30） */
         actions: () => [entSelect(picker),
-          h('button', { class: 'btn sm', onClick: () => App.go('/zk'), title: '零知识碳核算原理演示（监管视角）' }, '原理演示 ↗'),
-          h('button', { class: 'btn sm', onClick: load }, '刷新')],
+          !(App.isCommercialMode && App.isCommercialMode())
+            ? h('button', { class: 'btn sm', onClick: () => App.go('/zk'), title: '零知识碳核算原理演示（监管视角）' }, '原理演示 ↗')
+            : null,
+          h('button', { class: 'btn sm', onClick: () => { load(); loadDppList(); } }, '刷新')],
         default: () => {
           const tabs = h('div', { class: 'zk-tabs' }, [
             ['dpp', `ZK-DPP 零知识碳护照（${dppList.value.length}）`],
@@ -600,7 +617,7 @@
                     h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
                       h('button', { class: 'btn sm primary', disabled: dppBusy.value, onClick: issueDpp },
                         dppBusy.value ? '正在生成零知识证明并上链…' : '签发 ZK-DPP 碳护照并锚定权威链'),
-                      h('span', { class: 'tiny dim' }, '使用 Pedersen 承诺 + 32-bit 范围证明，链上绝不落原始单耗与盲化因子'),
+                      h('span', { class: 'tiny dim' }, '使用 Pedersen 承诺 + Bulletproofs v2 IPA (SM3) 范围证明，链上绝不落原始单耗与盲化因子'),
                     ]),
                   ]),
                 })
@@ -635,8 +652,11 @@
                   ]),
                   h('div', { class: 'flex gap-8 wrap mt-8' }, [
                     h('button', { class: 'btn sm primary', disabled: dppBusy.value, onClick: () => verifyDppNow(cur.dppId) }, '公开免登录立即验真'),
-                    h('button', { class: 'btn sm', onClick: () => App.copyText(cur.verifyCode || ('CCH:DPP:' + cur.dppId)) }, '复制验真码'),
-                    cur.chain && cur.chain.txId && h('button', { class: 'btn sm ghost', onClick: () => App.go('/explorer/tx/' + cur.chain.txId) }, '查链上存证 ↗'),
+                    h('button', { class: 'btn sm', onClick: () => copyBuyerEnLink(cur.dppId) }, '生成欧盟买方英文验真链接'),
+                    h('button', { class: 'btn sm ghost', onClick: () => openBuyerEnLink(cur.dppId) }, '打开英文 H5 验真页 ↗'),
+                    h('button', { class: 'btn sm ghost', onClick: () => App.copyText(cur.verifyCode || ('CCH:DPP:' + cur.dppId)) }, '复制验真码'),
+                    !(App.isCommercialMode && App.isCommercialMode()) && cur.chain && cur.chain.txId
+                      && h('button', { class: 'btn sm ghost', onClick: () => App.go('/explorer/tx/' + cur.chain.txId) }, '查链上存证 ↗'),
                   ]),
                   vr && h('div', { class: (vr.proofValid && vr.chainAnchored) ? 'zk-ok mt-8' : 'zk-bad mt-8' }, [
                     h('b', {}, (vr.proofValid && vr.chainAnchored) ? '✓ 公开免登录实时验真通过' : '✕ 核验异常'),
@@ -668,10 +688,17 @@
                   'col-quantityTon': ({ row }) => h('span', { class: 'hh-num' }, num(row.quantityTon, 2)),
                   'col-thresholdOk': ({ row }) => h('span', { class: ['hh-badge', row.thresholdOk ? 'hh-badge--ok' : 'hh-badge--tamper'] }, row.thresholdOk ? '达标' : '超标'),
                   'col-block': ({ row }) => h('span', { class: 'hh-num' }, `#${(row.chain && row.chain.blockIndex) ?? '—'}`),
-                  'col-ops': ({ row }) => h('button', {
-                    class: 'btn sm',
-                    onClick: () => { dppCurrent.value = row; verifyDppNow(row.dppId); },
-                  }, '查看并验真'),
+                  'col-ops': ({ row }) => h('div', { class: 'flex gap-6 wrap' }, [
+                    h('button', {
+                      class: 'btn sm',
+                      onClick: () => { dppCurrent.value = row; verifyDppNow(row.dppId); },
+                    }, '查看验真'),
+                    h('button', {
+                      class: 'btn sm ghost',
+                      title: '复制免登录英文 H5 买方核验链接',
+                      onClick: () => copyBuyerEnLink(row.dppId),
+                    }, '英文验真链接'),
+                  ]),
                 }),
               }),
             ]);
@@ -1080,7 +1107,221 @@
     },
   });
 
+  /* ==================================================================
+   * 4. 纯英文免登录 H5 版 ZK-DPP 欧盟买方核验页（HP-V2-03）
+   *    路由：/#/zk/dpp/en/:id  |  /#/zk/dpp/en  |  /#/zk/dpp/verify?lang=en
+   * ================================================================== */
+  const PageZkDppEn = defineComponent({
+    name: 'page-zk-dpp-en',
+    props: { id: { type: String, default: '' } },
+    setup(props) {
+      const initialId = () => {
+        const q = (App.Router && App.Router.query) || {};
+        return String(props.id || q.id || q.dppId || q.code || '').replace(/^CCH:DPP:/i, '').trim();
+      };
+      const inputId = ref(initialId());
+      const result = ref(null);
+      const loading = ref(false);
+      const errorMsg = ref('');
+      const verifyMs = ref(null);
+      const verifiedAt = ref('');
+
+      async function runVerify(target) {
+        const clean = String(target !== undefined ? target : inputId.value || '').replace(/^CCH:DPP:/i, '').trim();
+        if (!clean) {
+          errorMsg.value = 'Please enter a ZK-DPP Passport ID (e.g. DPP2026...) or scan code.';
+          return;
+        }
+        inputId.value = clean;
+        loading.value = true;
+        errorMsg.value = '';
+        const t0 = performance.now();
+        try {
+          const r = await App.API.request('GET', '/zk/dpp/verify/' + encodeURIComponent(clean), null, { noAuth: true });
+          result.value = r;
+          verifyMs.value = Math.max(1, Math.round(performance.now() - t0));
+          verifiedAt.value = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+        } catch (e) {
+          result.value = null;
+          errorMsg.value = (e && e.message) ? String(e.message) : 'Passport record not found or verification failed.';
+        } finally {
+          loading.value = false;
+        }
+      }
+
+      onMounted(() => {
+        const id = initialId();
+        if (id) runVerify(id);
+      });
+
+      return () => {
+        const r = result.value;
+        const okAll = !!(r && r.proofValid && r.chainAnchored && r.thresholdOk);
+        const cryptoOk = !!(r && r.proofValid && r.chainAnchored);
+        const ch = (r && r.chain) || {};
+        const fmtNum = (v, d = 3) => (v === null || v === undefined || !isFinite(Number(v))) ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+        return h('div', { class: 'dpp-en-shell' }, [
+          h('div', { class: 'dpp-en-wrap' }, [
+            /* Minimal international header */
+            h('header', { class: 'dpp-en-nav' }, [
+              h('div', { class: 'dpp-en-brand' }, [
+                h('div', {}, [
+                  h('strong', {}, 'HANHAI · CARBONCHAIN HUB'),
+                  h('span', {}, 'Digital Product Carbon Passport · Public Buyer Verification'),
+                ]),
+              ]),
+              h('span', { class: 'dpp-en-tag' }, 'EU CBAM / ZK-DPP'),
+            ]),
+
+            /* Lookup bar */
+            h('div', { class: 'dpp-en-card', style: 'padding:16px 20px' }, [
+              h('div', { class: 'dpp-en-lbl', style: 'margin-bottom:8px' }, 'Verify Digital Product Carbon Passport (No Login Required)'),
+              h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' }, [
+                h('input', {
+                  class: 'dpp-en-input dpp-en-mono',
+                  placeholder: 'Enter Passport ID (e.g. DPP2026...) or CCH:DPP:<id>',
+                  value: inputId.value,
+                  onInput: (e) => { inputId.value = e.target.value; },
+                  onKeydown: (e) => { if (e.key === 'Enter') runVerify(); },
+                }),
+                h('button', {
+                  class: 'dpp-en-btn',
+                  disabled: loading.value,
+                  onClick: () => runVerify(),
+                }, loading.value ? 'Verifying…' : 'Verify Passport'),
+              ]),
+              errorMsg.value ? h('div', {
+                style: 'margin-top:12px;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px',
+              }, errorMsg.value) : null,
+            ]),
+
+            /* Verified Passport Card */
+            r ? h('div', { class: 'dpp-en-card' }, [
+              h('div', { class: ['dpp-en-status', !okAll && 'is-fail'] }, [
+                h('div', { class: 'dpp-en-status-title' }, [
+                  h('span', {}, okAll ? '✓' : '✕'),
+                  h('span', {}, okAll
+                    ? 'CRYPTOGRAPHICALLY VERIFIED · EU THRESHOLD COMPLIANT'
+                    : (cryptoOk ? 'PROOF VALID · EXCEEDS THRESHOLD' : 'VERIFICATION ALERT')),
+                ]),
+                h('span', { class: 'dpp-en-mono', style: 'font-size:12px;color:#475569' },
+                  r.verifyCode || ('CCH:DPP:' + r.dppId)),
+              ]),
+
+              /* Carbon Intensity Compliance Band */
+              h('div', { class: 'dpp-en-band' }, [
+                h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap' }, [
+                  h('span', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Carbon Intensity Compliance Band (Zero-Knowledge Range)'),
+                  h('span', {
+                    class: 'dpp-en-mono',
+                    style: `font-size:14px;font-weight:700;color:${r.thresholdOk ? '#047857' : '#b91c1c'}`,
+                  }, r.thresholdOk
+                    ? `COMPLIANT · Embedded SEE ≤ ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t`
+                    : `NON-COMPLIANT · > ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t`),
+                ]),
+                h('div', { class: 'dpp-en-bar' }, [
+                  h('div', {
+                    class: ['dpp-en-bar-fill', !r.thresholdOk && 'is-fail'],
+                    style: r.thresholdOk ? 'width:76%' : 'width:100%',
+                  }),
+                ]),
+                h('div', { style: 'display:flex;justify-content:space-between;font-size:11.5px;color:#64748b' }, [
+                  h('span', {}, '0.000 tCO₂e/t'),
+                  h('span', {}, 'Actual factory unit consumption is cryptographically concealed'),
+                  h('span', { class: 'dpp-en-mono' }, `Benchmark: ${fmtNum(r.thresholdIntensity, 3)}`),
+                ]),
+              ]),
+
+              /* Core Metadata Grid */
+              h('div', { class: 'dpp-en-grid' }, [
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Product & CN Code'),
+                  h('div', { class: 'dpp-en-val' }, `${r.productName || 'Industrial Product'} · CN ${r.cnCode || '—'}`),
+                ]),
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Export Batch & Net Mass'),
+                  h('div', { class: 'dpp-en-val dpp-en-mono' }, `${r.batchNo || '—'} · ${fmtNum(r.quantityTon, 2)} t`),
+                ]),
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Producer / Issuer'),
+                  h('div', { class: 'dpp-en-val' }, r.entName || 'Verified Industrial Producer'),
+                ]),
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Reporting Period'),
+                  h('div', { class: 'dpp-en-val dpp-en-mono' }, r.period || '—'),
+                ]),
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Authority Chain Anchor'),
+                  h('div', { class: 'dpp-en-val dpp-en-mono' }, r.chainAnchored
+                    ? `Block #${ch.blockIndex ?? '—'} · Confirmed`
+                    : 'Not Anchored'),
+                ]),
+                h('div', { class: 'dpp-en-cell' }, [
+                  h('div', { class: 'dpp-en-lbl' }, 'Transaction Reference'),
+                  h('div', { class: 'dpp-en-val dpp-en-mono', style: 'font-size:12px' },
+                    ch.txId ? `${String(ch.txId).slice(0, 22)}…` : '—'),
+                ]),
+              ]),
+
+              /* Cryptographic Verification Panel */
+              h('div', { style: 'padding:18px 20px;display:flex;flex-direction:column;gap:12px' }, [
+                h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' }, [
+                  h('div', {}, [
+                    h('div', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Cryptographic Proof Verification'),
+                    h('div', { class: 'dpp-en-mono', style: 'font-size:12px;color:#334155;margin-top:3px' },
+                      `Pedersen Commitment: ${r.commitment ? String(r.commitment).slice(0, 32) + '…' : '—'}`),
+                  ]),
+                  h('button', {
+                    class: 'dpp-en-btn',
+                    disabled: loading.value,
+                    onClick: () => runVerify(r.dppId),
+                  }, loading.value ? 'Verifying Proof…' : 'Re-Verify Bulletproofs v2 IPA (SM3)'),
+                ]),
+
+                h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;font-size:12px' }, [
+                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
+                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Bulletproofs v2 IPA (SM3)'),
+                    h('div', { style: `font-weight:700;margin-top:2px;color:${r.proofValid ? '#047857' : '#b91c1c'}` },
+                      r.proofValid ? 'PASS · Mathematically Valid' : 'FAIL'),
+                  ]),
+                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
+                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Consortium Ledger Anchor'),
+                    h('div', { style: `font-weight:700;margin-top:2px;color:${r.chainAnchored ? '#047857' : '#b91c1c'}` },
+                      r.chainAnchored ? `PASS · Block #${ch.blockIndex ?? '—'}` : 'NOT FOUND'),
+                  ]),
+                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
+                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Verification Latency'),
+                    h('div', { class: 'dpp-en-mono', style: 'font-weight:700;margin-top:2px;color:#0f172a' },
+                      verifyMs.value ? `${verifyMs.value} ms · ${verifiedAt.value}` : 'Ready'),
+                  ]),
+                ]),
+
+                /* Trust Badge */
+                h('div', { class: 'dpp-en-trust' }, [
+                  h('span', { style: 'font-size:16px;line-height:1.2' }, '🔒'),
+                  h('div', {}, [
+                    h('div', { style: 'font-weight:700;letter-spacing:.01em' },
+                      'Process recipe & unit consumption protected by Zero-Knowledge Cryptography (SM2 + Bulletproofs v2 IPA + SM3)'),
+                    h('div', { style: 'font-size:11.5px;color:#cbd5e1;margin-top:4px' },
+                      'Independent third-party verification of product carbon compliance without disclosing proprietary production recipes, raw material ratios, or energy intensity.'),
+                  ]),
+                ]),
+              ]),
+            ]) : (!loading.value && !errorMsg.value ? h('div', { class: 'dpp-en-card', style: 'padding:24px 20px;text-align:center' }, [
+              h('div', { style: 'font-size:14px;font-weight:600;color:#0f172a;margin-bottom:6px' },
+                'Enter a Passport ID above or open a buyer QR link to verify carbon compliance.'),
+              h('div', { style: 'font-size:12.5px;color:#64748b' },
+                'Process recipe & unit consumption protected by Zero-Knowledge Cryptography (SM2 + Bulletproofs v2 IPA + SM3)'),
+            ]) : null),
+          ]),
+        ]);
+      };
+    },
+  });
+
   App.views['page-zk'] = PageZkOverview;
   App.views['page-ent-zk'] = PageEntZk;
   App.views['page-reg-zk'] = PageRegZk;
+  App.views['page-zk-dpp-en'] = PageZkDppEn;
 })();
