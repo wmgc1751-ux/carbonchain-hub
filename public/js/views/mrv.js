@@ -1348,6 +1348,7 @@
       const cnCode = ref('76011000');
       const qty = ref('5000');
       const originPaid = ref('');
+      const paidQuotaShare = ref('0.05');
       const factorVersion = ref('v2026.2-MEE47');
       const useLineMode = ref(false);
       const lineForm = reactive({ name: '1号出口精轧产线', exportQtyTon: '5000', lineDirectTco2: '6800', lineIndirectTco2: '0' });
@@ -1381,6 +1382,7 @@
           quantity: Number(useLineMode.value && lineForm.exportQtyTon ? lineForm.exportQtyTon : qty.value),
           factorVersion: factorVersion.value,
           originCarbonPriceCny: originPaid.value ? Number(originPaid.value) : undefined,
+          paidQuotaShare: paidQuotaShare.value !== '' ? Number(paidQuotaShare.value) : 0.05,
         };
         if (useLineMode.value) {
           body.productionLine = {
@@ -1437,17 +1439,27 @@
         try {
           const payload = Object.assign(buildCbamPayload(), { format: fmt });
           const r = await App.API.post('/intl/cbam/export-template', payload);
-          if (!r || !r.content) throw new Error('导出返回内容为空');
-          const blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          if (!r || (!r.content && !r.contentBase64)) throw new Error('导出返回内容为空');
+          let blob;
+          if (r.contentBase64) {
+            const bin = atob(String(r.contentBase64));
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            blob = new Blob([bytes], { type: r.contentType || 'application/zip' });
+          } else {
+            blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          }
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = r.fileName || `CBAM_Communication_Template_${cnCode.value}_${year.value}.${fmt}`;
+          const ext = fmt === 'dossier-zip' ? 'zip' : fmt;
+          a.download = r.fileName || `CBAM_Communication_Template_${cnCode.value}_${year.value}.${ext}`;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
-          App.notify.ok(`已导出欧盟 CBAM 官方申报模板（${fmt.toUpperCase()}）：${a.download}`);
+          const xsdNote = r.xsdValidation && r.xsdValidation.valid ? '（XSD 结构校验 PASS）' : '';
+          App.notify.ok(`已导出欧盟 CBAM ${fmt === 'dossier-zip' ? '核查证据包 (ZIP)' : '官方模板 (' + fmt.toUpperCase() + ')'}${xsdNote}：${a.download}`);
         } catch (e) { App.notify.err(e.message || '导出欧盟 CBAM 官方模板失败'); }
         finally { exportBusy.value = false; }
       }
@@ -1470,15 +1482,20 @@
             factorVersion.value === 'v2026.2-MEE47' ? 'MEE 2025-47 (0.5306)' : 'v2026.1 (0.5703)',
           ]),
           h('button', {
+            class: 'btn sm primary',
+            disabled: exportBusy.value,
+            onClick: () => exportOfficialTemplate('dossier-zip'),
+          }, exportBusy.value ? '打包中…' : '导出欧盟核查证据包 (ZIP)'),
+          h('button', {
             class: 'btn sm',
             disabled: exportBusy.value,
             onClick: () => exportOfficialTemplate('xml'),
-          }, exportBusy.value ? '导出中…' : '导出欧盟 CBAM 官方模板 (XML)'),
+          }, '官方模板 (XML)'),
           h('button', {
             class: 'btn sm',
             disabled: exportBusy.value,
             onClick: () => exportOfficialTemplate('csv'),
-          }, '导出官方模板 (CSV)'),
+          }, '官方模板 (CSV)'),
         ],
         default: () => {
           const formCard = h('x-card', {
@@ -1497,6 +1514,10 @@
                 h('div', {}, [h('label', {}, '原产国已付碳价（元）'), h('input', {
                   type: 'number', step: '1', value: originPaid.value, placeholder: '可空（EU Art.9 抵扣）',
                   onInput: (e) => { originPaid.value = e.target.value; },
+                })]),
+                h('div', {}, [h('label', {}, '有效已付碳价比例（paidQuotaShare）'), h('input', {
+                  type: 'number', step: '0.01', min: '0', max: '1', value: paidQuotaShare.value, placeholder: '默认 0.05（仅实付有偿配额可抵扣）',
+                  onInput: (e) => { paidQuotaShare.value = e.target.value; },
                 })]),
                 h('div', {}, [h('label', {}, '电网排放因子版本'), h('select', {
                   value: factorVersion.value, onChange: (e) => { factorVersion.value = e.target.value; },
@@ -1555,6 +1576,7 @@
               h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
                 h('button', { class: 'btn sm primary', onClick: doCalc, disabled: busy.value }, busy.value ? '计算中…' : '测算 CBAM 证书'),
                 calc.value ? h('button', { class: 'btn sm', onClick: issue, disabled: busy.value }, '生成正式证书并上链') : null,
+                h('button', { class: 'btn sm', onClick: () => exportOfficialTemplate('dossier-zip'), disabled: exportBusy.value }, '导出欧盟核查证据包 (ZIP)'),
                 h('button', { class: 'btn sm ghost', onClick: () => exportOfficialTemplate('xml'), disabled: exportBusy.value }, '一键导出欧盟官方 XML'),
                 h('button', { class: 'btn sm ghost', onClick: () => exportOfficialTemplate('csv'), disabled: exportBusy.value }, '一键导出欧盟官方 CSV'),
               ]),
@@ -1588,6 +1610,8 @@
                       ab.scopeRule === 'SCOPE_1_ONLY' ? 'Annex II：仅 Scope 1（禁用绿电抵扣）' : 'Annex II：Scope 1 + Scope 2') : null,
                     h('span', { class: 'hh-badge' },
                       factorVersion.value === 'v2026.2-MEE47' ? '电网因子：MEE 2025-47 (0.5306)' : '电网因子：v2026.1 (0.5703)'),
+                    h('span', { class: 'hh-badge', title: 'EU 2023/956 Art.9：仅国内有偿实付配额部分可抵扣欧盟碳税，严禁拿 100% 免费配额虚抵' },
+                      `Art.9 有效有偿比例 paidQuotaShare: ${Math.round(((c.paidQuotaShare !== undefined ? Number(c.paidQuotaShare) : Number(paidQuotaShare.value || 0.05))) * 100)}%`),
                   ]),
                   ab && ab.note ? h('div', { class: ab.scopeRule === 'SCOPE_1_ONLY' ? 'mrv-warn' : 'mrv-ok', style: 'margin:0' }, [
                     h('b', {}, `${ab.regulation || 'EU 2023/956 Annex II'}：`),

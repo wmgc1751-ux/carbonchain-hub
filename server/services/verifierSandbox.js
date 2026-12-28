@@ -1,0 +1,489 @@
+/**
+ * verifierSandbox.js —— V3.0 免费只读核查员沙箱（ISO 14064-3 CAR/CL 整改闭环，HP-V3-02）
+ * ==================================================================================
+ * 业务价值（合规零冲突）：
+ *   · 不向持牌核查机构提供返佣，而是提供免费的只读核查沙箱；
+ *   · 企业按批次生成临时核查码（默认 7 天过期），核查员无需常规平台账号即可凭码只读查看
+ *     5% 实质性阈值（Materiality Threshold）、不确定度评估与分源底稿；
+ *   · 核查员可直接打标 CAR（不符合项）/ CL（澄清项）/ VERIFIED（核查确认），
+ *     企业提交整改凭证后闭环关闭，全程留存 ISO 14064-3 时间戳审计轨迹。
+ *
+ * @module services/verifierSandbox
+ */
+'use strict';
+
+const crypto = require('crypto');
+const db = require('../db');
+
+const DEFAULT_EXPIRES_DAYS = 7;
+const MAX_EXPIRES_DAYS = 30;
+const MATERIALITY_THRESHOLD_PCT = 5.0;
+const VALID_FINDING_TYPES = new Set(['CAR', 'CL', 'VERIFIED']);
+
+/* 内存态回退存储（用于无库单元测试或离线演示态，数据库在线时优先走 MySQL/TiDB） */
+const memTokens = new Map();
+const memFindings = new Map(); // code -> Array<finding>
+let schemaReady = false;
+
+function makeErr(message, status = 400) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+async function ensureSchema() {
+  if (schemaReady) return true;
+  try {
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS verifier_sandbox_token (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        access_code VARCHAR(40) NOT NULL UNIQUE,
+        ent_id BIGINT NOT NULL,
+        batch_no VARCHAR(64) NULL,
+        year INT NOT NULL,
+        verifier_org VARCHAR(120) NULL,
+        created_by VARCHAR(64) NULL,
+        note VARCHAR(300) NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+        expires_at DATETIME NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_vsb_ent (ent_id, year)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS verifier_sandbox_finding (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        finding_no VARCHAR(48) NOT NULL UNIQUE,
+        access_code VARCHAR(40) NOT NULL,
+        ent_id BIGINT NOT NULL,
+        finding_type VARCHAR(16) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+        title VARCHAR(160) NOT NULL,
+        description TEXT NULL,
+        source_code VARCHAR(40) NULL,
+        materiality_impact_tco2 DECIMAL(16,4) NULL,
+        verifier_name VARCHAR(80) NULL,
+        verifier_org VARCHAR(120) NULL,
+        resolution_note TEXT NULL,
+        evidence_sha256 VARCHAR(64) NULL,
+        closed_by VARCHAR(80) NULL,
+        closed_at DATETIME NULL,
+        audit_trail TEXT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_vsbf_code (access_code)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    schemaReady = true;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function generateAccessCode() {
+  return `VSB-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+}
+
+function generateFindingNo(type) {
+  return `${type}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+/**
+ * 企业/管理员生成临时只读核查访问码（默认 7 天过期）。
+ */
+async function createToken(p = {}) {
+  const entId = Number(p.entId);
+  if (!Number.isInteger(entId) || entId <= 0) throw makeErr('entId 必须为正整数', 400);
+  const year = Number(p.year) || new Date().getFullYear();
+  const daysRaw = p.expiresInDays === undefined ? DEFAULT_EXPIRES_DAYS : Number(p.expiresInDays);
+  if (!Number.isFinite(daysRaw) || daysRaw < 1 || daysRaw > MAX_EXPIRES_DAYS) {
+    throw makeErr(`expiresInDays 必须为 1~${MAX_EXPIRES_DAYS} 天`, 400);
+  }
+
+  const code = generateAccessCode();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + daysRaw * 86400 * 1000);
+  const batchNo = p.batchNo ? String(p.batchNo).trim().slice(0, 64) : null;
+  const verifierOrg = p.verifierOrg ? String(p.verifierOrg).trim().slice(0, 120) : '外部第三方核查机构';
+  const createdBy = String(p.createdBy || 'enterprise').slice(0, 64);
+  const note = p.note ? String(p.note).trim().slice(0, 300) : null;
+
+  const rec = {
+    code,
+    entId,
+    batchNo,
+    year,
+    verifierOrg,
+    createdBy,
+    note,
+    status: 'ACTIVE',
+    expiresAt: expiresAt.toISOString(),
+    createdAt: now.toISOString(),
+    storageMode: 'memory',
+  };
+
+  const hasDb = await ensureSchema();
+  if (hasDb) {
+    try {
+      await db.query(
+        `INSERT INTO verifier_sandbox_token
+          (access_code, ent_id, batch_no, year, verifier_org, created_by, note, status, expires_at)
+         VALUES (?,?,?,?,?,?,?,'ACTIVE',?)`,
+        [code, entId, batchNo, year, verifierOrg, createdBy, note, expiresAt]
+      );
+      rec.storageMode = 'database';
+    } catch (e) {
+      memTokens.set(code, rec);
+    }
+  } else {
+    memTokens.set(code, rec);
+  }
+
+  return {
+    ...rec,
+    readOnlyEndpoint: `/api/verifier-sandbox/dossier/${code}`,
+    findingsEndpoint: `/api/verifier-sandbox/findings/${code}`,
+    standard: 'ISO 14064-3:2019 Read-Only Verifier Sandbox',
+  };
+}
+
+async function loadToken(rawCode) {
+  const code = String(rawCode || '').trim();
+  if (!code) throw makeErr('核查访问码不能为空', 400);
+
+  let tok = memTokens.get(code) || null;
+  if (!tok && await ensureSchema()) {
+    try {
+      const row = await db.one('SELECT * FROM verifier_sandbox_token WHERE access_code = ?', [code]);
+      if (row) {
+        tok = {
+          code: row.access_code,
+          entId: Number(row.ent_id),
+          batchNo: row.batch_no,
+          year: Number(row.year),
+          verifierOrg: row.verifier_org,
+          createdBy: row.created_by,
+          note: row.note,
+          status: row.status,
+          expiresAt: new Date(row.expires_at).toISOString(),
+          createdAt: new Date(row.created_at).toISOString(),
+          storageMode: 'database',
+        };
+      }
+    } catch (e) { /* fallback */ }
+  }
+  if (!tok) throw makeErr(`核查访问码 ${code} 不存在`, 404);
+  if (tok.status !== 'ACTIVE') throw makeErr('该核查访问码已被吊销', 403);
+  if (Date.now() > Date.parse(tok.expiresAt)) throw makeErr('该核查访问码已过期，请联系企业重新签发', 410);
+  return tok;
+}
+
+async function listFindings(code) {
+  const fromMem = memFindings.get(code) || [];
+  if (await ensureSchema()) {
+    try {
+      const rows = await db.query(
+        'SELECT * FROM verifier_sandbox_finding WHERE access_code = ? ORDER BY id ASC',
+        [code]
+      );
+      if (rows && rows.length) {
+        return rows.map((r) => ({
+          findingNo: r.finding_no,
+          type: r.finding_type,
+          status: r.status,
+          title: r.title,
+          description: r.description,
+          sourceCode: r.source_code,
+          materialityImpactTco2: r.materiality_impact_tco2 === null ? null : Number(r.materiality_impact_tco2),
+          verifierName: r.verifier_name,
+          verifierOrg: r.verifier_org,
+          resolutionNote: r.resolution_note,
+          evidenceSha256: r.evidence_sha256,
+          closedBy: r.closed_by,
+          closedAt: r.closed_at ? new Date(r.closed_at).toISOString() : null,
+          auditTrail: safeJson(r.audit_trail, []),
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : null,
+        }));
+      }
+    } catch (e) { /* fallback to mem */ }
+  }
+  return fromMem;
+}
+
+function safeJson(s, fallback) {
+  if (!s) return fallback;
+  if (typeof s === 'object') return s;
+  try { return JSON.parse(s); } catch (e) { return fallback; }
+}
+
+/**
+ * 核查员凭码只读获取核算底稿、5% 实质性阈值、不确定度摘要及 CAR/CL 列表。
+ */
+async function getDossier(rawCode) {
+  const tok = await loadToken(rawCode);
+  let enterprise = { entId: tok.entId, entName: `Enterprise #${tok.entId}`, industry: null, region: null };
+  let batch = null;
+  let sources = [];
+  let uncertaintySnapshot = null;
+
+  try {
+    const entRow = await db.one('SELECT id, ent_name, industry, region FROM enterprise WHERE id = ?', [tok.entId]);
+    if (entRow) {
+      enterprise = {
+        entId: Number(entRow.id),
+        entName: entRow.ent_name,
+        industry: entRow.industry,
+        region: entRow.region,
+      };
+    }
+    const cb = tok.batchNo
+      ? await db.one('SELECT * FROM calc_batch WHERE batch_no = ? AND ent_id = ?', [tok.batchNo, tok.entId])
+      : await db.one(
+        "SELECT * FROM calc_batch WHERE ent_id = ? AND year = ? AND status <> 'VOID' ORDER BY usable_for_compliance DESC, id DESC LIMIT 1",
+        [tok.entId, tok.year]
+      );
+    if (cb) {
+      batch = {
+        batchNo: cb.batch_no,
+        year: Number(cb.year),
+        method: cb.method,
+        factorVersion: cb.factor_version,
+        scope1: Number(cb.scope1),
+        scope2: Number(cb.scope2),
+        totalEmission: Number(cb.total_emission),
+        qualityTier: cb.quality_tier,
+        usableForCompliance: !!cb.usable_for_compliance,
+        uRel: cb.u_rel === null ? null : Number(cb.u_rel),
+        u95Rel: cb.u95_rel === null ? null : Number(cb.u95_rel),
+        inputDigest: cb.input_digest,
+        resultDigest: cb.result_digest,
+        chainBlockIndex: cb.chain_block_index,
+        chainTxId: cb.chain_tx_id,
+      };
+      const detRows = await db.query(
+        'SELECT source_code, source_cn, scope, activity, activity_unit, ef_value, ef_source, emission, data_origin, status FROM calc_source_detail WHERE batch_id = ? ORDER BY scope, source_code',
+        [cb.id]
+      );
+      sources = detRows.map((d) => ({
+        code: d.source_code,
+        name: d.source_cn,
+        scope: Number(d.scope),
+        activity: d.activity === null ? null : Number(d.activity),
+        unit: d.activity_unit,
+        ef: d.ef_value === null ? null : Number(d.ef_value),
+        efSource: d.ef_source,
+        emission: d.emission === null ? null : Number(d.emission),
+        dataOrigin: d.data_origin,
+        status: d.status,
+      }));
+    }
+    const uqRow = await db.one(
+      'SELECT mean, sd, ci_level, ci_low, ci_high, n_obs, method FROM uncertainty_posterior WHERE ent_id = ? ORDER BY year DESC LIMIT 1',
+      [tok.entId]
+    );
+    if (uqRow) {
+      uncertaintySnapshot = {
+        mean: Number(uqRow.mean),
+        sd: Number(uqRow.sd),
+        ciLevel: Number(uqRow.ci_level),
+        ciLow: Number(uqRow.ci_low),
+        ciHigh: Number(uqRow.ci_high),
+        nObs: Number(uqRow.n_obs),
+        method: uqRow.method,
+      };
+    }
+  } catch (e) {
+    /* 无库/离线模式降级为空底稿结构，仍完整支持 CAR/CL 闭环演示 */
+  }
+
+  const findings = await listFindings(tok.code);
+  const totalEmission = batch ? batch.totalEmission : 0;
+  const materialityAllowanceTco2 = Number((totalEmission * (MATERIALITY_THRESHOLD_PCT / 100)).toFixed(3));
+  const openImpactTco2 = Number(
+    findings
+      .filter((f) => f.status === 'OPEN' && Number(f.materialityImpactTco2) > 0)
+      .reduce((s, f) => s + Number(f.materialityImpactTco2), 0)
+      .toFixed(3)
+  );
+  const u95RelPct = batch && batch.u95Rel !== null ? Number((batch.u95Rel * 100).toFixed(2)) : null;
+
+  return {
+    accessMode: 'READ_ONLY_VERIFIER_SANDBOX',
+    standard: 'ISO 14064-3:2019',
+    token: {
+      code: tok.code,
+      verifierOrg: tok.verifierOrg,
+      year: tok.year,
+      batchNo: tok.batchNo,
+      expiresAt: tok.expiresAt,
+      note: tok.note,
+    },
+    enterprise,
+    materiality: {
+      thresholdPct: MATERIALITY_THRESHOLD_PCT,
+      totalEmissionTco2: totalEmission,
+      allowanceTco2: materialityAllowanceTco2,
+      openFindingsImpactTco2: openImpactTco2,
+      exceedsMateriality: totalEmission > 0 && openImpactTco2 > materialityAllowanceTco2,
+      u95RelPct,
+      note: '依据 ISO 14064-3 合理保证级别，单一或累计未整改偏差超过总排放 5% 即构成实质性错报（CAR）',
+    },
+    batch,
+    sources,
+    uncertaintySnapshot,
+    findings,
+    findingsSummary: {
+      total: findings.length,
+      openCar: findings.filter((f) => f.type === 'CAR' && f.status === 'OPEN').length,
+      openCl: findings.filter((f) => f.type === 'CL' && f.status === 'OPEN').length,
+      verified: findings.filter((f) => f.type === 'VERIFIED').length,
+      closed: findings.filter((f) => f.status === 'CLOSED').length,
+    },
+    complianceNote: '本沙箱向持牌第三方核查机构免费开放，零返佣、零商业绑定，遵循 ISO 14065 独立性与公正性要求。',
+  };
+}
+
+/**
+ * 核查员提交 CAR / CL / VERIFIED 发现项，或企业/核查员整改关闭指定发现项。
+ */
+async function submitOrCloseFinding(rawCode, p = {}) {
+  const tok = await loadToken(rawCode);
+  const action = String(p.action || (p.findingNo ? 'CLOSE' : 'CREATE')).trim().toUpperCase();
+  const nowIso = new Date().toISOString();
+
+  if (action === 'CLOSE') {
+    const findingNo = String(p.findingNo || '').trim();
+    if (!findingNo) throw makeErr('关闭发现项时 findingNo 必填', 400);
+    const resolutionNote = String(p.resolutionNote || '').trim().slice(0, 1000);
+    if (!resolutionNote) throw makeErr('整改关闭说明 resolutionNote 必填', 400);
+    const evidenceSha256 = p.evidenceSha256 ? String(p.evidenceSha256).trim().toLowerCase().slice(0, 64) : null;
+    if (evidenceSha256 && !/^[0-9a-f]{64}$/.test(evidenceSha256)) {
+      throw makeErr('evidenceSha256 必须为 64 位小写 SHA-256 哈希', 400);
+    }
+    const closedBy = String(p.actor || p.closedBy || 'enterprise').trim().slice(0, 80);
+
+    const trailEntry = {
+      action: 'CLOSED',
+      actor: closedBy,
+      at: nowIso,
+      resolutionNote,
+      evidenceSha256,
+    };
+
+    const memList = memFindings.get(tok.code) || [];
+    const memHit = memList.find((x) => x.findingNo === findingNo);
+    if (memHit) {
+      if (memHit.status === 'CLOSED') throw makeErr(`发现项 ${findingNo} 已关闭`, 409);
+      memHit.status = 'CLOSED';
+      memHit.resolutionNote = resolutionNote;
+      memHit.evidenceSha256 = evidenceSha256;
+      memHit.closedBy = closedBy;
+      memHit.closedAt = nowIso;
+      memHit.auditTrail.push(trailEntry);
+      return { action: 'CLOSED', finding: memHit };
+    }
+
+    if (await ensureSchema()) {
+      const row = await db.one(
+        'SELECT * FROM verifier_sandbox_finding WHERE access_code = ? AND finding_no = ?',
+        [tok.code, findingNo]
+      );
+      if (!row) throw makeErr(`发现项 ${findingNo} 不存在`, 404);
+      if (row.status === 'CLOSED') throw makeErr(`发现项 ${findingNo} 已关闭`, 409);
+      const trail = safeJson(row.audit_trail, []);
+      trail.push(trailEntry);
+      await db.query(
+        `UPDATE verifier_sandbox_finding
+            SET status = 'CLOSED', resolution_note = ?, evidence_sha256 = ?,
+                closed_by = ?, closed_at = NOW(), audit_trail = ?
+          WHERE id = ?`,
+        [resolutionNote, evidenceSha256, closedBy, JSON.stringify(trail), row.id]
+      );
+      return {
+        action: 'CLOSED',
+        finding: {
+          findingNo: row.finding_no,
+          type: row.finding_type,
+          status: 'CLOSED',
+          title: row.title,
+          resolutionNote,
+          evidenceSha256,
+          closedBy,
+          closedAt: nowIso,
+          auditTrail: trail,
+        },
+      };
+    }
+    throw makeErr(`发现项 ${findingNo} 不存在`, 404);
+  }
+
+  /* CREATE 新发现项（CAR / CL / VERIFIED） */
+  const type = String(p.type || '').trim().toUpperCase();
+  if (!VALID_FINDING_TYPES.has(type)) {
+    throw makeErr('type 必须为 CAR（不符合项）、CL（澄清项）或 VERIFIED（核查确认）', 400);
+  }
+  const title = String(p.title || '').trim().slice(0, 160);
+  if (!title) throw makeErr('title（发现项标题）必填', 400);
+  const description = String(p.description || '').trim().slice(0, 2000) || null;
+  const sourceCode = p.sourceCode ? String(p.sourceCode).trim().toUpperCase().slice(0, 40) : null;
+  const impact = (p.materialityImpactTco2 !== undefined && p.materialityImpactTco2 !== null && p.materialityImpactTco2 !== '')
+    ? Number(p.materialityImpactTco2) : null;
+  if (impact !== null && (!Number.isFinite(impact) || impact < 0)) {
+    throw makeErr('materialityImpactTco2 必须为非负数字', 400);
+  }
+  const verifierName = String(p.verifierName || '第三方核查员').trim().slice(0, 80);
+  const verifierOrg = String(p.verifierOrg || tok.verifierOrg || '外部核查机构').trim().slice(0, 120);
+  const status = type === 'VERIFIED' ? 'VERIFIED' : 'OPEN';
+  const findingNo = generateFindingNo(type);
+  const auditTrail = [{
+    action: 'CREATED',
+    type,
+    actor: `${verifierName} (${verifierOrg})`,
+    at: nowIso,
+    title,
+  }];
+
+  const finding = {
+    findingNo,
+    type,
+    status,
+    title,
+    description,
+    sourceCode,
+    materialityImpactTco2: impact,
+    verifierName,
+    verifierOrg,
+    resolutionNote: null,
+    evidenceSha256: null,
+    closedBy: null,
+    closedAt: null,
+    auditTrail,
+    createdAt: nowIso,
+  };
+
+  const hasDb = await ensureSchema();
+  if (hasDb && tok.storageMode === 'database') {
+    try {
+      await db.query(
+        `INSERT INTO verifier_sandbox_finding
+          (finding_no, access_code, ent_id, finding_type, status, title, description,
+           source_code, materiality_impact_tco2, verifier_name, verifier_org, audit_trail)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [findingNo, tok.code, tok.entId, type, status, title, description,
+          sourceCode, impact, verifierName, verifierOrg, JSON.stringify(auditTrail)]
+      );
+      return { action: 'CREATED', finding };
+    } catch (e) { /* fallback */ }
+  }
+
+  if (!memFindings.has(tok.code)) memFindings.set(tok.code, []);
+  memFindings.get(tok.code).push(finding);
+  return { action: 'CREATED', finding };
+}
+
+module.exports = {
+  MATERIALITY_THRESHOLD_PCT,
+  createToken,
+  getDossier,
+  submitOrCloseFinding,
+};

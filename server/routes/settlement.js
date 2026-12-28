@@ -298,6 +298,8 @@ router.post('/cbam/calculate', authRequired, wrap(async (req, res) => {
       euaPriceEur: b.euaPriceEur === undefined ? undefined : Number(b.euaPriceEur),
       eurCny: b.eurCny === undefined ? undefined : Number(b.eurCny),
       originCarbonPriceCny: b.originCarbonPriceCny === undefined ? undefined : Number(b.originCarbonPriceCny),
+      paidQuotaShare: b.paidQuotaShare === undefined ? undefined : Number(b.paidQuotaShare),
+      cetsClearanceHash: b.cetsClearanceHash,
     });
     ok(res, r);
   } catch (e) {
@@ -319,6 +321,8 @@ router.post('/cbam/certificate', authRequired, requireRole('ENTERPRISE'), wrap(a
       productionLine: b.productionLine,
       precursors: b.precursors,
       originCarbonPriceCny: b.originCarbonPriceCny,
+      paidQuotaShare: b.paidQuotaShare === undefined ? undefined : Number(b.paidQuotaShare),
+      cetsClearanceHash: b.cetsClearanceHash,
       operator: req.user.username,
     });
     await writeLog(req, 'CBAM_CERT_ISSUE',

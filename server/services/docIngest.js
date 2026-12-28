@@ -302,17 +302,31 @@ function parseXlsxWorkbook(rawBuf) {
 
 function parseSheetRowsToItems(sheet, opts = {}) {
   const rows = sheet.rows || [];
-  if (!rows.length) return { headers: [], items: [] };
+  const cleanedWarnings = [];
+  if (!rows.length) return { headers: [], items: [], cleanedWarnings };
 
-  // 查找表头行（优先包含“期间/年份/能源/品种/数量/消耗/电量”等关键字）
+  // 1. 工业脏表容错（HP-V3-02）：最多向下扫描前 15 行，自动跳过前置标题/合并单元格说明行
   let headerIdx = 0;
-  for (let i = 0; i < Math.min(5, rows.length); i++) {
-    const joined = rows[i].join(' ');
-    if (/期间|月份|年度|能源|燃料|品种|排放源|数量|消耗|用电|单位/i.test(joined)) {
+  let bestScore = -1;
+  for (let i = 0; i < Math.min(15, rows.length); i++) {
+    const nonEmpty = rows[i].filter((c) => String(c || '').trim() !== '');
+    if (nonEmpty.length < 2) continue; // 单列大标题或合并说明行，直接跳过
+    const joined = nonEmpty.join(' ');
+    let score = 0;
+    if (/核算期间|期间|账期|月份|年度|period|year|month/i.test(joined)) score += 2;
+    if (/排放源|燃料|能源|品种|类型|项目|source|fuel/i.test(joined)) score += 2;
+    if (/消耗量|用电量|数量|用量|活动数据|quantity|amount|数值/i.test(joined)) score += 2;
+    if (/单位|unit/i.test(joined)) score += 1;
+    if (/凭证|单号|发票|化验|区域|电网/i.test(joined)) score += 1;
+    if (score > bestScore && score >= 3) {
+      bestScore = score;
       headerIdx = i;
-      break;
     }
   }
+  if (headerIdx > 0) {
+    cleanedWarnings.push(`[Sheet:${sheet.name}] 自动跳过前 ${headerIdx} 行前置标题/合并说明行，定位第 ${headerIdx + 1} 行为表头`);
+  }
+
   const headers = rows[headerIdx].map((h) => String(h || '').trim());
   const findCol = (re) => headers.findIndex((h) => re.test(h));
 
@@ -329,15 +343,40 @@ function parseSheetRowsToItems(sheet, opts = {}) {
 
   const items = [];
   const hasStructuredCols = colSource >= 0 && colQty >= 0;
+  const SUMMARY_ROW_RE = /(?:小计|合计|总计|累计|汇总|\bsubtotal\b|\bgrand\s*total\b|\btotal\b)/i;
 
   if (hasStructuredCols) {
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r];
       if (!row || !row.some((c) => c !== '')) continue;
-      const srcCell = String(row[colSource] || '').trim();
-      const qtyRawStr = String(row[colQty] || '').replace(/,/g, '').trim();
+
+      // 2. 自动过滤“小计/合计/总计/Subtotal/Total”汇总行，防止重复计入
+      const nonEmptyCells = row.map((c) => String(c || '').trim()).filter(Boolean);
+      const firstCell = nonEmptyCells[0] || '';
+      const srcCellRaw = String(row[colSource] || '').trim();
+      if (SUMMARY_ROW_RE.test(firstCell) || SUMMARY_ROW_RE.test(srcCellRaw) || nonEmptyCells.some((c) => /^(?:小计|合计|总计|subtotal|total)[:：]?$/i.test(c))) {
+        cleanedWarnings.push(`[Sheet:${sheet.name}] 第 ${r + 1} 行检测到汇总行（“${firstCell || srcCellRaw}”），已自动过滤防重复计入`);
+        continue;
+      }
+
+      // 跳过纯备注/合并说明尾行（非空单元格仅 1 个且非数字）
+      if (nonEmptyCells.length === 1 && !/\d/.test(nonEmptyCells[0])) {
+        cleanedWarnings.push(`[Sheet:${sheet.name}] 第 ${r + 1} 行为单列说明/备注行，已自动跳过`);
+        continue;
+      }
+
+      const srcCell = srcCellRaw;
+      let qtyRawStr = String(row[colQty] || '').replace(/,/g, '').trim();
+      let unitCell = colUnit >= 0 ? String(row[colUnit] || '').trim() : '';
+
+      // 支持数值单元格自带单位（如 "5000 kg" / "1200kWh"）
+      const inlineUnitMatch = qtyRawStr.match(/^(\d+(?:\.\d+)?)\s*(kg|千克|公斤|t|吨|万吨|kwh|mwh|千瓦时|兆瓦时|万m³|万m3|m³|m3|gj)$/i);
+      if (inlineUnitMatch) {
+        qtyRawStr = inlineUnitMatch[1];
+        if (!unitCell) unitCell = inlineUnitMatch[2];
+      }
+
       const rawVal = Number(qtyRawStr);
-      const unitCell = colUnit >= 0 ? String(row[colUnit] || '').trim() : '';
       const regionCell = colRegion >= 0 ? String(row[colRegion] || '').trim() : '';
 
       let periodStr = null;
@@ -362,7 +401,14 @@ function parseSheetRowsToItems(sheet, opts = {}) {
       let estimatedEmissionTco2 = null;
       let formula = null;
       if (srcInfo && Number.isFinite(rawVal) && rawVal > 0) {
-        norm = normalizeQuantity(rawVal, unitCell || srcInfo.targetUnit, srcInfo.targetUnit);
+        const usedRawUnit = unitCell || srcInfo.targetUnit;
+        norm = normalizeQuantity(rawVal, usedRawUnit, srcInfo.targetUnit);
+        // 3. 记录自动单位换算明细（如 kg/千克 → t，kWh → MWh）
+        if (/^(?:kg|千克|公斤)$/i.test(usedRawUnit) && norm.unit === 't') {
+          cleanedWarnings.push(`[Sheet:${sheet.name}] 第 ${r + 1} 行单位已自动换算：${rawVal} ${usedRawUnit} → ${norm.value} t`);
+        } else if (/^(?:kwh|千瓦时|度)$/i.test(usedRawUnit) && norm.unit === 'MWh') {
+          cleanedWarnings.push(`[Sheet:${sheet.name}] 第 ${r + 1} 行单位已自动换算：${rawVal} ${usedRawUnit} → ${norm.value} MWh`);
+        }
         estimatedEmissionTco2 = Number((norm.value * srcInfo.ef).toFixed(4));
         formula = `${norm.value} ${norm.unit} × ${srcInfo.ef} tCO2/${srcInfo.targetUnit} = ${estimatedEmissionTco2} tCO2e`;
       }
@@ -432,7 +478,7 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     });
   }
 
-  return { headers, items };
+  return { headers, items, cleanedWarnings };
 }
 
 const SAMPLE_DOCUMENTS = [
@@ -687,6 +733,7 @@ async function parseDocument(p = {}) {
 
     const sheetsSummary = [];
     const batchItems = [];
+    const cleanedWarnings = [];
     for (const sh of rawSheets) {
       const parsed = parseSheetRowsToItems(sh, { factorVersion });
       const selected = (!targetSheetName && !targetSheetIndex)
@@ -699,11 +746,13 @@ async function parseDocument(p = {}) {
         headers: parsed.headers,
         itemCount: parsed.items.length,
         validCount: parsed.items.filter((x) => x.valid).length,
+        cleanedCount: parsed.cleanedWarnings.length,
         selected,
         previewRows: sh.rows.slice(0, 6),
       });
       if (selected) {
         for (const it of parsed.items) batchItems.push(it);
+        for (const cw of parsed.cleanedWarnings) cleanedWarnings.push(cw);
       }
     }
 
@@ -738,6 +787,7 @@ async function parseDocument(p = {}) {
         totalEstimatedEmissionTco2: totalEstimatedTco2,
       },
       batchItems,
+      cleanedWarnings,
       /* 向下兼容单条字段：取首条有效记录填充 */
       period: primary ? primary.period : null,
       sourceType: primary ? primary.sourceType : null,

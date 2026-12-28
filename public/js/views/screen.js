@@ -153,7 +153,7 @@
 
           /* 头部 */
           h('div', { class: 'screen-head' }, [
-            h('div', { class: 'brand-logo', style: 'width:56px;height:29px' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
+            h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:28px;width:auto;display:block;flex:none' }),
             h('div', {}, [
               h('h1', {}, '碳链通 · 全国碳排放数据公示大屏'),
               /* 数据来源与性质（2026-11-19 终评整改）：链上数字来自权威链可逐块复算；

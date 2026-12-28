@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 44" width="380" height="44" role="img" aria-label="HANHAI | CarbonChain Hub">
+  <defs>
+    <linearGradient id="hh-divider" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00FFB9"/>
+      <stop offset="55%" stop-color="#00E6DC"/>
+      <stop offset="100%" stop-color="#00CCCC"/>
+    </linearGradient>
+  </defs>
+  <!-- Siemens-style bold geometric uppercase wordmark -->
+  <text x="2" y="31" fill="#FFFFFF" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="900" letter-spacing="2.2">HANHAI</text>
+  <!-- 2px Mint-to-Teal vertical divider -->
+  <rect x="136" y="10" width="2" height="24" fill="url(#hh-divider)"/>
+  <!-- Sub-brand lockup -->
+  <text x="150" y="29" fill="#FFFFFF" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="0.4">CarbonChain Hub</text>
+</svg>

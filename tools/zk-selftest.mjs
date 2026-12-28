@@ -904,6 +904,120 @@ async function main() {
     }
   }
 
+  /* ================= L7 V3.0 源头锚定 + 核查员解盲陷门 + 多级前体同态聚合（HP-V3-03） ================= */
+  console.log('\n【L7】V3.0 可审计零知识 + 源头签名锚定 + Pedersen 多级前体同态聚合');
+  {
+    const gm = require('../server/blockchain/gm-crypto');
+    const issuerWallet = gm.generateSm2Wallet();
+    const auditorWallet = gm.generateSm2Wallet();
+    const wrongAuditor = gm.generateSm2Wallet();
+
+    const docSm3Hash = gm.sm3('CNAS-2026-STEEL-LAB-REPORT-RAW-CONTENT');
+    const issuerSig = gm.sm2Sign(issuerWallet.privateKey, docSm3Hash);
+
+    /* L7① 源头签名锚定 + 可审计零知识正向闭环 */
+    const dppV3 = ZK.buildDppProof({
+      dppId: 'DPP-V3-SELFTEST-01',
+      cnCode: '72085100',
+      productName: '热轧钢卷 V3 样本',
+      batchNo: 'BATCH-V3-001',
+      period: '2026-Q4',
+      embeddedIntensity: 1.4285,
+      thresholdIntensity: 1.8500,
+      sourceAttestation: {
+        sourceType: 'CNAS_REPORT',
+        docId: 'CNAS-2026-0881',
+        docSm3Hash,
+        issuerSig,
+        issuerPubKey: issuerWallet.publicKey,
+      },
+      auditorPubKey: auditorWallet.publicKey,
+    });
+    const vrOk = ZK.verifyDppProof(dppV3);
+    const leaks = findLeaks(dppV3.publicPayload, [
+      '1.4285',
+      dppV3.privateWitness.actualScaled,
+      dppV3.privateWitness.blindActual,
+      dppV3.privateWitness.blindMargin,
+    ]);
+    push('⭐ L7① 源头签名锚定（SM2+SM3）+ V3 ZK-DPP 验真通过且对买方 0 泄漏',
+      vrOk.ok === true && vrOk.sourceAttestationValid === true && vrOk.hasAuditTrapdoor === true && leaks.length === 0,
+      `sourceAttestation + auditTrapdoor 均绑定且零泄漏`);
+
+    /* L7② 源头签名锚定阴性：篡改凭证编号或伪造签章必须 100% 拒收 */
+    const tamperedAtt = JSON.parse(JSON.stringify(dppV3.publicPayload));
+    tamperedAtt.sourceAttestation.docId = 'CNAS-FAKE-9999';
+    const vrBadAtt = ZK.verifyDppProof(tamperedAtt);
+    let badSigRejected = false;
+    try {
+      ZK.normalizeSourceAttestation({
+        sourceType: 'CNAS_REPORT',
+        docId: 'CNAS-2026-0881',
+        docSm3Hash,
+        issuerSig: issuerSig.slice(0, -2) + (issuerSig.endsWith('aa') ? 'bb' : 'aa'),
+        issuerPubKey: issuerWallet.publicKey,
+      });
+    } catch { badSigRejected = true; }
+    push('⭐ L7② 源头签名锚定阴性：篡改 docId 或伪造 SM2 签章 100% 拒收',
+      vrBadAtt.ok === false && badSigRejected === true,
+      '有效堵死 Garbage-In 伪造凭证攻击');
+
+    /* L7③ 核查员授权解盲陷门：合法核查员一键解盲且与 cmActual 一致；非法私钥/移花接木拒收 */
+    const unblind = ZK.decryptAuditTrapdoor(dppV3, auditorWallet.privateKey);
+    let wrongKeyErr = false;
+    try { ZK.decryptAuditTrapdoor(dppV3, wrongAuditor.privateKey); } catch { wrongKeyErr = true; }
+    let crossDppErr = false;
+    try {
+      ZK.decryptAuditTrapdoor({ ...dppV3.publicPayload, dppId: 'DPP-OTHER-999' }, auditorWallet.privateKey);
+    } catch { crossDppErr = true; }
+    push('⭐ L7③ 可审计零知识陷门：核查员一键解盲复核一致，非授权私钥/跨护照移花接木 100% 拒收',
+      unblind.ok === true
+      && unblind.commitmentVerified === true
+      && Math.abs(unblind.actualIntensity - 1.4285) < 1e-6
+      && wrongKeyErr === true
+      && crossDppErr === true,
+      `解盲强度=${unblind.actualIntensity} tCO₂e/t，与公开 cmActual 逐字节一致`);
+
+    /* L7④ Pedersen 多级前体同态聚合（Tier-N Roll-up）正向 + 见证等价实证 + 篡改阴性 */
+    const sup1Val = 11200n; // 1.1200 tCO2e/t 粗钢
+    const sup2Val = 4500n;  // 0.4500 tCO2e/t 合金
+    const selfVal = 3100n;  // 0.3100 tCO2e/t 链主轧制工艺
+    const cSup1 = PD.commit(sup1Val);
+    const cSup2 = PD.commit(sup2Val);
+    const cSelf = PD.commit(selfVal);
+    const rpSup1 = RP.wireOnly(RP.prove(sup1Val, cSup1.r, cSup1, { bits: 32 }));
+    const rpSup2 = RP.wireOnly(RP.prove(sup2Val, cSup2.r, cSup2, { bits: 32 }));
+    const rpSelf = RP.wireOnly(RP.prove(selfVal, cSelf.r, cSelf, { bits: 32 }));
+
+    const agg = ZK.aggregatePrecursorCommitments([
+      { supplierId: 'SUP-CRUDE-STEEL', materialCode: '7207', commitment: cSup1.encode, weight: 1.05, actualRangeProof: rpSup1 },
+      { supplierId: 'SUP-ALLOY', materialCode: '7202', commitment: cSup2.encode, weight: 0.08, actualRangeProof: rpSup2 },
+    ], {
+      processName: 'HOT_ROLLING',
+      commitment: cSelf.encode,
+      weight: 1.0,
+      actualRangeProof: rpSelf,
+    });
+    const aggVr = ZK.verifyPrecursorAggregation(agg);
+
+    /* 用三方私密见证独立验证同态合成点精确等于 w1*v1 + w2*v2 + w_self*v_self */
+    const w1 = 10500n;
+    const w2 = 800n;
+    const ws = 10000n;
+    const expectTotalV = w1 * sup1Val + w2 * sup2Val + ws * selfVal;
+    const expectTotalR = PD.combineBlinds([cSup1.r, cSup2.r, cSelf.r], [w1, w2, ws]);
+    const homomorphicOpenOk = PD.open(C.decodePoint(agg.aggregatedCommitment), expectTotalV, expectTotalR);
+
+    /* 阴性：篡改某前体权重，验真必须拒收 */
+    const badAgg = JSON.parse(JSON.stringify(agg));
+    badAgg.precursors[0].weightScaled = '9999';
+    const badAggVr = ZK.verifyPrecursorAggregation(badAgg);
+
+    push('⭐ L7④ Pedersen 多级前体同态聚合：无状态验真 + 同态打开一致 + 篡改前体权重 100% 拒收',
+      aggVr.ok === true && homomorphicOpenOk === true && badAggVr.ok === false,
+      `2 上游前体 + 自身工艺同态合成，上下游 0 单耗泄露`);
+  }
+
   /* ================= 汇总 ================= */
   const passed = items.filter((i) => i.pass === true).length;
   const failed = items.filter((i) => i.pass === false).length;

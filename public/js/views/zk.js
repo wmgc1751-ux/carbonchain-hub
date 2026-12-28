@@ -566,6 +566,13 @@
       }, {
         /* zk 双入口合并后，原理演示页（/zk）从这里进入（2026-10-30） */
         actions: () => [entSelect(picker),
+          h('a', {
+            class: 'btn sm',
+            href: './tools/supplier-zk-offline.html',
+            target: '_blank',
+            rel: 'noopener',
+            title: '纯浏览器零安装离线算碳器，发给上游供应商断网双击即用',
+          }, '供应商离线算碳器 (HTML) ↗'),
           !(App.isCommercialMode && App.isCommercialMode())
             ? h('button', { class: 'btn sm', onClick: () => App.go('/zk'), title: '零知识碳核算原理演示（监管视角）' }, '原理演示 ↗')
             : null,
@@ -1125,6 +1132,14 @@
       const errorMsg = ref('');
       const verifyMs = ref(null);
       const verifiedAt = ref('');
+      const showBrief = ref(false);
+
+      function downloadComplianceBrief() {
+        showBrief.value = true;
+        setTimeout(() => {
+          if (typeof window !== 'undefined' && window.print) window.print();
+        }, 80);
+      }
 
       async function runVerify(target) {
         const clean = String(target !== undefined ? target : inputId.value || '').replace(/^CCH:DPP:/i, '').trim();
@@ -1163,19 +1178,23 @@
 
         return h('div', { class: 'dpp-en-shell' }, [
           h('div', { class: 'dpp-en-wrap' }, [
-            /* Minimal international header */
-            h('header', { class: 'dpp-en-nav' }, [
+            /* Minimal international header (HANHAI Logo A + 1-Page Compliance Brief PDF CTA) */
+            h('header', { class: 'dpp-en-nav no-print' }, [
               h('div', { class: 'dpp-en-brand' }, [
-                h('div', {}, [
-                  h('strong', {}, 'HANHAI · CARBONCHAIN HUB'),
-                  h('span', {}, 'Digital Product Carbon Passport · Public Buyer Verification'),
-                ]),
+                h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:28px;width:auto;display:block' }),
               ]),
-              h('span', { class: 'dpp-en-tag' }, 'EU CBAM / ZK-DPP'),
+              h('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' }, [
+                h('span', { class: 'dpp-en-tag' }, 'EU CBAM / ZK-DPP'),
+                h('button', {
+                  class: 'dpp-en-btn',
+                  style: 'height:34px;font-size:12px;padding:0 12px',
+                  onClick: downloadComplianceBrief,
+                }, 'Download 1-Page Compliance Brief (PDF/Print)'),
+              ]),
             ]),
 
             /* Lookup bar */
-            h('div', { class: 'dpp-en-card', style: 'padding:16px 20px' }, [
+            h('div', { class: 'dpp-en-card no-print', style: 'padding:16px 20px' }, [
               h('div', { class: 'dpp-en-lbl', style: 'margin-bottom:8px' }, 'Verify Digital Product Carbon Passport (No Login Required)'),
               h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' }, [
                 h('input', {
@@ -1197,7 +1216,7 @@
             ]),
 
             /* Verified Passport Card */
-            r ? h('div', { class: 'dpp-en-card' }, [
+            r ? h('div', { class: 'dpp-en-card no-print' }, [
               h('div', { class: ['dpp-en-status', !okAll && 'is-fail'] }, [
                 h('div', { class: 'dpp-en-status-title' }, [
                   h('span', {}, okAll ? '✓' : '✕'),
@@ -1301,19 +1320,58 @@
                 h('div', { class: 'dpp-en-trust' }, [
                   h('span', { style: 'font-size:16px;line-height:1.2' }, '🔒'),
                   h('div', {}, [
-                    h('div', { style: 'font-weight:700;letter-spacing:.01em' },
+                    h('div', { style: 'font-weight:800;letter-spacing:.01em;color:#000028' },
                       'Process recipe & unit consumption protected by Zero-Knowledge Cryptography (SM2 + Bulletproofs v2 IPA + SM3)'),
-                    h('div', { style: 'font-size:11.5px;color:#cbd5e1;margin-top:4px' },
+                    h('div', { style: 'font-size:11.5px;color:#000028;opacity:.86;margin-top:4px' },
                       'Independent third-party verification of product carbon compliance without disclosing proprietary production recipes, raw material ratios, or energy intensity.'),
                   ]),
                 ]),
               ]),
-            ]) : (!loading.value && !errorMsg.value ? h('div', { class: 'dpp-en-card', style: 'padding:24px 20px;text-align:center' }, [
-              h('div', { style: 'font-size:14px;font-weight:600;color:#0f172a;margin-bottom:6px' },
+            ]) : (!loading.value && !errorMsg.value ? h('div', { class: 'dpp-en-card no-print', style: 'padding:24px 20px;text-align:center' }, [
+              h('div', { style: 'font-size:14px;font-weight:600;color:#ffffff;margin-bottom:6px' },
                 'Enter a Passport ID above or open a buyer QR link to verify carbon compliance.'),
-              h('div', { style: 'font-size:12.5px;color:#64748b' },
+              h('div', { style: 'font-size:12.5px;color:rgba(255,255,255,.72)' },
                 'Process recipe & unit consumption protected by Zero-Knowledge Cryptography (SM2 + Bulletproofs v2 IPA + SM3)'),
             ]) : null),
+
+            /* 1-Page English EU Buyer Technical & Compliance Brief (Print / PDF Sheet) */
+            h('section', { class: ['dpp-en-brief-sheet', showBrief.value && 'is-open'] }, [
+              h('div', { style: 'display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #000028;padding-bottom:12px;margin-bottom:16px' }, [
+                h('img', { src: './img/logo-hanhai-light.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:26px;width:auto;display:block' }),
+                h('div', { style: 'text-align:right;font-size:11px;color:#334155' }, [
+                  h('div', { style: 'font-weight:700;color:#000028' }, '1-PAGE EU BUYER TECHNICAL & COMPLIANCE BRIEF'),
+                  h('div', {}, `Generated: ${verifiedAt.value || new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'}`),
+                ]),
+              ]),
+              h('h2', { style: 'margin:0 0 10px;font-size:16px;color:#000028' },
+                'Zero-Knowledge Digital Product Carbon Passport (ZK-DPP) Verification Summary'),
+              h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;margin-bottom:14px' }, [
+                h('div', {}, [h('b', {}, 'Passport ID: '), h('span', { class: 'dpp-en-mono' }, (r && (r.verifyCode || r.dppId)) || inputId.value || '—')]),
+                h('div', {}, [h('b', {}, 'Product / CN Code: '), h('span', {}, r ? `${r.productName || '—'} (CN ${r.cnCode || '—'})` : '—')]),
+                h('div', {}, [h('b', {}, 'Export Batch & Mass: '), h('span', { class: 'dpp-en-mono' }, r ? `${r.batchNo || '—'} · ${fmtNum(r.quantityTon, 2)} t` : '—')]),
+                h('div', {}, [h('b', {}, 'Compliance Band: '), h('span', { class: 'dpp-en-mono' }, r ? (r.thresholdOk ? `PASS (≤ ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t)` : `EXCEEDS (> ${fmtNum(r.thresholdIntensity, 3)})`) : 'Pending Verification')]),
+                h('div', {}, [h('b', {}, 'Authority Chain Block: '), h('span', { class: 'dpp-en-mono' }, r && r.chainAnchored ? `Block #${ch.blockIndex ?? '—'}` : '—')]),
+                h('div', {}, [h('b', {}, 'Pedersen Commitment: '), h('span', { class: 'dpp-en-mono' }, r && r.commitment ? String(r.commitment).slice(0, 24) + '…' : '—')]),
+              ]),
+              h('div', { style: 'font-size:12px;line-height:1.65;color:#1e293b;display:flex;flex-direction:column;gap:10px' }, [
+                h('div', {}, [
+                  h('b', { style: 'color:#000028' }, '1. Cryptographic Trade-Secret Protection (SM2 + Bulletproofs v2 IPA + SM3): '),
+                  'The producer commits to product-level Specific Embedded Emissions (SEE) using Pedersen commitments over the SM2 elliptic curve and proves threshold compliance via logarithmic Bulletproofs v2 Inner-Product Arguments with SM3 Fiat-Shamir transcripts. EU importers verify compliance mathematically without accessing proprietary factory recipes, raw material blends, or unit energy consumption.',
+                ]),
+                h('div', {}, [
+                  h('b', { style: 'color:#000028' }, '2. Statutory Verification Boundary (EU Regulation 2023/956): '),
+                  'This ZK-DPP serves as tamper-evident supply-chain pre-verification and cryptographic provenance evidence. It does NOT replace statutory verification performed by an EU-accredited CBAM verifier under Regulation (EU) 2023/956 and Implementing Regulation (EU) 2023/1773.',
+                ]),
+                h('div', {}, [
+                  h('b', { style: 'color:#000028' }, '3. Authorized Auditor De-Blinding & Verifier Sandbox: '),
+                  'For statutory audits, the producer may attach an encrypted Audit Trapdoor (SM2 ECDH + AES-256-GCM) and issue time-limited read-only Verifier Sandbox credentials, enabling accredited verifiers to unblind underlying activity data and confirm byte-for-byte consistency with the on-chain Pedersen commitment while maintaining zero-knowledge privacy toward commercial counterparties.',
+                ]),
+              ]),
+              h('div', { class: 'no-print', style: 'margin-top:16px;display:flex;gap:8px;justify-content:flex-end' }, [
+                h('button', { class: 'dpp-en-btn', onClick: () => window.print() }, 'Print / Save as PDF'),
+                h('button', { class: 'dpp-en-btn ghost', style: 'color:#000028 !important;border-color:#000028 !important', onClick: () => { showBrief.value = false; } }, 'Close Preview'),
+              ]),
+            ]),
           ]),
         ]);
       };

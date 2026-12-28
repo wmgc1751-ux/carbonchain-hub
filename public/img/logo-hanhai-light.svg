@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 44" width="380" height="44" role="img" aria-label="HANHAI | CarbonChain Hub">
+  <!-- Light-surface Siemens-style bold geometric uppercase wordmark -->
+  <text x="2" y="31" fill="#000028" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="900" letter-spacing="2.2">HANHAI</text>
+  <!-- 2px Industrial Teal vertical divider -->
+  <rect x="136" y="10" width="2" height="24" fill="#009999"/>
+  <!-- Sub-brand lockup -->
+  <text x="150" y="29" fill="#000028" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="0.4">CarbonChain Hub</text>
+</svg>

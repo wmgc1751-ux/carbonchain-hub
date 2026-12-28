@@ -223,7 +223,7 @@
           /* ===== 顶部全局状态栏 ===== */
           h('div', { class: 'matrix-head' }, [
             h('div', { class: 'matrix-head-left' }, [
-              h('div', { class: 'brand-logo', style: 'width:48px;height:26px' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通' })]),
+              h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:26px;width:auto;display:block;flex:none' }),
               h('div', { class: 'matrix-title-block' }, [
                 h('h1', { class: 'matrix-title' }, '碳链通 · 工业碳资产动态核算可信存证平台'),
                 h('div', { class: 'matrix-sub' }, 'Carbon Matrix · 数据库实时聚合 + 权威链存证 · 国密 SM2/SM3 验签'),

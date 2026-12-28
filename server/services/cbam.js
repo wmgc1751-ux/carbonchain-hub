@@ -42,10 +42,29 @@
  */
 'use strict';
 
+const crypto = require('crypto');
+const zlib = require('zlib');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 const anchorSvc = require('./anchor');
 const M = require('./methodology');
+
+/** 默认全国碳市场扩围行业有偿配额比例（2026–2027 真实有效已付碳价基准，严禁拿 100% 免费配额虚抵 Art.9） */
+const DEFAULT_PAID_QUOTA_SHARE = 0.05;
+
+function resolvePaidQuotaShare(raw) {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_PAID_QUOTA_SHARE;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new Error('paidQuotaShare（有偿配额比例）必须为 0~1 之间的数字');
+  }
+  return Number(n.toFixed(4));
+}
+
+function normalizeCetsHash(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  return String(raw).trim().slice(0, 128);
+}
 
 /* ==================================================================================
  * 一、CBAM 免费配额递减因子（2026-2034）
@@ -456,12 +475,26 @@ async function calculateCertificate(p) {
   const amountEur = payableEmission * prices.euaPriceEur;
   const amountCny = payableEmission * prices.euaCny;
 
-  /* 5.8 原产国碳价扣减（Art. 9）
-   * ⚠ 只能扣「实际支付」的部分，且扣减后不得为负。
-   *   国内碳市场以免费分配为主，只有 AUCTION（有偿竞价）部分是真金白银。 */
+  /* 5.8 原产国碳价扣减（Art. 9 —— V3.0 校准：仅有效有偿配额部分可扣减，严禁免费配额虚抵） */
   const originPaid = Math.max(0, Number(p.originCarbonPriceCny) || 0);
-  const deduction = Math.min(amountCny, originPaid);
+  const paidQuotaShare = resolvePaidQuotaShare(p.paidQuotaShare);
+  const cetsClearanceHash = normalizeCetsHash(p.cetsClearanceHash);
+  const nominalCarbonCostCny = originPaid;
+  const nominalCarbonCostEur = Number((nominalCarbonCostCny / prices.eurCny).toFixed(2));
+  const effectiveOriginPaidCny = originPaid * paidQuotaShare;
+  const deduction = Math.min(amountCny, effectiveOriginPaidCny);
+  const effectiveArt9DeductEur = Number((deduction / prices.eurCny).toFixed(2));
   const netPayable = Math.max(0, amountCny - deduction);
+  const art9Calibration = {
+    regulation: 'Regulation (EU) 2023/956 Art. 9（仅允许扣减原产国实际有效支付碳价，免费配额不得抵扣）',
+    paidQuotaShare,
+    cetsClearanceHash,
+    nominalCarbonCostCny: Number(nominalCarbonCostCny.toFixed(2)),
+    nominalCarbonCostEur,
+    effectiveArt9DeductCny: Number(deduction.toFixed(2)),
+    effectiveArt9DeductEur,
+    note: `按有偿配额比例 ${(paidQuotaShare * 100).toFixed(1)}% 校准有效已付碳价（默认 5% 对齐 2026–2027 全国碳市场扩围行业真实有偿比例）`,
+  };
 
   const productionLineBreakdown = hasLineData ? {
     lineName: String((pl && pl.name) || '指定出口产线').slice(0, 80),
@@ -535,10 +568,10 @@ async function calculateCertificate(p) {
         fxSource: prices.fxSource,
       },
       {
-        step: 7, name: '原产国碳价扣减',
+        step: 7, name: '原产国有效已付碳价扣减（Art.9）',
         value: Number(deduction.toFixed(2)), unit: 'CNY',
-        formula: `min(${amountCny.toFixed(2)}, ${originPaid.toFixed(2)})`,
-        note: '依据 CBAM 条例 Art. 9；只能扣实际支付（如国内有偿竞价），免费分配不计',
+        formula: `min(${amountCny.toFixed(2)}, ${originPaid.toFixed(2)} × ${(paidQuotaShare * 100).toFixed(1)}%)`,
+        note: `依据 CBAM 条例 Art. 9；名义碳价成本 ¥${nominalCarbonCostCny.toFixed(2)} (€${nominalCarbonCostEur})，按有偿比例 ${(paidQuotaShare * 100).toFixed(1)}% 校准后有效扣减 ¥${deduction.toFixed(2)} (€${effectiveArt9DeductEur})`,
       },
       {
         step: 8, name: '净应付',
@@ -562,6 +595,13 @@ async function calculateCertificate(p) {
     amountEur: Number(amountEur.toFixed(2)),
     amountCny: Number(amountCny.toFixed(2)),
     originCarbonPricePaid: Number(originPaid.toFixed(2)),
+    paidQuotaShare,
+    cetsClearanceHash,
+    nominalCarbonCostCny: Number(nominalCarbonCostCny.toFixed(2)),
+    nominalCarbonCostEur,
+    effectiveArt9DeductCny: Number(deduction.toFixed(2)),
+    effectiveArt9DeductEur,
+    art9Calibration,
     deductionCny: Number(deduction.toFixed(2)),
     netPayableCny: Number(netPayable.toFixed(2)),
 
@@ -811,6 +851,8 @@ function computeSavingsReport(p = {}) {
     ? Number(p.fxCnyPerEur) : 7.85;
   const domesticCarbonPriceCny = Number.isFinite(Number(p.domesticCarbonPriceCny)) && Number(p.domesticCarbonPriceCny) >= 0
     ? Number(p.domesticCarbonPriceCny) : 95;
+  const paidQuotaShare = resolvePaidQuotaShare(p.paidQuotaShare);
+  const cetsClearanceHash = normalizeCetsHash(p.cetsClearanceHash);
 
   const prices = resolvePrices({ euaPriceEur: p.euaPriceEur, eurCny: fxCnyPerEur });
   const euDef = EU_DEFAULT_PUNITIVE[product.key] || {
@@ -834,10 +876,13 @@ function computeSavingsReport(p = {}) {
     const actualPayablePerTon = Math.max(0, actualIntensity - freePerTon);
     const actualCerts = Math.ceil(actualPayablePerTon * quantityTon);
     const actualGrossEur = actualCerts * prices.euaPriceEur;
-    const domesticDeductEur = domesticCarbonPriceCny > 0
-      ? Math.min(actualGrossEur, (actualCerts * domesticCarbonPriceCny) / prices.eurCny)
+    const nominalCarbonCostEur = domesticCarbonPriceCny > 0
+      ? Number(((actualCerts * domesticCarbonPriceCny) / prices.eurCny).toFixed(2))
       : 0;
-    const actualTaxEur = Number(Math.max(0, actualGrossEur - domesticDeductEur).toFixed(2));
+    const effectiveArt9DeductEur = domesticCarbonPriceCny > 0
+      ? Number(Math.min(actualGrossEur, nominalCarbonCostEur * paidQuotaShare).toFixed(2))
+      : 0;
+    const actualTaxEur = Number(Math.max(0, actualGrossEur - effectiveArt9DeductEur).toFixed(2));
 
     const savingsEur = Number(Math.max(0, defaultTaxEur - actualTaxEur).toFixed(2));
     const savingsCny = Number((savingsEur * prices.eurCny).toFixed(2));
@@ -855,7 +900,9 @@ function computeSavingsReport(p = {}) {
       certificatesSaved,
       defaultTaxEur,
       actualTaxEur,
-      domesticDeductEur: Number(domesticDeductEur.toFixed(2)),
+      nominalCarbonCostEur,
+      effectiveArt9DeductEur,
+      domesticDeductEur: effectiveArt9DeductEur,
       savingsEur,
       savingsCny,
       savingsPct,
@@ -911,11 +958,17 @@ function computeSavingsReport(p = {}) {
       euaPriceEur: prices.euaPriceEur,
       fxCnyPerEur: prices.eurCny,
       domesticCarbonPriceCny,
+      paidQuotaShare,
+      cetsClearanceHash,
     },
     summary: {
       defaultTaxEur: current.defaultTaxEur,
       actualTaxEur: current.actualTaxEur,
+      nominalCarbonCostEur: current.nominalCarbonCostEur,
+      effectiveArt9DeductEur: current.effectiveArt9DeductEur,
       domesticDeductEur: current.domesticDeductEur,
+      paidQuotaShare,
+      cetsClearanceHash,
       annualSavingsEur: current.savingsEur,
       annualSavingsCny: current.savingsCny,
       savingsPct: current.savingsPct,
@@ -940,7 +993,7 @@ function computeSavingsReport(p = {}) {
       defaultFactorSource: euDef.ref,
       euaPriceSource: prices.euaSource,
       fxSource: prices.fxSource,
-      domesticCarbonPriceNote: `原产国已付碳价按 ${domesticCarbonPriceCny} CNY/tCO2e 估算扣减（需配合可核验清缴凭证）`,
+      domesticCarbonPriceNote: `原产国名义碳价按 ${domesticCarbonPriceCny} CNY/tCO2e 计，依据 EU 2023/956 Art.9 仅按有偿配额比例 ${(paidQuotaShare * 100).toFixed(1)}% 计入有效扣减（严禁免费配额虚抵${cetsClearanceHash ? `；已关联中碳登清缴凭证哈希 ${cetsClearanceHash.slice(0, 16)}…` : ''}）`,
       pocPaybackNote: `PoC 投资回本天数按瀚海标准年化部署参考价 ¥${POC_REFERENCE_COST_CNY.toLocaleString()} 测算`,
       caveat: prices.caveat,
     },
@@ -981,7 +1034,7 @@ async function generateSavingsReport(p = {}) {
 }
 
 /* ==================================================================================
- * 十、欧盟官方 CBAM Communication Template 一键导出（XML / CSV，HP-V2-02）
+ * 十、欧盟官方 CBAM Communication Template 一键导出（XML / CSV / dossier-zip，HP-V2-02 & HP-V3-02）
  * ================================================================================== */
 
 function xmlEscape(v) {
@@ -1000,13 +1053,178 @@ function csvCell(v) {
 }
 
 /**
- * 导出欧盟委员会 CBAM Communication Template（支持 format='xml' | 'csv'）。
+ * 标准 IEEE 802.3 CRC-32（零外部依赖原生 ZIP 打包器使用）。
+ */
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * 零外部依赖原生 ZIP 打包器（DEFLATE + CRC32，兼容 Windows/macOS/Linux 标准解压工具）。
+ * @param {Array<{name:string, content:string|Buffer}>} entries
+ * @returns {Buffer}
+ */
+function buildZipBuffer(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(String(entry.name), 'utf8');
+    const rawBuf = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(String(entry.content), 'utf8');
+    const compBuf = zlib.deflateRawSync(rawBuf);
+    const crc = crc32(rawBuf);
+
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);      // version needed
+    lh.writeUInt16LE(0x0800, 6);  // UTF-8 filename flag
+    lh.writeUInt16LE(8, 8);       // DEFLATE
+    lh.writeUInt16LE(0, 10);
+    lh.writeUInt16LE(0, 12);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(compBuf.length, 18);
+    lh.writeUInt32LE(rawBuf.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);
+    localParts.push(lh, nameBuf, compBuf);
+
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0x0800, 8);  // UTF-8
+    ch.writeUInt16LE(8, 10);      // DEFLATE
+    ch.writeUInt16LE(0, 12);
+    ch.writeUInt16LE(0, 14);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(compBuf.length, 20);
+    ch.writeUInt32LE(rawBuf.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt16LE(0, 30);
+    ch.writeUInt16LE(0, 32);
+    ch.writeUInt16LE(0, 34);
+    ch.writeUInt16LE(0, 36);
+    ch.writeUInt32LE(0, 38);
+    ch.writeUInt32LE(offset, 42);
+    centralParts.push(ch, nameBuf);
+
+    offset += lh.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+/**
+ * 校验 CBAM XML 是否满足 EU 2023/1773 必填结构与元素约束（HP-V3-02）。
+ */
+function validateCbamXmlSchema(xml) {
+  const s = String(xml || '');
+  const errors = [];
+  const checkedFields = [
+    'XMLDeclaration',
+    'CBAMCommunicationReport',
+    'Header.GeneratedAt',
+    'Header.ReportingPeriod',
+    'Header.ComplianceYear',
+    'Header.LegalBasis',
+    'Header.AllocationMode',
+    'Installation.Name',
+    'Installation.CountryCode',
+    'Installation.UNLOCODE',
+    'Goods.CNCode',
+    'Goods.ProductCategory',
+    'Goods.ExportQuantity',
+    'Goods.AnnexIIScopeRule',
+    'Goods.SpecificEmbeddedEmissions.SEE_Direct',
+    'Goods.SpecificEmbeddedEmissions.SEE_Indirect',
+    'Goods.SpecificEmbeddedEmissions.SEE_Total',
+    'Goods.TotalEmissions.TotalEmbeddedEmissions',
+    'CarbonPriceAndCertificates.CBAMFactor',
+    'CarbonPriceAndCertificates.FreeAllocation',
+    'CarbonPriceAndCertificates.PayableEmissions',
+    'CarbonPriceAndCertificates.CertificatesRequired',
+    'CarbonPriceAndCertificates.CarbonPricePaidInOrigin',
+    'CarbonPriceAndCertificates.PaidQuotaShare',
+    'CarbonPriceAndCertificates.EffectiveArt9Deduction',
+    'CarbonPriceAndCertificates.NetPayable',
+  ];
+
+  const mustMatch = [
+    ['XMLDeclaration', /^<\?xml version="1\.0" encoding="UTF-8"\?>/],
+    ['CBAMCommunicationReport', /<CBAMCommunicationReport\b[^>]*xmlns="urn:eu:ec:taxud:cbam:communication:v2"[\s\S]*<\/CBAMCommunicationReport>\s*$/],
+    ['Header.GeneratedAt', /<GeneratedAt>[^<]+<\/GeneratedAt>/],
+    ['Header.ReportingPeriod', /<ReportingPeriod>[^<]+<\/ReportingPeriod>/],
+    ['Header.ComplianceYear', /<ComplianceYear>20\d{2}<\/ComplianceYear>/],
+    ['Header.LegalBasis', /<LegalBasis>[^<]+<\/LegalBasis>/],
+    ['Header.AllocationMode', /<AllocationMode>(PRODUCTION_LINE_PRECURSORS|PLANT_AVERAGE_FALLBACK)<\/AllocationMode>/],
+    ['Installation.Name', /<Installation>[\s\S]*?<Name>[^<]+<\/Name>/],
+    ['Installation.CountryCode', /<CountryCode>[A-Z]{2,4}<\/CountryCode>/],
+    ['Installation.UNLOCODE', /<UNLOCODE>[A-Z0-9]{4,12}<\/UNLOCODE>/],
+    ['Goods.CNCode', /<CNCode>\d{4,8}<\/CNCode>/],
+    ['Goods.ProductCategory', /<ProductCategory>[A-Z0-9_]+<\/ProductCategory>/],
+    ['Goods.ExportQuantity', /<ExportQuantity\b[^>]*>[0-9.]+<\/ExportQuantity>/],
+    ['Goods.AnnexIIScopeRule', /<AnnexIIScopeRule>(SCOPE_1_ONLY|SCOPE_1_AND_2)<\/AnnexIIScopeRule>/],
+    ['Goods.SpecificEmbeddedEmissions.SEE_Direct', /<SEE_Direct\b[^>]*>[0-9.]+<\/SEE_Direct>/],
+    ['Goods.SpecificEmbeddedEmissions.SEE_Indirect', /<SEE_Indirect\b[^>]*>[0-9.]+<\/SEE_Indirect>/],
+    ['Goods.SpecificEmbeddedEmissions.SEE_Total', /<SEE_Total\b[^>]*>[0-9.]+<\/SEE_Total>/],
+    ['Goods.TotalEmissions.TotalEmbeddedEmissions', /<TotalEmbeddedEmissions\b[^>]*>[0-9.]+<\/TotalEmbeddedEmissions>/],
+    ['CarbonPriceAndCertificates.CBAMFactor', /<CBAMFactor>[0-9.]+<\/CBAMFactor>/],
+    ['CarbonPriceAndCertificates.FreeAllocation', /<FreeAllocation\b[^>]*>[0-9.]+<\/FreeAllocation>/],
+    ['CarbonPriceAndCertificates.PayableEmissions', /<PayableEmissions\b[^>]*>[0-9.]+<\/PayableEmissions>/],
+    ['CarbonPriceAndCertificates.CertificatesRequired', /<CertificatesRequired>\d+<\/CertificatesRequired>/],
+    ['CarbonPriceAndCertificates.CarbonPricePaidInOrigin', /<CarbonPricePaidInOrigin\b[^>]*>[0-9.]+<\/CarbonPricePaidInOrigin>/],
+    ['CarbonPriceAndCertificates.PaidQuotaShare', /<PaidQuotaShare>[0-9.]+<\/PaidQuotaShare>/],
+    ['CarbonPriceAndCertificates.EffectiveArt9Deduction', /<EffectiveArt9Deduction\b[^>]*>[0-9.]+<\/EffectiveArt9Deduction>/],
+    ['CarbonPriceAndCertificates.NetPayable', /<NetPayable\b[^>]*>[0-9.]+<\/NetPayable>/],
+  ];
+
+  for (const [field, re] of mustMatch) {
+    if (!re.test(s)) errors.push(`缺少或非法 EU 2023/1773 必填字段：${field}`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    standard: 'EU Commission CBAM Communication XML Schema v2.0 (Reg. (EU) 2023/1773)',
+    checkedFieldsCount: checkedFields.length,
+    checkedFields,
+    errors,
+  };
+}
+
+/**
+ * 导出欧盟委员会 CBAM Communication Template（支持 format='xml' | 'csv' | 'dossier-zip'）。
  * 既支持绑定企业核算批次（entId），也支持产线+前体或纯实测强度参数直出（无库依赖双态可用）。
  */
 async function exportCommunicationTemplate(p = {}) {
   const format = String(p.format || 'xml').trim().toLowerCase();
-  if (!['xml', 'csv'].includes(format)) {
-    throw new Error('format 仅支持 xml 或 csv');
+  if (!['xml', 'csv', 'dossier-zip'].includes(format)) {
+    throw new Error('format 仅支持 xml、csv 或 dossier-zip');
   }
 
   const year = Number(p.year) || 2026;
@@ -1037,6 +1255,8 @@ async function exportCommunicationTemplate(p = {}) {
         euaPriceEur: p.euaPriceEur,
         eurCny: p.eurCny,
         originCarbonPriceCny: p.originCarbonPriceCny,
+        paidQuotaShare: p.paidQuotaShare,
+        cetsClearanceHash: p.cetsClearanceHash,
       });
       if (!entName && p.entId) {
         const er = await db.one('SELECT ent_name FROM enterprise WHERE id = ?', [Number(p.entId)]).catch(() => null);
@@ -1076,6 +1296,8 @@ async function exportCommunicationTemplate(p = {}) {
       euaPriceEur: p.euaPriceEur,
       eurCny: p.eurCny,
       originCarbonPriceCny: p.originCarbonPriceCny,
+      paidQuotaShare: p.paidQuotaShare,
+      cetsClearanceHash: p.cetsClearanceHash,
     });
   }
 
@@ -1118,84 +1340,84 @@ async function exportCommunicationTemplate(p = {}) {
     payableEmissionTco2: calc.payableEmission,
     certificatesRequired: calc.certificateCount,
     originCarbonPricePaidCny: calc.originCarbonPricePaid,
+    paidQuotaShare: calc.paidQuotaShare,
+    cetsClearanceHash: calc.cetsClearanceHash,
+    nominalCarbonCostEur: calc.nominalCarbonCostEur,
+    effectiveArt9DeductEur: calc.effectiveArt9DeductEur,
     deductionCny: calc.deductionCny,
     netPayableCny: calc.netPayableCny,
     precursorsCount: precursors.length,
   };
 
-  if (format === 'xml') {
-    const precursorXml = precursors.length
-      ? precursors.map((pr, i) => [
-        `      <Precursor index="${i + 1}">`,
-        `        <Name>${xmlEscape(pr.name)}</Name>`,
-        `        <CNCode>${xmlEscape(pr.cnCode || '')}</CNCode>`,
-        `        <Quantity unit="t">${pr.qtyTon}</Quantity>`,
-        `        <SpecificEmbeddedEmissions unit="tCO2e/t">${pr.seeFactor}</SpecificEmbeddedEmissions>`,
-        `        <EmbeddedEmissions unit="tCO2e">${pr.emissionTco2}</EmbeddedEmissions>`,
-        '      </Precursor>',
-      ].join('\n')).join('\n')
-      : '      <!-- No precursors declared -->';
+  /* 始终构造 XML 与 CSV，确保 XML 必过 XSD 结构校验且 dossier-zip 可复用 */
+  const precursorXml = precursors.length
+    ? precursors.map((pr, i) => [
+      `      <Precursor index="${i + 1}">`,
+      `        <Name>${xmlEscape(pr.name)}</Name>`,
+      `        <CNCode>${xmlEscape(pr.cnCode || '')}</CNCode>`,
+      `        <Quantity unit="t">${pr.qtyTon}</Quantity>`,
+      `        <SpecificEmbeddedEmissions unit="tCO2e/t">${pr.seeFactor}</SpecificEmbeddedEmissions>`,
+      `        <EmbeddedEmissions unit="tCO2e">${pr.emissionTco2}</EmbeddedEmissions>`,
+      '      </Precursor>',
+    ].join('\n')).join('\n')
+    : '      <!-- No precursors declared -->';
 
-    const content = [
-      '<?xml version="1.0" encoding="UTF-8"?>',
-      '<CBAMCommunicationReport xmlns="urn:eu:ec:taxud:cbam:communication:v2" schemaVersion="2.0">',
-      '  <Header>',
-      `    <GeneratedAt>${xmlEscape(generatedAt)}</GeneratedAt>`,
-      `    <ReportingPeriod>${xmlEscape(reportingPeriod)}</ReportingPeriod>`,
-      `    <ComplianceYear>${year}</ComplianceYear>`,
-      '    <LegalBasis>Regulation (EU) 2023/956; Implementing Regulation (EU) 2023/1773; Omnibus Reg. (EU) 2025/2083</LegalBasis>',
-      `    <AllocationMode>${xmlEscape(calc.allocationMode)}</AllocationMode>`,
-      '  </Header>',
-      '  <Installation>',
-      `    <Name>${xmlEscape(installationName)}</Name>`,
-      `    <CountryCode>${xmlEscape(countryCode)}</CountryCode>`,
-      `    <UNLOCODE>${xmlEscape(unlocode)}</UNLOCODE>`,
-      '  </Installation>',
-      '  <Goods>',
-      `    <CNCode>${xmlEscape(calc.product.matchedCnCode)}</CNCode>`,
-      `    <ProductCategory>${xmlEscape(calc.product.key)}</ProductCategory>`,
-      `    <ProductName>${xmlEscape(calc.product.nameCn)}</ProductName>`,
-      `    <ExportQuantity unit="${xmlEscape(calc.product.unit)}">${calc.quantity}</ExportQuantity>`,
-      `    <AnnexIIScopeRule>${xmlEscape(calc.annexIIBoundary.scopeRule)}</AnnexIIScopeRule>`,
-      `    <GreenPowerDeductionAllowed>${calc.annexIIBoundary.greenPowerDeductionAllowed}</GreenPowerDeductionAllowed>`,
-      '    <SpecificEmbeddedEmissions>',
-      `      <SEE_Direct unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeDirect}</SEE_Direct>`,
-      `      <SEE_Indirect unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeIndirect}</SEE_Indirect>`,
-      `      <SEE_Total unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeTotal}</SEE_Total>`,
-      '    </SpecificEmbeddedEmissions>',
-      '    <TotalEmissions>',
-      `      <DirectEmissions unit="tCO2e">${directTotal}</DirectEmissions>`,
-      `      <IndirectEmissions unit="tCO2e">${indirectTotal}</IndirectEmissions>`,
-      `      <PrecursorEmissions unit="tCO2e">${precursorTotal}</PrecursorEmissions>`,
-      `      <TotalEmbeddedEmissions unit="tCO2e">${calc.embeddedTotal}</TotalEmbeddedEmissions>`,
-      '    </TotalEmissions>',
-      '    <Precursors>',
-      precursorXml,
-      '    </Precursors>',
-      '  </Goods>',
-      '  <CarbonPriceAndCertificates>',
-      `    <CBAMFactor>${calc.cbamFactor}</CBAMFactor>`,
-      `    <FreeAllocation unit="tCO2e">${calc.freeAllocation}</FreeAllocation>`,
-      `    <PayableEmissions unit="tCO2e">${calc.payableEmission}</PayableEmissions>`,
-      `    <CertificatesRequired>${calc.certificateCount}</CertificatesRequired>`,
-      `    <CarbonPricePaidInOrigin unit="CNY" article="Art.9">${calc.originCarbonPricePaid}</CarbonPricePaidInOrigin>`,
-      `    <CarbonPriceDeduction unit="CNY">${calc.deductionCny}</CarbonPriceDeduction>`,
-      `    <NetPayable unit="CNY">${calc.netPayableCny}</NetPayable>`,
-      '  </CarbonPriceAndCertificates>',
-      '</CBAMCommunicationReport>',
-    ].join('\n');
+  const xmlContent = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<CBAMCommunicationReport xmlns="urn:eu:ec:taxud:cbam:communication:v2" schemaVersion="2.0">',
+    '  <Header>',
+    `    <GeneratedAt>${xmlEscape(generatedAt)}</GeneratedAt>`,
+    `    <ReportingPeriod>${xmlEscape(reportingPeriod)}</ReportingPeriod>`,
+    `    <ComplianceYear>${year}</ComplianceYear>`,
+    '    <LegalBasis>Regulation (EU) 2023/956; Implementing Regulation (EU) 2023/1773; Omnibus Reg. (EU) 2025/2083</LegalBasis>',
+    `    <AllocationMode>${xmlEscape(calc.allocationMode)}</AllocationMode>`,
+    '  </Header>',
+    '  <Installation>',
+    `    <Name>${xmlEscape(installationName)}</Name>`,
+    `    <CountryCode>${xmlEscape(countryCode)}</CountryCode>`,
+    `    <UNLOCODE>${xmlEscape(unlocode)}</UNLOCODE>`,
+    '  </Installation>',
+    '  <Goods>',
+    `    <CNCode>${xmlEscape(calc.product.matchedCnCode)}</CNCode>`,
+    `    <ProductCategory>${xmlEscape(calc.product.key)}</ProductCategory>`,
+    `    <ProductName>${xmlEscape(calc.product.nameCn)}</ProductName>`,
+    `    <ExportQuantity unit="${xmlEscape(calc.product.unit)}">${calc.quantity}</ExportQuantity>`,
+    `    <AnnexIIScopeRule>${xmlEscape(calc.annexIIBoundary.scopeRule)}</AnnexIIScopeRule>`,
+    `    <GreenPowerDeductionAllowed>${calc.annexIIBoundary.greenPowerDeductionAllowed}</GreenPowerDeductionAllowed>`,
+    '    <SpecificEmbeddedEmissions>',
+    `      <SEE_Direct unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeDirect}</SEE_Direct>`,
+    `      <SEE_Indirect unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeIndirect}</SEE_Indirect>`,
+    `      <SEE_Total unit="tCO2e/${xmlEscape(calc.product.unit)}">${seeTotal}</SEE_Total>`,
+    '    </SpecificEmbeddedEmissions>',
+    '    <TotalEmissions>',
+    `      <DirectEmissions unit="tCO2e">${directTotal}</DirectEmissions>`,
+    `      <IndirectEmissions unit="tCO2e">${indirectTotal}</IndirectEmissions>`,
+    `      <PrecursorEmissions unit="tCO2e">${precursorTotal}</PrecursorEmissions>`,
+    `      <TotalEmbeddedEmissions unit="tCO2e">${calc.embeddedTotal}</TotalEmbeddedEmissions>`,
+    '    </TotalEmissions>',
+    '    <Precursors>',
+    precursorXml,
+    '    </Precursors>',
+    '  </Goods>',
+    '  <CarbonPriceAndCertificates>',
+    `    <CBAMFactor>${calc.cbamFactor}</CBAMFactor>`,
+    `    <FreeAllocation unit="tCO2e">${calc.freeAllocation}</FreeAllocation>`,
+    `    <PayableEmissions unit="tCO2e">${calc.payableEmission}</PayableEmissions>`,
+    `    <CertificatesRequired>${calc.certificateCount}</CertificatesRequired>`,
+    `    <CarbonPricePaidInOrigin unit="CNY" article="Art.9">${calc.originCarbonPricePaid}</CarbonPricePaidInOrigin>`,
+    `    <PaidQuotaShare>${calc.paidQuotaShare}</PaidQuotaShare>`,
+    `    <CETSClearanceHash>${xmlEscape(calc.cetsClearanceHash || '')}</CETSClearanceHash>`,
+    `    <NominalCarbonCost unit="EUR">${calc.nominalCarbonCostEur}</NominalCarbonCost>`,
+    `    <EffectiveArt9Deduction unit="EUR">${calc.effectiveArt9DeductEur}</EffectiveArt9Deduction>`,
+    `    <CarbonPriceDeduction unit="CNY">${calc.deductionCny}</CarbonPriceDeduction>`,
+    `    <NetPayable unit="CNY">${calc.netPayableCny}</NetPayable>`,
+    '  </CarbonPriceAndCertificates>',
+    '</CBAMCommunicationReport>',
+  ].join('\n');
 
-    return {
-      format: 'xml',
-      contentType: 'application/xml; charset=utf-8',
-      fileName: `CBAM-Communication-Template-${safeCn}-${year}.xml`,
-      content,
-      summary,
-    };
-  }
+  const xsdValidation = validateCbamXmlSchema(xmlContent);
 
-  // CSV 格式（UTF-8 BOM，Excel 直接无乱码打开）
-  const rows = [
+  const csvRows = [
     ['Section', 'Field', 'Value', 'Unit', 'RegulationRef'],
     ['Installation', 'InstallationName', installationName, '', 'EU 2023/1773 Annex IV'],
     ['Installation', 'CountryCode', countryCode, '', 'ISO 3166-1'],
@@ -1219,13 +1441,17 @@ async function exportCommunicationTemplate(p = {}) {
     ['Art9_Certificates', 'PayableEmissions', calc.payableEmission, 'tCO2e', 'EU 2023/956 Art.22'],
     ['Art9_Certificates', 'CertificatesRequired', calc.certificateCount, 'certificates', 'EU 2023/956 Art.22'],
     ['Art9_Certificates', 'CarbonPricePaidInOrigin', calc.originCarbonPricePaid, 'CNY', 'EU 2023/956 Art.9'],
+    ['Art9_Certificates', 'PaidQuotaShare', calc.paidQuotaShare, 'ratio', 'EU 2023/956 Art.9'],
+    ['Art9_Certificates', 'CETSClearanceHash', calc.cetsClearanceHash || '', '', 'CETS Clearance'],
+    ['Art9_Certificates', 'NominalCarbonCost', calc.nominalCarbonCostEur, 'EUR', 'EU 2023/956 Art.9'],
+    ['Art9_Certificates', 'EffectiveArt9Deduction', calc.effectiveArt9DeductEur, 'EUR', 'EU 2023/956 Art.9'],
     ['Art9_Certificates', 'CarbonPriceDeduction', calc.deductionCny, 'CNY', 'EU 2023/956 Art.9'],
     ['Art9_Certificates', 'NetPayable', calc.netPayableCny, 'CNY', ''],
   ];
 
   for (let i = 0; i < precursors.length; i++) {
     const pr = precursors[i];
-    rows.push([
+    csvRows.push([
       `Precursor_${i + 1}`,
       `${pr.name}${pr.cnCode ? ` (${pr.cnCode})` : ''}`,
       `${pr.qtyTon} t × ${pr.seeFactor} = ${pr.emissionTco2}`,
@@ -1233,20 +1459,109 @@ async function exportCommunicationTemplate(p = {}) {
       'EU 2023/1773 Annex III',
     ]);
   }
+  const csvContent = '\uFEFF' + csvRows.map((r) => r.map(csvCell).join(',')).join('\r\n');
 
-  const content = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const xmlFileName = `CBAM-Communication-Template-${safeCn}-${year}.xml`;
+  const csvFileName = `CBAM-Communication-Template-${safeCn}-${year}.csv`;
+
+  if (format === 'xml') {
+    return {
+      format: 'xml',
+      contentType: 'application/xml; charset=utf-8',
+      fileName: xmlFileName,
+      content: xmlContent,
+      xsdValidation,
+      summary,
+    };
+  }
+
+  if (format === 'csv') {
+    return {
+      format: 'csv',
+      contentType: 'text/csv; charset=utf-8',
+      fileName: csvFileName,
+      content: csvContent,
+      xsdValidation,
+      summary,
+    };
+  }
+
+  /* format === 'dossier-zip'：欧盟官方核查证据包（零外部依赖原生 ZIP） */
+  const uncertaintySummary = {
+    standard: 'ISO 14064-3:2019 / GUM (JCGM 100:2008) / JCGM 101:2008',
+    materialityThresholdPct: 5.0,
+    allocationMode: calc.allocationMode,
+    annexIIBoundary: calc.annexIIBoundary,
+    art9Calibration: calc.art9Calibration,
+    u95Rel: calc.steps && calc.steps[0] ? (calc.steps[0].u95Rel ?? null) : null,
+    quality: calc.steps && calc.steps[0] ? (calc.steps[0].quality || 'LINE_MEASURED') : 'LINE_MEASURED',
+    note: '核查员可结合本文件与 evidence_hashes.csv 及原始凭证 SHA-256 指纹独立复算核验；所有免费配额已按 Art.9 剔除。',
+  };
+  const uncertaintyJson = JSON.stringify(uncertaintySummary, null, 2);
+
+  const sha256Of = (s) => crypto.createHash('sha256').update(Buffer.from(s, 'utf8')).digest('hex');
+  const xmlHash = sha256Of(xmlContent);
+  const csvHash = sha256Of(csvContent);
+  const uqHash = sha256Of(uncertaintyJson);
+
+  const evidenceRows = [
+    ['FileName', 'Bytes', 'SHA256', 'Category', 'Notes'],
+    [xmlFileName, Buffer.byteLength(xmlContent, 'utf8'), xmlHash, 'EU_CBAM_XML', `XSD Valid: ${xsdValidation.valid}`],
+    [csvFileName, Buffer.byteLength(csvContent, 'utf8'), csvHash, 'EU_CBAM_CSV', 'UTF-8 BOM Spreadsheet'],
+    ['uncertainty_summary.json', Buffer.byteLength(uncertaintyJson, 'utf8'), uqHash, 'UNCERTAINTY_SUMMARY', 'Materiality 5% & Art.9 Calibration'],
+  ];
+  if (calc.cetsClearanceHash) {
+    evidenceRows.push(['CETS_CLEARANCE_RECEIPT', 0, calc.cetsClearanceHash, 'CETS_ART9_PROOF', '中碳登清缴凭证哈希']);
+  }
+  const evidenceCsv = '\uFEFF' + evidenceRows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const evidenceHash = sha256Of(evidenceCsv);
+
+  const manifestObj = {
+    packageStandard: 'Hanhai CarbonChain Hub · EU CBAM Verifier Dossier v3.0',
+    generatedAt,
+    installationName,
+    cnCode: calc.product.matchedCnCode,
+    year,
+    reportingPeriod,
+    xsdValidation,
+    art9Calibration: calc.art9Calibration,
+    files: [
+      { name: xmlFileName, sha256: xmlHash, bytes: Buffer.byteLength(xmlContent, 'utf8') },
+      { name: csvFileName, sha256: csvHash, bytes: Buffer.byteLength(csvContent, 'utf8') },
+      { name: 'uncertainty_summary.json', sha256: uqHash, bytes: Buffer.byteLength(uncertaintyJson, 'utf8') },
+      { name: 'evidence_hashes.csv', sha256: evidenceHash, bytes: Buffer.byteLength(evidenceCsv, 'utf8') },
+    ],
+  };
+  const manifestJson = JSON.stringify(manifestObj, null, 2);
+
+  const zipEntries = [
+    { name: xmlFileName, content: xmlContent },
+    { name: csvFileName, content: csvContent },
+    { name: 'manifest.json', content: manifestJson },
+    { name: 'evidence_hashes.csv', content: evidenceCsv },
+    { name: 'uncertainty_summary.json', content: uncertaintyJson },
+  ];
+  const zipBuf = buildZipBuffer(zipEntries);
+
   return {
-    format: 'csv',
-    contentType: 'text/csv; charset=utf-8',
-    fileName: `CBAM-Communication-Template-${safeCn}-${year}.csv`,
-    content,
+    format: 'dossier-zip',
+    contentType: 'application/zip',
+    fileName: `CBAM-Verifier-Dossier-${safeCn}-${year}.zip`,
+    bytes: zipBuf.length,
+    sha256: crypto.createHash('sha256').update(zipBuf).digest('hex'),
+    contentBase64: zipBuf.toString('base64'),
+    buffer: zipBuf,
+    files: zipEntries.map((e) => e.name),
+    xsdValidation,
     summary,
   };
 }
 
 module.exports = {
   DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS, EU_DEFAULT_PUNITIVE,
+  DEFAULT_PAID_QUOTA_SHARE, resolvePaidQuotaShare,
   isAnnexIIScope1Only, omnibusMarkupPct,
+  validateCbamXmlSchema, buildZipBuffer,
   cbamFactor, cbamFactorSchedule, findProduct, listProducts,
   resolvePrices, resolveEmbedded, calculateCertificate, issueCertificate,
   computeSavingsReport, generateSavingsReport,

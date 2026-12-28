@@ -1042,34 +1042,32 @@
           ? h('div', {}, [h(view.value, viewProps())])
           : isPublicRoute.value
           ? h('div', {}, [
-            h('div', { class: 'topbar topbar-public', style: 'position:sticky' }, [
-              /* 品牌区（Logo + 站名）可点：从任意公开页一键回主页 */
-              h('div', { class: 'flex gap-10', style: 'cursor:pointer', title: '返回主页', onClick: () => App.go('/') }, [
-                h('div', { class: 'brand-logo', style: 'width:44px;height:24px' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
-                h('b', { style: 'color:var(--tx-0);font-size:14.5px' }, '碳链通'),
+            h('div', { class: 'topbar topbar-public hh-xcel-topbar', style: 'position:sticky' }, [
+              /* 品牌区（方案 A 字母 Logo HANHAI | CarbonChain Hub）可点：从任意公开页一键回主页 */
+              h('div', { class: 'flex gap-10', style: 'cursor:pointer;align-items:center', title: '返回主页', onClick: () => App.go('/') }, [
+                h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', class: 'hh-logo-svg', style: 'height:28px;width:auto;display:block' }),
               ]),
-              h('div', { class: 'topbar-right' }, [
-                /* 通知公告与铃铛合体（2026-10-30）：带文字的铃铛即公告入口，
-                 * 点开为通知中心下拉，面板底部可进 /notice 全部通知页 */
+              h('div', { class: 'topbar-right hh-xcel-topbar-right' }, [
+                h('button', { class: 'btn sm ghost', onClick: () => App.go('/zk/dpp/en') }, 'ZK-DPP Verify (EN)'),
+                h('button', { class: 'btn sm ghost', onClick: () => App.go('/screen') }, '公示大屏'),
+                /* 通知公告与铃铛合体 */
                 h(App.NoticeBell, { label: '通知公告' }),
                 App.Store.user
-                  ? h('button', { class: 'btn sm', onClick: () => App.go(ROLE_HOME[App.Store.user.role]) }, [h('x-icon', { name: 'dash', size: 14 }), '进入工作台'])
-                  : h('button', { class: 'btn sm primary', onClick: () => {
-                    /* 登录弹窗：品牌页内直接弹出；其他页先跳品牌页（自动弹出） */
+                  ? h('button', { class: 'hh-xcel-top-cta', onClick: () => App.go(ROLE_HOME[App.Store.user.role]) }, '进入工作台')
+                  : h('button', { class: 'hh-xcel-top-cta', onClick: () => {
                     if (window.__cchOpenAuth) window.__cchOpenAuth('login');
                     else App.go('/login');
-                  } }, [h('x-icon', { name: 'lock', size: 14 }), '登录平台']),
+                  } }, '登录 / 进入工作台'),
               ]),
             ]),
-            h('div', { style: 'max-width:1680px;margin:0 auto;padding:20px 24px 48px' }, [h(view.value, viewProps())]),
+            h('div', { class: Router.path === '/' ? 'hh-xcel-home-host' : 'hh-xcel-pub-host' }, [h(view.value, viewProps())]),
           ])
 
           /* 工作台布局 */
           : h('div', { class: 'shell' }, [
             h('aside', { class: 'sidebar' }, [
               h('div', { class: 'brand' }, [
-                h('div', { class: 'brand-logo' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
-                h('div', { class: 'brand-txt' }, [h('strong', {}, '碳链通'), h('span', {}, 'CarbonChain Hub')]),
+                h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', class: 'hh-logo-svg', style: 'height:24px;width:auto;max-width:176px;display:block;flex:none' }),
                 /* 【新增增强】侧栏收起：状态在 App.prefs，全站持久化 */
                 h('button', {
                   class: 'nav-collapse',
@@ -1209,8 +1207,7 @@
           ? h('div', { class: ['mnav-mask', mobileNavOpen.value && 'open'], onClick: () => { mobileNavOpen.value = false; } }, [
             h('aside', { class: ['mnav', mobileNavOpen.value && 'open'], onClick: (e) => e.stopPropagation() }, [
               h('div', { class: 'brand' }, [
-                h('div', { class: 'brand-logo' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通 CarbonChain Hub' })]),
-                h('div', { class: 'brand-txt' }, [h('strong', {}, '碳链通'), h('span', {}, 'CarbonChain Hub')]),
+                h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', class: 'hh-logo-svg', style: 'height:24px;width:auto;max-width:196px;display:block' }),
               ]),
               renderNav((path) => { App.go(path); mobileNavOpen.value = false; }),
               h('div', { class: 'side-foot' }, [

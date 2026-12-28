@@ -18,6 +18,7 @@
 const express = require('express');
 const I = require('../services/international');
 const CBAM = require('../services/cbam');
+const GF = require('../services/greenFinance');
 const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 
 const router = express.Router();
@@ -96,6 +97,8 @@ router.post('/cbam/savings-report', wrap(async (req, res) => {
       euaPriceEur: b.euaPriceEur,
       fxCnyPerEur: b.fxCnyPerEur,
       domesticCarbonPriceCny: b.domesticCarbonPriceCny,
+      paidQuotaShare: b.paidQuotaShare,
+      cetsClearanceHash: b.cetsClearanceHash,
       calcBatchId: b.calcBatchId,
       entId: req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null,
     });
@@ -137,14 +140,17 @@ async function handleExportTemplate(req, res) {
       euaPriceEur: src.euaPriceEur,
       eurCny: src.eurCny,
       originCarbonPriceCny: src.originCarbonPriceCny,
+      paidQuotaShare: src.paidQuotaShare,
+      cetsClearanceHash: src.cetsClearanceHash,
     });
     const asDownload = String(src.download || '').toLowerCase() === '1' || src.download === true || String(src.download || '').toLowerCase() === 'true';
     if (asDownload) {
       res.setHeader('Content-Type', r.contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${r.fileName}"`);
-      return res.status(200).send(r.content);
+      return res.status(200).send(r.buffer ? r.buffer : r.content);
     }
-    ok(res, r);
+    const { buffer, ...jsonOut } = r;
+    ok(res, jsonOut);
   } catch (e) {
     fail(res, e.message, 400);
   }
@@ -248,6 +254,27 @@ router.get('/report/:id', wrap(async (req, res) => {
 router.get('/cost/comparison', wrap(async (req, res) => {
   const id = resolveEntId(req, req.query.entId);
   ok(res, await I.costComparison(id));
+}));
+
+/* ==================================================================
+ * 六、绿色金融 Carbon-Credit-Oracle 置信评级接口（HP-V3-02）
+ * ================================================================== */
+
+router.get('/intl/green-finance/oracle/:entId', wrap(async (req, res) => {
+  const requestedId = Number(req.params.entId);
+  if (!Number.isInteger(requestedId) || requestedId <= 0) {
+    return fail(res, 'entId 必须为正整数', 400);
+  }
+  /* 企业角色严格防 IDOR：只允许查询自身主体 */
+  if (req.user.role === 'ENTERPRISE' && requestedId !== Number(req.user.orgId)) {
+    return fail(res, '无权查询其他企业的绿色金融置信评级', 403);
+  }
+  try {
+    const r = await GF.evaluateEnterpriseOracle(requestedId);
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
 }));
 
 module.exports = router;

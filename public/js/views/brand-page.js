@@ -1,680 +1,496 @@
 /* =====================================================================
-   brand-page.js —— 平台主页品牌叙事（/ 与 /login 共用）
+   brand-page.js —— 瀚海 · 碳链通 V3.0 工业数字碳足迹 Offering 门户页（/#/）
    ---------------------------------------------------------------------
-   参考西门子 Xcelerator 首页的功能布局，全部为浅层展示性功能：
-     ① Hero 轮播（2 帧：数据墙 / 动态核算，8 秒自动切换，
-        底部两段进度线——对应西门子 hero 轮播）
-     ② AI 问答搜索栏（输入问题回车 → 唤起 AI 顾问自动回答，
-        对应西门子的 AI 搜索栏）
-     ③ 居中标语带 / 平台介绍 / 核心能力 Bento / 主题标签云
-     ④ 开放查询的数据屏（脱敏口径）
-     ⑤ 行业数据实证（行业 Tab 切换 + 真实公开数据 KPI，
-        对应西门子"成功案例"的行业 Tab，但内容为平台真实数据）
-     ⑥ 应用场景三卡
-     ⑦ 碳治理·古今中外（实拍视频模块 + 时间线）
-     ⑧ 常见问题手风琴
-     ⑨ Footer（四列 + 版权，对应西门子 footer）
+   完全对标 Siemens Xcelerator Marketplace (/offering/1) 工业信息架构：
+     1. 非对称 2 列 Hero（4 态直角 CTA + 右侧权威链实时遥测面板）
+     2. 右侧吸顶目录锚点轨（Sticky Outline Rail）
+     3. 4-Tab 产品详情（介绍 / 场景 / 优势 / 规格）+ #00af8e 石油青双栏价值块
+     4. 3 大标准工业 SKU 配置器（HH-Edge-Private / HH-CBAM-Passport / Hanhai-Trust-SDK）
+     5. 4 列实证案例与生态伙伴网格
+     6. 深蓝工业 Footer（方案 A 字母 Logo HANHAI | CarbonChain Hub）
    ===================================================================== */
 (function () {
   'use strict';
   const { defineComponent, ref, computed, onMounted, onUnmounted } = Vue;
   const h = App.h;
 
-  const HERO_POSTER = './img/login/hero-poster.jpg';
-
-  /* Hero 轮播两帧（对标西门子 hero 轮播） */
-  const HERO_SLIDES = [
-    { key: 'wall' },   // 数据墙（主标题 + 实时四数字）
-    { key: 'ai' },     // 动态核算
-  ];
-  const SLIDE_MS = 8000;
-  /* 分段进度线旁的帧名——"轮播"是系统词，用户该看到的是内容名 */
-  const SLIDE_NAMES = ['工业碳资产动态核算', '从"看见排放"到"提前治理"'];
-
-  const INTRO = [
-    { n: '01', t: '采集', d: 'CEMS 烟气在线监测与车间智能电表、物料台账多源接入，从工业排口源头采集真实数据',
-      spec: ['HJ 212 协议', '分钟级同步'] },
-    { n: '02', t: '核算', d: '按逐条附文号的权威排放因子自动折算，范围一 / 二分钟级滚动出数',
-      spec: ['30 条因子', '逐条附文号'] },
-    { n: '03', t: '存证', d: '国密签名 + 联盟链七道递进校验，核算结论一经上链不可篡改',
-      spec: ['国密 SM2/SM3', '七道递进校验'] },
-    { n: '04', t: '核验', d: '监管与公众可公开核验存证，形成可监督的碳资产账本',
-      spec: ['公开可查', '任意回查'] },
+  const ANCHORS = [
+    { id: 'sec-offering', label: '01 · 产品详情' },
+    { id: 'sec-value', label: '02 · 核心价值' },
+    { id: 'sec-sku', label: '03 · 工业 SKU 选配' },
+    { id: 'sec-cases', label: '04 · 案例与生态' },
+    { id: 'sec-faq', label: '05 · 合规与 FAQ' },
   ];
 
-  const LOGIN_PERKS = [
-    { icon: 'leaf', t: '企业碳账本', d: '动态核算与缺口预警' },
-    { icon: 'block', t: '链上存证', d: '结论上链，公开可核验' },
-    { icon: 'coin', t: '配额交易', d: '挂单 · 履约清缴一体' },
-    { icon: 'dash', t: '数字孪生', d: '3D 厂区与 CEMS 实时监控' },
+  const DETAIL_TABS = [
+    {
+      key: 'intro',
+      label: '产品介绍',
+      title: '面向工业制造与对欧出口的可信碳足迹数字基础设施',
+      body: '瀚海·碳链通（CarbonChain Hub）将工业现场 CEMS 在线监测、多 Sheet `.xlsx` 原始台账与国密零知识密码学（SM2 + Bulletproofs v2 IPA + SM3）深度融合。企业在不向外部泄露产线配料、工艺单耗与商业机密的前提下，即可向欧盟买家、海关与核查机构出具数学可证的碳足迹合规证明，并一键导出符合 EU 2023/956 与 2023/1773 规范的官方 CBAM Communication Template 及核查证据包。',
+      bullets: [
+        '源头不可抵赖：HJ 212 边缘网关国密签名 + 原件 SHA-256 锚定（FILE_ANCHOR）',
+        '双版本电网因子：默认内置 MEE 2025-47（0.5306 tCO₂/MWh），存量批次严格锁定历史版本零漂移',
+        '全链路可审计：支持核查员只读 Verifier Sandbox 与授权解盲陷门（Audit Trapdoor）',
+        '零外链私有化：支持单机 Docker Compose 内网交付，原始业务数据 100% 不出厂',
+      ],
+    },
+    {
+      key: 'scenes',
+      label: '应用场景',
+      title: '覆盖控排履约、对欧 CBAM 出口与供应链隐含碳协同三大刚需',
+      body: '一套权威账本同时满足国内全国碳市场扩容（钢铁/水泥/电解铝）与欧盟 CBAM 正式征收期合规需求，避免企业重复建设多套烟囱式核算系统。',
+      bullets: [
+        '对欧出口 CBAM 申报：产线级分摊 + 前体材料（Precursors）+ Annex II Scope 1/2 边界强制校验',
+        '欧盟买家免登录验真：生成纯英文 H5 ZK-DPP 碳护照链接与 1 页英文合规背书 PDF，直印对外报价单',
+        '上游供应商隐含碳采集：供应商双击运行零安装纯浏览器离线算碳器，本地算完即加密出证',
+        '第三方核查前置排雷：GUM + JCGM 101 蒙特卡洛五级不确定度门控，提前发现 5% 实质性偏差',
+      ],
+    },
+    {
+      key: 'adv',
+      label: '核心优势',
+      title: '用密码学与工程确定性替代“事后填表与人海核查”',
+      body: '相比传统 SaaS 填报工具，碳链通在核心算法层解决“数据不敢交、单耗怕泄密、核查周期长、欧盟默认值惩罚高”四大行业卡点。',
+      bullets: [
+        '隐私与可验兼得：Bulletproofs v2 IPA (SM3) 零知识范围证明，拦截有限域负数抵消漏洞',
+        '合规红线内嵌：CBAM Art.9 有效已付碳价校准（paidQuotaShare），严禁拿免费配额虚抵欧盟碳税',
+        '工业脏表容错：原生 OOXML 解析多 Sheet `.xlsx`，自动过滤小计/合计行并完成 kg→t 单位换算',
+        '企业生产纯净版：一线业务员界面收敛为 6 个核心干活菜单，零科研冗余干扰',
+      ],
+    },
+    {
+      key: 'specs',
+      label: '技术规格',
+      title: '国际与国内标准逐条对齐，密码学原语开放第三方独立复核',
+      body: '全栈零外部 CDN 依赖、零重构建工具链，可在断网工业内网与云端混合态稳定运行。',
+      bullets: [
+        '核算标准：GB/T 32150-2025、ISO 14064-1/3、ISO 14067、EU 2023/956 (CBAM) & EU 2023/1773',
+        '密码套件：SM2（GB/T 32918.5）、SM3（GB/T 32905）、Pedersen 承诺 + Bulletproofs v2 IPA',
+        '统计引擎：JCGM 100 (GUM) + JCGM 101 蒙特卡洛（2000+ 抽样）+ 观测期实测外推不确定度',
+        '交付形态：单机内网 Docker Compose / SaaS 轻量版 / 无状态 OEM SDK',
+      ],
+    },
   ];
 
-  const SCENARIOS = [
-    { img: './img/login/scene-steel.svg', tag: '控排企业', t: '月度动态核算与履约预警',
-      d: '高炉与转炉的 CEMS 实测数据滚动核算，年中即知期末缺口——提前交易补足，而非年底被动清缴。',
-      foot: ['月度滚动核算', '缺口预警', '履约提醒'] },
-    { img: './img/login/scene-export.svg', tag: '出口企业', t: 'CBAM 申报与产品碳足迹',
-      d: 'ISO 14067 双轨口径自动生成产品碳足迹，对齐欧盟碳边境调节机制的申报要求。',
-      foot: ['ISO 14067 口径', 'CBAM 申报模板', '一键导出'] },
-    { img: './img/login/scene-gov.svg', tag: '监管机构', t: '存证核验与行业对标',
-      d: '链上存证任意回查、行业分位数对标、异常排放智能预警——监管从抽查变成穿透式核验。',
-      foot: ['存证任意回查', '行业分位对标', '异常预警'] },
+  const SKUS = [
+    {
+      code: 'HH-Edge-Private',
+      name: '工业内网私有化边缘版',
+      badge: '数据不出厂 · 集团首选',
+      priceStd: '¥98,000',
+      pricePro: '¥168,000',
+      unit: '/ 年（单机内网 Docker 交付）',
+      desc: '面向高耗能大型制造基地与国央企集团，整套联盟链节点与核算引擎部署于企业内网机房，原始工艺与能耗数据 100% 物理隔离不出厂。',
+      features: [
+        '单机内网私有化 Docker Compose 一键交付（零公网出境依赖）',
+        '双 MySQL L3 物理隔离账本 + HJ 212 CEMS 实时接入',
+        '企业生产纯净版 6 菜单工作台 + 多 Sheet .xlsx 脏表容错导入',
+        '免费开放第三方核查员只读 Verifier Sandbox（ISO 14064-3 审计轨迹）',
+      ],
+      cta: '预约私有化部署',
+    },
+    {
+      code: 'HH-CBAM-Passport',
+      name: '对欧出口 CBAM 碳护照版',
+      badge: '推荐 · 2.8 万 PoC 180 天全额抵扣',
+      priceStd: '¥28,000',
+      pricePro: '¥68,000',
+      unit: '/ PoC 试点（180 天转年单全额抵扣）',
+      desc: '专为钢铁、铝、水泥、紧固件对欧出口企业打造，14 天跑通产线级 SEE 分摊、欧盟官方模板导出与英文免登录 ZK-DPP 买家验真。',
+      features: [
+        '产线级 + 前体材料 CBAM 分摊 + Annex II Scope 1/2 合规门控',
+        '一键导出欧盟官方 XML / CSV 及核查证据包 ZIP（含 XSD 结构校验）',
+        '纯英文免登录 H5 ZK-DPP 买方核验页 + 1 页英文买家背书 PDF',
+        '含供应商零安装纯浏览器离线算碳器 + 7 日不续约原件销毁证明',
+      ],
+      cta: '启动 14 天 PoC 试用',
+      recommended: true,
+    },
+    {
+      code: 'Hanhai-Trust-SDK',
+      name: '可信密码学内核 OEM 授权',
+      badge: '生态伙伴 · 无状态内核',
+      priceStd: '¥200,000',
+      pricePro: '¥480,000',
+      unit: '/ 年（或按终端客户数阶梯分成）',
+      desc: '面向头部双碳 SaaS 平台、ERP/MES 厂商与外贸综服平台，将瀚海底层不确定度引擎与国密零知识证明封装为无状态 Docker/NPM 内核输出。',
+      features: [
+        '无状态 Bulletproofs v2 IPA (SM3) + 源头签名锚定 + 核查解盲陷门 API',
+        'Pedersen 多级前体同态聚合（Tier-N Roll-up）供应链隐私核算引擎',
+        'GUM + JCGM 101 蒙特卡洛不确定度与绿色金融置信评级 Oracle',
+        '全套 OpenAPI / JSON Schema 契约文档 + 原厂架构师联合集成支持',
+      ],
+      cta: '申请 OEM 技术授权',
+    },
   ];
 
-  const BENTO = [
-    { span: 'lg', img: './img/login/bento-1.jpg', tag: '范围一 / 二 实时接入', title: '工业源端采集与排放因子折算',
-      stat: ['30 条', '权威因子 · 逐条附文号'],
-      desc: '对接 CEMS 烟气在线监测、车间智能电表与物料台账，按权威排放因子台账（逐条附文号）自动折算，多源数据统一入湖、分钟级同步。' },
-    { span: 'md', img: './img/login/bento-dual.svg', tag: 'ISO 14064 / 14067 双轨', title: '动态核算与双轨对账',
-      stat: ['2 轨', '组织碳 / 产品碳足迹'],
-      desc: 'CEMS 实测滚动核算引擎，按组织碳（ISO 14064）与产品碳足迹（ISO 14067，范围一 + 二）双轨口径出数，并做一致性对账。' },
-    { span: 'md', img: './img/login/bento-3.jpg', tag: '七道递进校验', title: '联盟链可信存证与防篡改',
-      stat: ['7 道', '递进校验 · 改动即失败'],
-      desc: 'PoA 授权出块 + SHA-256 哈希链 + Merkle 树 + ECDSA 签名，叠加链下重算绑定，任何改动都会导致全链校验失败。' },
-    { span: 'wide', img: './img/login/bento-4.jpg', tag: '多方共治', title: '联盟链成员治理与链副本',
-      stat: ['4 方', '节点 · 各持全量链副本'],
-      desc: '监管、核查、企业、管理四方许可准入，各自持有全量链副本；任一节点被篡改，其余节点即可凭副本比对发现异常。' },
-  ];
-
-  const FLOW = [
-    { icon: 'db', t: '工业排口 / 计量表采集', sub: 'CEMS · 智能电表 · 台账' },
-    { icon: 'chart', t: '动态核算与双轨对账', sub: 'ISO 14064 / 14067' },
-    { icon: 'block', t: '联盟链 PoA 共识上链', sub: '七道递进校验 · 不可篡改' },
-    { icon: 'shield', t: '存证核验与监管出证', sub: '公众可查 · 监管出证' },
-  ];
-
-  const TECH_PILLS = ['碳核算', '联盟链', '国密 SM2/SM3', 'CEMS 实测', '零知识证明', '动态配额', 'CBAM', 'CCER', 'ISO 14064', '数字孪生'];
-  const INDUSTRY_PILLS = ['电力', '钢铁', '建材', '化工', '有色金属', '造纸', '石化'];
-
-  const TIMELINE = [
-    { era: '古代 · 中国', tone: 'g', glyph: '古', items: [
-      { y: '西周', t: '设"虞"官', d: '《周礼》记载山虞、泽虞执掌山林川泽——世界最早的环境管理职官制度' },
-      { y: '战国', t: '都江堰', d: '李冰主持修建，分水鱼嘴四六分水——两千余年泽被天府的工程与生态共生智慧' },
-      { y: '秦代', t: '《田律》', d: '睡虎地秦简《田律》规定春二月毋敢伐材木山林——中国最早的自然保护法令' },
-    ] },
-    { era: '现代 · 国际', tone: 'b', glyph: '世', items: [
-      /* 2026-10-30 收敛：删 1962《寂静的春天》与 1972 斯德哥尔摩会议——
-       * 保留纯碳治理法理主线（公约 → 议定书 → 协定），与古代列 3 条对称 */
-      { y: '1992', t: '《联合国气候变化框架公约》', d: '里约地球峰会通过，全球气候治理的法律基石——为《京都议定书》与《巴黎协定》铺路' },
-      { y: '1997', t: '《京都议定书》', d: '首次以法律约束量化减排义务，碳定价机制发端' },
-      { y: '2015', t: '《巴黎协定》', d: '全球温升控制在 2℃ 以内并努力争取 1.5℃——碳中和成为全球共识' },
-    ] },
-    { era: '现代 · 中国', tone: 'g', glyph: '中', items: [
-      { y: '2005', t: '两山理念', d: '"绿水青山就是金山银山"——生态价值与经济价值统一的东方答案' },
-      { y: '2020', t: '"双碳"目标提出', d: '中国向世界宣布"2030 年前碳达峰、2060 年前碳中和"——碳账本从此有了硬约束' },
-      { y: '2021', t: '全国碳市场上线', d: '全球覆盖排放量最大的碳市场鸣锣开市，电力行业首批纳入' },
-      { y: '2025', t: '碳市场扩围', d: '钢铁、水泥、铝冶炼纳入全国碳市场，覆盖排放量升至全国六成以上（《碳排放权交易管理暂行条例》已于 2024 年施行）' },
-    ] },
+  const CASES = [
+    {
+      tag: '钢铁热轧 · CN 7208',
+      title: '产线级 SEE 实测替代欧盟默认值',
+      metric: '直降 CBAM 税负 30%+',
+      desc: '针对年出口 1 万吨热轧钢板场景，以产线实测直接排放 + 前体材料替代 EU 默认惩罚加成，自动校准 Annex II 仅 Scope 1 边界。',
+    },
+    {
+      tag: '原铝与型材 · CN 7601',
+      title: '英文 ZK-DPP 护照直附报价单',
+      metric: '0 工艺单耗泄露',
+      desc: '欧洲采购商扫码直达纯英文免登录 H5 核验页，10ms 级重验 Bulletproofs v2 范围证明并下载 1 页英文合规背书 PDF。',
+    },
+    {
+      tag: '建材与电力 · GB/T 32150',
+      title: 'CEMS 实测 + 台账双轨交叉验真',
+      metric: 'MEE 2025-47 (0.5306)',
+      desc: '采用最新 0.5306 全国电网因子与观测期实测外推不确定度模型，杜绝配额倒推，提前锁定 5% 实质性偏差风险。',
+    },
+    {
+      tag: '核查机构与银行生态',
+      title: 'Verifier Sandbox + 转型金融评级',
+      metric: '核查人天压缩 60%',
+      desc: '第三方核查员免建常规账号凭 7 天临时码只读抽审底稿并下发 CAR/CL；银行可基于 L1–L5 置信评级对接 SLL 利率优惠。',
+    },
   ];
 
   const FAQS = [
-    { q: '什么是碳配额？', a: '政府按年度免费或有偿分配给控排企业的碳排放权利——1 吨配额对应合法排放 1 吨 CO₂e。企业实际排放超出配额需到市场购买，节省的部分可以出售，"排碳有成本、减碳有收益"。' },
-    { q: '平台会泄露我们的生产数据吗？', a: '不会。公众只能看到区域与行业的汇总口径（总量、均值、趋势）；单家企业的原始监测明细、工艺参数、交易对手与价格全部锁在企业与监管的双向授权之内，且这份公开口径本身由链上存证保证不可篡改。' },
-    { q: '核算数据从哪里来？', a: '核心链路来自工业现场的 CEMS 烟气在线监测系统，经 HJ 212 协议接入平台；燃料消耗等活动数据支持填报与批量导入。两条数据轨按逐条附官方文号出处的权威排放因子台账（SSOT）折算，并做双轨对账——每一笔数字皆有来源可溯。' },
-    { q: '为什么核算结论值得相信？', a: '数据在边缘端即以国密 SM2/SM3 签名防伪；全链采用七道递进校验，在 PoA 授权出块、哈希链、Merkle 树、ECDSA 签名与链下重算之外，再叠加交易发起方签名和业务行绑定对账。任何一处被改动，全链校验立刻失败。' },
-    { q: '如何加入平台？', a: '控排企业在"注册"页填妥信息即可开户；第三方核查机构走"核查机构"通道实名注册，由平台管理员审核通过后开通（审核准入）；监管部门账号由平台管理员创建并授权。' },
+    {
+      q: '欧盟买家通过英文 ZK-DPP 链接能看到我们的工厂配料或电耗单耗吗？',
+      a: '绝不会。买家侧仅能验证“产品隐含碳强度 ≤ 欧盟基准阈值”的 Bulletproofs v2 IPA (SM3) 零知识范围证明与权威链区块锚定，看不到任何原始能耗、配方或盲化因子；仅在法定核查时，企业可选择通过授权解盲陷门向持牌核查员定向披露。',
+    },
+    {
+      q: '如果 14 天 PoC 试跑后决定不转年单，我们上传的原始台账怎么处理？',
+      a: '所有商业 PoC 均签署正式 NDA：若试跑期满不转年单，平台在 7 个工作日内彻底清除原始台账并提供可核验的数据销毁证明；若选择转年单，2.8 万元 PoC 费用在 180 天内 100% 全额抵扣首年合同款。',
+    },
+    {
+      q: '导出的欧盟 CBAM 官方模板（XML / CSV / ZIP）能直接用于欧盟过渡期/正式期申报吗？',
+      a: '导出包严格对齐 EU 2023/956 与 Implementing Regulation (EU) 2023/1773 核心字段并内置 XSD 结构校验（包含 Installation、CN Code、SEE Direct/Indirect、Precursors、Art.9 有效已付碳价），同时附带原件哈希清单与不确定度摘要供 EU 认可核查机构复核。',
+    },
+    {
+      q: '如何从「全功能科研演示版」切换到「企业生产纯净版」？',
+      a: '企业账号登录后，点击顶栏右上角模式开关即可一键在「生产工作台（纯净版）」与「全功能科研演示版」之间切换，或在网址后追加 ?mode=commercial 自动锁定 6 菜单生产工作台。',
+    },
   ];
-
-  /* 行业数据实证 Tab（真实公开数据） */
-  const IND_TABS = ['电力', '钢铁', '建材', '化工'];
-
-  /* ---------- 迭代升级（2026-10-30 第二轮）：国际化分节编号 ----------
-   * 每个区块的 sec-head 顶部加 mono 小字 kicker（01 · JOURNEY …），
-   * 形成可预期的阅读节拍；编号与右侧锚导航的序号一致。 */
-  const KICKERS = {
-    'sec-intro': '01 · JOURNEY',
-    'sec-cap': '02 · CAPABILITIES',
-    'sec-open': '03 · OPEN DATA',
-    'sec-proof': '04 · EVIDENCE',
-    'sec-scenes': '05 · SCENARIOS',
-    'sec-history': '06 · TIMELINE',
-    'sec-faq': '07 · FAQ',
-  };
-  function secHead(id, title, desc) {
-    return h('div', { class: 'sec-head' }, [
-      h('span', { class: 'sec-kicker' }, KICKERS[id]),
-      h('h2', {}, title),
-      h('p', {}, desc),
-    ]);
-  }
-
-  /* 分行业内容：画像与平台能力各写各的，不再一段话通吃四个行业。
-   * 事实口径：电力为全国碳市场首批纳入行业（2021）；
-   * 钢铁、水泥（建材）、铝冶炼 2025 年扩围纳入（与"碳治理"时间线一致）。 */
-  const IND_META = {
-    '电力': {
-      profile: '全国碳市场首批管控行业（2021 年上线即纳入发电行业）。平台在册燃煤机组经 CEMS 实测接入，月度动态核算、年度履约清缴，全部结论上链存证。',
-      ability: '机组 CEMS 实测接入，净购入电力的间接排放按电网因子折算，ISO 14064 口径出数，动态配额缺口预测。',
-    },
-    '钢铁': {
-      profile: '2025 年全国碳市场扩围首批纳入行业。长流程"烧结—高炉—转炉"工艺排放集中，平台对主要工序 CEMS 实测接入并滚动核算。',
-      ability: '多工序 CEMS 实测、物料台账交叉校验、ISO 14064 口径出数、缺口预警提前至年中。',
-    },
-    '建材': {
-      profile: '以水泥熟料为代表，石灰石分解带来的工艺排放占比高，2025 年随全国碳市场扩围纳入。平台按窑线 CEMS 实测与产量台账双轨核算。',
-      ability: '回转窑 CEMS 实测、熟料产量活动数据校验、双轨一致性对账、履约清缴预测。',
-    },
-    '化工': {
-      profile: '排放源分散、工艺气体种类多，是核算口径最复杂的行业之一。平台以 CEMS 实测为主、活动数据折算为辅双轨并行，因子逐条附文号保证口径一致。',
-      ability: '多气源 CEMS 接入、物料平衡交叉校验、30 条因子自动折算、异常排放预警。',
-    },
-  };
 
   const BrandPage = defineComponent({
     name: 'brand-page',
-    props: { autoAuth: Boolean },   // /login 路由自动弹出登录框
-    setup(props) {
-      /* ---------- hero 轮播 ---------- */
-      const slideIdx = ref(0);
-      let slideTimer = null;
-      function startSlides() {
-        stopSlides();
-        slideTimer = setInterval(() => { slideIdx.value = (slideIdx.value + 1) % HERO_SLIDES.length; }, SLIDE_MS);
-      }
-      function stopSlides() { if (slideTimer) { clearInterval(slideTimer); slideTimer = null; } }
-      function pickSlide(i) { slideIdx.value = i; startSlides(); }
-
-      /* ---------- 开放数据环图 ---------- */
-      const openChartEl = ref(null);
-      let openChart = null;
-      function renderOpenChart(rows) {
-        if (!openChartEl.value || !window.echarts || !rows.length) return;
-        if (!openChart) {
-          openChart = echarts.init(openChartEl.value);
-          openChart.setOption({
-            tooltip: { show: false },
-            series: [{ type: 'pie', radius: ['58%', '82%'], center: ['50%', '50%'],
-              label: { show: false }, itemStyle: { borderWidth: 2, borderColor: 'rgba(6,12,10,.9)' }, data: [] }],
-          });
-        }
-        openChart.setOption({ series: [{ data: rows.slice(0, 7).map((r) => ({
-          name: r.name, value: r.value,
-          itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 1, [
-            { offset: 0, color: '#10b981' }, { offset: 1, color: '#06b6d4' }]) },
-        })) }] });
-      }
-
-      /* ---------- FAQ ---------- */
-      const faqOpen = ref(-1);
-      function toggleFaq(i) { faqOpen.value = faqOpen.value === i ? -1 : i; }
-
-      /* ---------- 行业数据实证 ---------- */
-      const indTab = ref('电力');
-      function switchInd(t) { indTab.value = t; }
-      const industryStats = computed(() => {
-        const d = dash.value || {};
-        const k = d.kpi || {};
-        const rows = d.byIndustry || [];
-        const ind = indTab.value;
-        const row = rows.find((r) => r.name === ind);
-        return {
-          emission: row ? Number(row.value) : 0,
-          share: row && k.emissionYtd ? Number(((Number(row.value) / Number(k.emissionYtd)) * 100).toFixed(1)) : 0,
-          enterprises: indEntCount.value[ind] || 0,
-        };
-      });
-      const indEntCount = ref({});
-
-      /* ---------- AI 问答搜索栏 ----------
-       * 每个话题是一条"完整的提问"，而不是关键词——
-       * 点下去就该得到一个值得回答的问题，避免"什么是碳价怎么形成？"式拼接病句。 */
-      const aiQuery = ref('');
-      const AI_TOPICS = [
-        { chip: '碳配额', q: '什么是碳配额？' },
-        { chip: '碳价怎么形成', q: '碳价是怎么形成的？' },
-        { chip: '年中缺口怎么算', q: '平台怎么在年中就知道年度配额缺口？' },
-        { chip: '七道递进校验', q: '链上存证的“七道递进校验”分别是什么？' },
-        { chip: 'CBAM', q: 'CBAM 碳边境调节机制对出口企业意味着什么？平台能帮什么？' },
-        { chip: 'CCER', q: '什么是 CCER？平台支持用 CCER 抵销履约吗？' },
-        { chip: '碳交易', q: '在碳链通上做一笔碳交易的完整流程是什么？' },
-        { chip: '产品碳足迹', q: '什么是产品碳足迹？ISO 14067 口径怎么算？' },
-        { chip: '范围一/二/三', q: '范围一、范围二、范围三排放分别指什么？' },
-        { chip: 'MRV 体系', q: '什么是 MRV 体系？平台如何落实 MRV？' },
-        { chip: 'CEMS', q: 'CEMS 是什么？平台怎么接入 CEMS 数据？' },
-        { chip: '排放因子', q: '平台使用的排放因子来自哪里？一共多少条？' },
-        { chip: 'PoA 共识', q: '什么是 PoA 共识？联盟链如何出块？' },
-        { chip: '国密 SM2/SM3', q: '平台用了哪些国密算法？分别保护什么？' },
-        { chip: '零知识证明', q: '零知识证明在平台里怎么用？' },
-        { chip: '数字孪生', q: '平台的数字孪生能看到什么？' },
-        { chip: '双碳目标', q: '什么是"双碳"目标？' },
-        { chip: '碳达峰', q: '什么是碳达峰？' },
-        { chip: '碳中和', q: '什么是碳中和？' },
-        { chip: '碳汇', q: '什么是碳汇？' },
-        { chip: '绿电绿证', q: '绿电和绿证有什么区别？' },
-        { chip: 'CCUS', q: '什么是 CCUS？' },
-        { chip: '碳普惠', q: '什么是碳普惠？' },
-        { chip: 'SBTi', q: '什么是 SBTi 科学碳目标？' },
-        { chip: '不确定度', q: '核算结果的不确定度怎么评估？' },
-        { chip: '履约清缴', q: '履约清缴是什么流程？' },
-        { chip: '配额分配方法', q: '碳配额是怎么分配的？' },
-      ];
-      /* 未输入时的默认六题：覆盖"概念→机制→自身利益"三层，评委首屏即可各问一句 */
-      const AI_DEFAULT_CHIPS = ['碳配额', '碳价怎么形成', '年中缺口怎么算', '七道递进校验', 'CBAM', '产品碳足迹'];
-      const aiSuggest = computed(() => {
-        const q = aiQuery.value.trim();
-        if (!q) return AI_TOPICS.filter((t) => AI_DEFAULT_CHIPS.includes(t.chip));
-        const lq = q.toLowerCase();
-        return AI_TOPICS.filter((t) => t.chip.includes(q) || q.includes(t.chip.replace(/\/.*/, ''))
-          || t.chip.toLowerCase().includes(lq) || t.q.toLowerCase().includes(lq)).slice(0, 6);
-      });
-      function askAi() {
-        const q = aiQuery.value.trim();
-        if (!q) return;
-        if (window.__cchCopilotOpen) window.__cchCopilotOpen(q);
-        else App.notify.info('AI 顾问加载中，请稍候再试');
-      }
-      function askTopic(t) {
-        aiQuery.value = t.q;
-        askAi();
-      }
-
-      /* ---------- 锚点导航 ---------- */
-      const ANCHORS = [
-        { id: 'sec-hero', label: '概览' },
-        { id: 'sec-intro', label: '平台介绍' },
-        { id: 'sec-cap', label: '核心能力' },
-        { id: 'sec-open', label: '开放数据' },
-        { id: 'sec-proof', label: '数据实证' },
-        { id: 'sec-scenes', label: '应用场景' },
-        { id: 'sec-history', label: '碳治理' },
-        { id: 'sec-faq', label: '常见问题' },
-      ];
-      const activeAnchor = ref('sec-hero');
-      let anchorObserver = null;
-      function setupAnchors() {
-        if (!('IntersectionObserver' in window)) return;
-        anchorObserver = new IntersectionObserver((entries) => {
-          for (const en of entries) if (en.isIntersecting) activeAnchor.value = en.target.id;
-        }, { rootMargin: '-30% 0px -55% 0px' });
-        ANCHORS.forEach((a) => { const el = document.getElementById(a.id); if (el) anchorObserver.observe(el); });
-      }
-      function jumpTo(id) { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' } ); }
-
-      /* ---------- 迭代升级：顶部滚动进度条 + 区块入场显现 ----------
-       * 进度条：window 滚动比例写入 CSS 变量 --bh-scroll，纯 transform 驱动，零布局抖动。
-       * 入场：整节（.sec / 标语带 / AI 条 / 页脚）首次进入视口加 .in 淡入上移；
-       * 只挂在"永不因数据刷新而重建"的容器上，避免 Vue 重渲染抹掉类名导致内容消失。 */
-      let revealObserver = null;
-      let progressEl = null;
-      function onWinScroll() {
-        if (!progressEl) return;
-        const doc = document.documentElement;
-        const max = doc.scrollHeight - window.innerHeight;
-        const p = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-        progressEl.style.setProperty('--bh-scroll', p.toFixed(4));
-      }
-      function setupReveal() {
-        progressEl = document.querySelector('.login-hero');
-        window.addEventListener('scroll', onWinScroll, { passive: true });
-        onWinScroll();
-        if (!('IntersectionObserver' in window)) return;
-        revealObserver = new IntersectionObserver((entries) => {
-          for (const en of entries) {
-            if (en.isIntersecting) { en.target.classList.add('in'); revealObserver.unobserve(en.target); }
-          }
-        }, { rootMargin: '0px 0px -8% 0px' });
-        document.querySelectorAll('.rv').forEach((el) => revealObserver.observe(el));
-      }
-
-      /* ---------- 数据 ---------- */
-      const pact = ref(null);
+    props: { autoAuth: Boolean },
+    setup() {
+      const detailTab = ref('intro');
+      const skuTier = ref('std'); // std | pro
+      const selectedSku = ref('HH-CBAM-Passport');
+      const activeAnchor = ref('sec-offering');
+      const faqOpen = ref(0);
       const dash = ref(null);
-      const wall = computed(() => {
-        const d = dash.value || {};
-        const k = d.kpi || {};
-        /* ⚠ 字段名必须与 /api/public/dashboard 的实际返回一致。
-         * 这里曾写成 d.enterprises 与 d.chain.confirmed —— 两个字段都不存在
-         * （接口给的是 kpi.entCount 与 chain.totalTxs），
-         * 结果首屏"控排企业"显示 —、"链上存证"显示 0 笔，而接口本身完全正常。
-         * 这类"取错键静默得到空值"的缺陷最难发现：没有报错、没有日志，
-         * 只是数字看起来像刚上线。取不到时显示 —（而非 0），让"无数据"与"数据是 0"可区分。
-         * 排序按说服力：存证累计（最大数）领头；第 4 位在「年度排放」为 0 时
-         * 自动换成 24h 出块——首屏不放零值指标，但也不编造数字。 */
-        const last24Blocks = (d.chain && Array.isArray(d.chain.blockRate))
-          ? d.chain.blockRate.reduce((s, r) => s + (Number(r.cnt) || 0), 0)
-          : null;
-        return [
-          { n: d.chain && d.chain.totalTxs != null ? App.fmt.num(d.chain.totalTxs) : '—', u: '笔', t: '链上存证\n实时累计', live: true },
-          { n: k.entCount != null ? String(k.entCount) : '—', u: '家', t: '控排企业\n平台在册' },
-          { n: k.regionCount != null ? String(k.regionCount) : '—', u: '省', t: '覆盖省份\n全国布局' },
-          k.emissionYtd > 0
-            ? { n: App.fmt.num(Math.round(k.emissionYtd / 10000)), u: '万 t', t: '年度排放\n（tCO₂e）' }
-            : { n: last24Blocks != null ? App.fmt.num(last24Blocks) : '—', u: '块', t: '近 24h\n出块数' },
-        ];
-      });
+      const chain = ref(null);
+      let observer = null;
+
+      const currentTab = computed(() => DETAIL_TABS.find((t) => t.key === detailTab.value) || DETAIL_TABS[0]);
+
+      function jumpTo(id) {
+        activeAnchor.value = id;
+        const el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      function enterWorkspace() {
+        if (App.Store.user) {
+          const home = (App.routeAccess && App.routeAccess.ROLE_HOME && App.routeAccess.ROLE_HOME[App.Store.user.role]) || '/ent/overview';
+          App.go(home);
+        } else if (window.__cchOpenAuth) {
+          window.__cchOpenAuth('login');
+        } else {
+          App.go('/login');
+        }
+      }
+
+      function requestTrial(skuCode) {
+        selectedSku.value = skuCode || selectedSku.value;
+        App.notify.ok(`已选定 ${selectedSku.value}：登录企业生产纯净版即可立即体验 14 天 PoC 流程`);
+        enterWorkspace();
+      }
 
       onMounted(async () => {
-        startSlides();
-        setTimeout(setupAnchors, 500);
-        setupReveal();
-        try { pact.value = await App.API.get('/chain/stats'); } catch (e) { /* ignore */ }
         try {
-          dash.value = await App.API.request('GET', '/public/dashboard', null, { noAuth: true });
-          setTimeout(() => renderOpenChart(dash.value.byIndustry || []), 120);
-          /* 各行业企业数（公开名录）—— 行业数据实证 Tab 用 */
-          try {
-            const list = await App.API.request('GET', '/public/enterprises?page=1&size=200', null, { noAuth: true });
-            const rows = Array.isArray(list) ? list : (list.rows || []);
-            const cnt = {};
-            for (const e of rows) cnt[e.industry] = (cnt[e.industry] || 0) + 1;
-            indEntCount.value = cnt;
-          } catch { /* ignore */ }
-          window.addEventListener('resize', resizeOpenChart);
+          const [d, c] = await Promise.all([
+            App.API.request('GET', '/public/dashboard', null, { noAuth: true }).catch(() => null),
+            App.API.request('GET', '/chain/stats', null, { noAuth: true }).catch(() => null),
+          ]);
+          dash.value = d;
+          chain.value = c;
         } catch (e) { /* ignore */ }
-        /* /login 路由：自动弹出登录框 */
-        if (props.autoAuth && window.__cchOpenAuth) setTimeout(() => window.__cchOpenAuth('login'), 600);
+
+        if ('IntersectionObserver' in window) {
+          observer = new IntersectionObserver((entries) => {
+            for (const en of entries) {
+              if (en.isIntersecting) activeAnchor.value = en.target.id;
+            }
+          }, { rootMargin: '-25% 0px -60% 0px' });
+          ANCHORS.forEach((a) => {
+            const el = document.getElementById(a.id);
+            if (el) observer.observe(el);
+          });
+        }
       });
+
       onUnmounted(() => {
-        stopSlides();
-        if (anchorObserver) { anchorObserver.disconnect(); anchorObserver = null; }
-        if (revealObserver) { revealObserver.disconnect(); revealObserver = null; }
-        window.removeEventListener('scroll', onWinScroll);
-        window.removeEventListener('resize', resizeOpenChart);
-        if (openChart) { openChart.dispose(); openChart = null; }
+        if (observer) observer.disconnect();
       });
 
       return () => {
-        const d = dash.value || {};
-        const k = d.kpi || {};
-        return h('div', { class: 'login-hero brand-scroll' }, [
-          /* 顶部滚动进度条（--bh-scroll 驱动） */
-          h('div', { class: 'bh-progress', 'aria-hidden': 'true' }, [h('i')]),
+        const k = (dash.value && dash.value.kpi) || {};
+        const c = chain.value || App.Store.chain || {};
+        const chainHeight = c.height !== undefined && Number(c.height) >= 0 ? String(c.height) : '—';
+        const entCount = k.enterprises !== undefined ? String(k.enterprises) : '—';
+        const txCount = c.txCount !== undefined ? String(c.txCount) : (k.chainAnchors !== undefined ? String(k.chainAnchors) : '—');
 
-          /* 右侧 sticky 竖锚导航（非当前项标签隐藏，悬停展开——降噪） */
-          h('div', { class: 'hero-anchors' }, ANCHORS.map((a) =>
-            h('button', { class: activeAnchor.value === a.id ? 'on' : '', onClick: () => jumpTo(a.id) },
-              [h('span', { class: 'al' }, a.label), h('i')]))),
-
-            /* ---------- Hero 首屏（单列：左信息纵队） ---------- */
-            h('section', { class: 'hero', id: 'sec-hero' }, [
-            h('div', { class: 'hero-media' }, [
-              h('img', { class: 'hero-video', src: HERO_POSTER, alt: '' }),
-              /* 装饰层：细网格 + 噪点，让视频压暗后的死黑有结构感 */
-              h('div', { class: 'hero-deco', 'aria-hidden': 'true' }),
-              h('div', { class: 'hero-mask' }),
+        return h('div', { class: 'xcel-page' }, [
+          h('div', { class: 'xcel-container' }, [
+            /* 面包屑 */
+            h('div', { class: 'xcel-crumb' }, [
+              h('span', {}, 'HANHAI Industrial Marketplace'),
+              h('span', {}, '/'),
+              h('span', {}, 'Digital Carbon & CBAM Compliance'),
+              h('span', {}, '/'),
+              h('b', {}, 'CarbonChain Hub · Offering V3.0'),
             ]),
-            h('div', { class: 'hero-inner' }, [
-              /* 左：信息纵队（眉部徽章 → 主标 → 副标 → 数据条 → CTA → 轮播进度） */
-              h('div', { class: 'hero-main' }, [
-                h('div', { class: 'hero-eyebrow rise d1' }, [
-                  h('i', { class: 'pulse', 'aria-hidden': 'true' }), '链上网络运行中 · 实时同步',
+
+            /* 非对称 2 列 Hero */
+            h('section', { class: 'xcel-hero' }, [
+              h('div', {}, [
+                h('div', { class: 'xcel-kicker' }, [
+                  h('span', {}, 'HANHAI INDUSTRIAL OFFERING'),
+                  h('span', {}, '·'),
+                  h('span', {}, 'ZERO-KNOWLEDGE CARBON INFRASTRUCTURE'),
                 ]),
-
-                /* 帧 1：主标题 + 数据墙 */
-                slideIdx.value === 0 ? h('div', { key: 's0' }, [
-                  h('h1', { class: 'hero-title rise d2' }, ['工业碳资产动态核算', h('br'), h('em', {}, '链上可信存证')]),
-                  h('p', { class: 'hero-sub rise d3' }, ['让每一吨碳', h('em', {}, '可测量、可核验、可交易')]),
-                  h('div', { class: 'hero-wall rise d4' }, wall.value.map((x) =>
-                    h('div', { class: 'hw-item' }, [
-                      h('div', { class: 'hw-num' }, [x.n, h('span', { class: 'hw-unit' }, x.u),
-                        x.live ? h('i', { class: 'hw-live', title: '实时累计 · 与区块链浏览器同源', 'aria-hidden': 'true' }) : null]),
-                      h('div', { class: 'hw-label' }, x.t),
-                    ]))),
-                  h('div', { class: 'wall-note rise d5' },
-                    '以上数字来自平台公开接口，与数据公示大屏同源 —— 任何人均可独立核验'),
-                ]) : null,
-
-                /* 帧 2：动态核算 */
-                slideIdx.value === 1 ? h('div', { key: 's1' }, [
-                  h('h1', { class: 'hero-title rise d2' }, ['从"看见排放"', h('br'), h('em', {}, '到"提前治理"')]),
-                  h('p', { class: 'hero-sub rise d3' }, ['CEMS 实测滚动核算引擎，年中即知期末缺口——', h('em', {}, '提前交易补足，而非年底被动清缴')]),
-                  h('div', { class: 'hero-wall rise d4' }, [
-                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['分钟级']), h('div', { class: 'hw-label' }, 'CEMS 实测\n滚动核算')]),
-                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['7 道']), h('div', { class: 'hw-label' }, '全链存证\n七道递进校验')]),
-                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['30 条']), h('div', { class: 'hw-label' }, '排放因子\n逐条附文号')]),
-                    h('div', { class: 'hw-item' }, [h('div', { class: 'hw-num' }, ['2 轨']), h('div', { class: 'hw-label' }, '双轨口径\n一致性对账')]),
+                h('h1', {}, '碳链通 · 工业数字碳足迹与 EU CBAM 可信合规平台'),
+                h('p', { class: 'xcel-hero-sub' },
+                  '把工业现场能耗台账、产线分摊与国密零知识密码学（SM2 + Bulletproofs v2 IPA + SM3）封装为可私有化部署的工业数字底座。商业机密不出厂，1 分钟生成欧盟官方 CBAM 申报包与英文免登录 ZK-DPP 碳护照。'),
+                h('div', { class: 'xcel-pills' }, [
+                  h('span', { class: 'xcel-pill accent' }, 'MEE 2025-47 · 0.5306 tCO₂/MWh'),
+                  h('span', { class: 'xcel-pill' }, 'EU 2023/956 CBAM'),
+                  h('span', { class: 'xcel-pill' }, 'SM2 + Bulletproofs v2 IPA + SM3'),
+                  h('span', { class: 'xcel-pill' }, 'Docker 单机内网私有化'),
+                ]),
+                /* 4 态直角 CTA */
+                h('div', { class: 'xcel-cta-grid' }, [
+                  h('button', { class: 'xcel-cta primary', onClick: enterWorkspace }, [
+                    h('span', {}, App.Store.user ? '进入工作台' : '登录 / 进入工作台'),
+                    h('span', {}, '→'),
                   ]),
-                ]) : null,
-
-                h('div', { class: 'hero-cta rise d5' }, [
-                  h('button', { class: 'cta cta-primary', onClick: () => App.go('/screen') }, [
-                    h('x-icon', { name: 'globe', size: 16 }), '进入数据公示大屏',
+                  h('button', { class: 'xcel-cta petrol', onClick: () => jumpTo('sec-sku') }, [
+                    h('span', {}, '申请免费试用 / SKU 选配'),
+                    h('span', {}, '↓'),
                   ]),
-                  h('button', { class: 'cta cta-ghost', onClick: () => App.go('/explorer') }, [
-                    h('x-icon', { name: 'block', size: 16 }), '查看链上存证',
+                  h('button', { class: 'xcel-cta outline', onClick: () => App.go('/zk/dpp/en') }, [
+                    h('span', {}, '英文 ZK-DPP 买家验真'),
+                    h('span', {}, '↗'),
                   ]),
-                ]),
-                /* 轮播进度线（2 段）+ 当前帧名 */
-                h('div', { class: 'slide-progress rise d5' }, [
-                  ...HERO_SLIDES.map((s, i) =>
-                    h('button', { class: ['sp-seg', i === slideIdx.value && 'on'],
-                      'aria-label': '切换到第 ' + (i + 1) + ' 帧：' + SLIDE_NAMES[i], onClick: () => pickSlide(i) })),
-                  h('span', { class: 'sp-name' }, '0' + (slideIdx.value + 1) + ' · ' + SLIDE_NAMES[slideIdx.value]),
-                ]),
-              ]),
-            ]),
-          ]),
-
-          /* ---------- AI 问答搜索栏 ---------- */
-          h('div', { class: 'ai-search rv' }, [
-            h('x-icon', { name: 'spark', size: 17 }),
-            h('input', {
-              class: 'ai-input', value: aiQuery.value,
-              placeholder: '问碳链通 AI 顾问一个问题，如：什么是碳配额？',
-              onInput: (e) => { aiQuery.value = e.target.value; },
-              onKeydown: (e) => { if (e.key === 'Enter') askAi(); },
-            }),
-            h('button', { class: 'ai-send', onClick: askAi, 'aria-label': '提问' }, '➤'),
-          ]),
-          h('div', { class: 'ai-suggest rv' }, [
-            h('span', { class: 'as-label' }, '试试问我：'),
-            ...aiSuggest.value.map((t) =>
-              h('button', { class: 'as-chip', onClick: () => askTopic(t) }, t.chip)),
-          ]),
-
-          /* ---------- ① 平台介绍 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-intro' }, [
-            secHead('sec-intro', '平台介绍', '一次采集、全程留痕：从工业排口到链上账本的完整旅程。'),
-            h('div', { class: 'intro-wrap' }, [
-              h('div', { class: 'intro-photo', style: 'background-image:url("./img/login/intro-plant.svg")' },
-                [h('div', { class: 'intro-photo-tag' }, '工业排口 · CEMS 监测对象')]),
-              h('div', { class: 'intro-points' }, INTRO.map((x) =>
-                h('div', { class: 'intro-point' }, [
-                  h('span', { class: 'ip-num' }, x.n),
-                  h('div', { class: 'ip-body' }, [h('b', {}, x.t), h('p', {}, x.d),
-                    h('div', { class: 'ip-spec' }, x.spec.map((s) => h('i', {}, s)))]),
-                ]))),
-            ]),
-            h('div', { class: 'flow-track' }, FLOW.flatMap((f, i) => {
-              const node = h('div', { class: 'flow-node' }, [
-                h('div', { class: 'flow-ico' }, [h('x-icon', { name: f.icon, size: 18 })]),
-                h('div', { class: 'flow-txt' }, [f.t, h('span', { class: 'flow-sub' }, f.sub)]),
-              ]);
-              return i < FLOW.length - 1 ? [node, h('i', { class: 'flow-link' })] : [node];
-            })),
-          ]),
-
-          /* ---------- ② 平台核心能力 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-cap' }, [
-            secHead('sec-cap', '平台核心能力', '从工业排口计量到链上可信存证，端到端打通的碳资产动态核算体系。'),
-            h('div', { class: 'bento-grid' }, BENTO.map((b) => h('article', { class: ['bento-item', b.span] }, [
-              h('div', { class: 'bento-bg', style: `background-image:url("${b.img}")` }),
-              h('div', { class: 'bento-veil' }),
-              h('div', { class: 'bento-body' }, [
-                h('span', { class: 'bento-tag' }, [h('i', { class: 'dot' }), b.tag]),
-                h('h3', {}, b.title),
-                h('p', {}, b.desc),
-                h('div', { class: 'bento-stat' }, [h('b', {}, b.stat[0]), h('span', {}, b.stat[1])]),
-              ]),
-            ]))),
-            h('div', { class: 'pill-cloud', style: 'margin-top:26px' }, TECH_PILLS.map((p) => h('span', { class: 'pc-item' }, p))),
-            h('div', { class: 'pill-cloud', style: 'margin-top:10px' }, INDUSTRY_PILLS.map((p) => h('span', { class: 'pc-item' }, p))),
-          ]),
-
-          /* ---------- ③ 开放查询的数据屏 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-open' }, [
-            secHead('sec-open', '开放查询的数据屏', '面向全社会公众开放实时查询 —— 数据公示与数据保密的边界，清清楚楚。'),
-            h('div', { class: 'open-wrap' }, [
-              h('div', { class: 'open-live' }, [
-                h('div', { class: 'open-live-head' }, [
-                  h('span', { class: 'live-dot' }), 'LIVE · 实时公开数据',
-                  h('button', { class: 'open-more', onClick: () => App.go('/screen') }, '进入大屏 ↗'),
-                ]),
-                h('div', { class: 'open-kpis' }, [
-                  h('div', { class: 'ok-item' }, [h('b', {}, dash.value ? App.fmt.num(k.emissionYtd || 0) : '—'), h('span', {}, '年度排放 (tCO₂e)')]),
-                  h('div', { class: 'ok-item' }, [h('b', {}, k.verifiedRate != null ? k.verifiedRate + '%' : '—'), h('span', {}, '核查通过率')]),
-                  h('div', { class: 'ok-item' }, [h('b', {}, [d.chain && d.chain.totalTxs != null ? App.fmt.num(d.chain.totalTxs) : '—',
-                    h('i', { class: 'ok-live', title: '实时累计 · 与区块链浏览器同源', 'aria-hidden': 'true' })]), h('span', {}, '链上存证（笔）')]),
-                  h('div', { class: 'ok-item' }, [h('b', {}, k.entCount != null ? String(k.entCount) : '—'), h('span', {}, '控排企业（家）')]),
-                ]),
-                h('div', { class: 'open-chart-row' }, [
-                  h('div', { class: 'open-chart-box' }, [
-                    h('div', { class: 'open-chart', ref: openChartEl }),
-                    k.emissionYtd > 0 ? h('div', { class: 'open-chart-center' }, [
-                      h('b', {}, App.fmt.num(Math.round(k.emissionYtd / 10000))),
-                      h('span', {}, '万 tCO₂e · 年度'),
-                    ]) : null,
-                  ]),
-                  h('div', { class: 'open-chart-side' }, [
-                    h('b', {}, '行业排放构成'),
-                    h('p', {}, '按国民经济行业分类汇总，全部来自企业上报与核查结论的公开口径。'),
-                    h('div', { class: 'open-legend' }, (d.byIndustry || []).slice(0, 5).map((r) =>
-                      h('span', { class: 'ol-item' }, [h('i'), r.name]))),
-                    k.regionCount != null ? h('p', { class: 'ob-leaders' },
-                      '已覆盖 ' + k.regionCount + ' 个省级区域 · 当前排放量前三：'
-                      + (d.byRegion || []).slice(0, 3).map((r) => r.name.replace(/省|市$/, '')).join('、')) : null,
+                  h('a', { class: 'xcel-cta outline', href: './tools/supplier-zk-offline.html', target: '_blank', rel: 'noopener' }, [
+                    h('span', {}, '供应商离线算碳器 (HTML)'),
+                    h('span', {}, '↗'),
                   ]),
                 ]),
               ]),
-              h('div', { class: 'open-boundary' }, [
-                h('h3', {}, '公开什么，不公开什么'),
-                h('div', { class: 'ob-block ok' }, [
-                  h('b', {}, '✓ 公开（汇总口径）'),
-                  h('ul', {}, [
-                    h('li', {}, '区域与行业的排放总量、均值与趋势'),
-                    h('li', {}, '链上存证高度与账本结构'),
-                    h('li', {}, '核查通过率等合规指标'),
+
+              /* Hero 右侧实时权威链可信遥测面板 */
+              h('aside', { class: 'xcel-hero-panel' }, [
+                h('div', { class: 'flex between wrap gap-8', style: 'align-items:center' }, [
+                  h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:24px;width:auto' }),
+                  h('span', { class: 'xcel-pill accent' }, 'AUTHORITY CHAIN LIVE'),
+                ]),
+                h('div', { class: 'xcel-metrics-2x2' }, [
+                  h('div', { class: 'xcel-metric-cell' }, [
+                    h('div', { class: 'xcel-metric-num' }, chainHeight),
+                    h('div', { class: 'xcel-metric-lbl' }, '权威联盟链当前区块高度'),
+                  ]),
+                  h('div', { class: 'xcel-metric-cell' }, [
+                    h('div', { class: 'xcel-metric-num' }, txCount),
+                    h('div', { class: 'xcel-metric-lbl' }, '链上可信存证交易笔数'),
+                  ]),
+                  h('div', { class: 'xcel-metric-cell' }, [
+                    h('div', { class: 'xcel-metric-num' }, '0.5306'),
+                    h('div', { class: 'xcel-metric-lbl' }, 'MEE 2025-47 电网因子 (tCO₂/MWh)'),
+                  ]),
+                  h('div', { class: 'xcel-metric-cell' }, [
+                    h('div', { class: 'xcel-metric-num' }, entCount),
+                    h('div', { class: 'xcel-metric-lbl' }, '平台在册工业控排主体'),
                   ]),
                 ]),
-                h('div', { class: 'ob-block no' }, [
-                  h('b', {}, '✕ 保密数据（仅授权可见）'),
-                  h('ul', {}, [
-                    h('li', {}, '单家企业未脱敏的原始监测明细'),
-                    h('li', {}, '企业配方、工艺参数与台账细节'),
-                    h('li', {}, '交易对手与成交价格'),
+                h('div', { style: 'font-size:12px;line-height:1.65;color:rgba(255,255,255,.72);border-top:1px solid hsla(0,0%,100%,.14);padding-top:12px' },
+                  '底层采用双 MySQL L3 物理隔离账本 + PoA 授权轮值出块 + 七道递进校验。支持直接切换「企业生产纯净版」（?mode=commercial）与「全功能科研演示版」。'),
+              ]),
+            ]),
+
+            /* 主体内容 + 右侧吸顶目录轨 */
+            h('div', { class: 'xcel-body-grid' }, [
+              h('div', {}, [
+                /* 01. 4-Tab 产品详情 */
+                h('section', { class: 'xcel-sec', id: 'sec-offering' }, [
+                  h('div', { class: 'xcel-sec-num' }, '01 · OFFERING DETAILS'),
+                  h('h2', {}, '产品能力与工业合规架构'),
+                  h('p', { class: 'xcel-sec-lead' }, '围绕工业碳资产“源头可信采集 → 产线精准核算 → 零知识隐私举证 → 欧盟官方模板交付”四段闭环设计。'),
+                  h('div', { class: 'xcel-tabs' }, DETAIL_TABS.map((t) => h('button', {
+                    class: ['xcel-tab', detailTab.value === t.key && 'on'],
+                    onClick: () => { detailTab.value = t.key; },
+                  }, t.label))),
+                  h('div', { style: 'background:#23233c;border:1px solid hsla(0,0%,100%,.16);padding:26px' }, [
+                    h('h3', { style: 'margin:0 0 10px;font-size:18px;font-weight:700;color:#ffffff' }, currentTab.value.title),
+                    h('p', { style: 'margin:0 0 16px;font-size:13.8px;line-height:1.78;color:rgba(255,255,255,.82)' }, currentTab.value.body),
+                    h('ul', { class: 'xcel-sku-list' }, currentTab.value.bullets.map((b) => h('li', {}, b))),
                   ]),
                 ]),
-                h('p', { class: 'ob-note' },
-                  '公众看到的是"总量与趋势"，敏感数据锁在企业与监管的双向授权之内 —— 由链上存证保证这份公开口径本身不可被篡改。'),
-              ]),
-            ]),
-          ]),
 
-          /* ---------- ④ 行业数据实证（Tab 切换真实数据） ---------- */
-          h('section', { class: 'sec rv', id: 'sec-proof' }, [
-            secHead('sec-proof', '行业数据实证', '切换行业，查看平台内该行业的实时公开数据 —— 不是宣传语，是正在发生的数据。'),
-            h('div', { class: 'ind-tabs' }, IND_TABS.map((t) =>
-              h('button', { class: ['ind-tab', indTab.value === t && 'on'], onClick: () => switchInd(t) }, t))),
-            h('div', { class: 'ind-panel', key: indTab.value }, [
-              h('div', { class: 'ind-head' }, [
-                h('span', { class: 'ind-logo' }, indTab.value.slice(0, 1)),
-                h('b', {}, indTab.value + '行业 · 平台实时画像'),
-              ]),
-              h('div', { class: 'ind-kpis' }, [
-                h('div', { class: 'ik' }, [h('b', {}, String(industryStats.value.enterprises)), h('span', {}, '在册企业（家）')]),
-                h('div', { class: 'ik' }, [h('b', {}, App.fmt.num(Math.round(industryStats.value.emission / 10000))), h('span', {}, '年度排放（万 tCO₂e）')]),
-                h('div', { class: 'ik' }, [h('b', {}, industryStats.value.share + '%'), h('span', {}, '占全平台排放比例')]),
-              ]),
-              h('div', { class: 'ind-cols' }, [
-                h('div', { class: 'ic' }, [
-                  h('b', {}, '行业画像'),
-                  h('p', {}, (IND_META[indTab.value] || {}).profile || ''),
+                /* 02. #00af8e 石油青双栏核心价值块 */
+                h('section', { class: 'xcel-sec', id: 'sec-value' }, [
+                  h('div', { class: 'xcel-sec-num' }, '02 · INDUSTRIAL VALUE'),
+                  h('h2', {}, '为什么出口制造企业与核查机构选择瀚海'),
+                  h('div', { class: 'xcel-petrol-box' }, [
+                    h('div', {}, [
+                      h('div', { class: 'xcel-petrol-stat' }, '30% – 45%'),
+                      h('h3', { style: 'margin-top:8px' }, '避免欧盟 CBAM 默认值惩罚加成'),
+                      h('p', {}, '2026–2028 年欧盟对无实测举证的进口商实施 +10% / +20% / +30% 阶梯惩罚加成。碳链通通过产线级 SEE 分摊与原件哈希存证，将申报数据转化为可经核查机构复核的实测凭证，14 天 PoC 即可算清回本周期。'),
+                    ]),
+                    h('div', {}, [
+                      h('div', { class: 'xcel-petrol-stat' }, '100% Zero-Leak'),
+                      h('h3', { style: 'margin-top:8px' }, '商业机密零泄露 + 法定核查可解盲'),
+                      h('p', {}, '对外采用 Pedersen 承诺 + Bulletproofs v2 IPA (SM3) 零知识碳护照，欧洲买家仅获知达标结论而看不到配方单耗；对内预留核查员授权解盲陷门与 7 天只读 Verifier Sandbox，兼顾保密与法定合规。'),
+                    ]),
+                  ]),
                 ]),
-                h('div', { class: 'ic' }, [
-                  h('b', {}, '平台能力'),
-                  h('p', {}, (IND_META[indTab.value] || {}).ability || ''),
+
+                /* 03. 3 大工业 SKU 配置器 */
+                h('section', { class: 'xcel-sec', id: 'sec-sku' }, [
+                  h('div', { class: 'flex between wrap gap-12', style: 'align-items:flex-end;margin-bottom:18px' }, [
+                    h('div', {}, [
+                      h('div', { class: 'xcel-sec-num' }, '03 · STANDARD INDUSTRIAL SKUS'),
+                      h('h2', { style: 'margin-bottom:4px' }, '3 大标准工业 SKU 选配'),
+                      h('p', { class: 'xcel-sec-lead', style: 'margin-bottom:0' }, '透明报价、无捆绑交付：PoC 试点转年单享 180 天内 100% 全额抵扣，不续约 7 日内出具原始数据销毁证明。'),
+                    ]),
+                    h('div', { class: 'flex', style: 'border:1px solid hsla(0,0%,100%,.24)' }, [
+                      h('button', {
+                        class: 'btn sm',
+                        style: skuTier.value === 'std' ? 'background:#00e6dc;color:#000028;border:0;font-weight:700' : 'background:transparent;color:#fff;border:0',
+                        onClick: () => { skuTier.value = 'std'; },
+                      }, '标准工业版'),
+                      h('button', {
+                        class: 'btn sm',
+                        style: skuTier.value === 'pro' ? 'background:#00e6dc;color:#000028;border:0;font-weight:700' : 'background:transparent;color:#fff;border:0',
+                        onClick: () => { skuTier.value = 'pro'; },
+                      }, '集团增强版'),
+                    ]),
+                  ]),
+
+                  h('div', { class: 'xcel-sku-grid' }, SKUS.map((sku) => h('article', {
+                    class: ['xcel-sku-card', selectedSku.value === sku.code && 'is-selected'],
+                    onClick: () => { selectedSku.value = sku.code; },
+                  }, [
+                    h('div', {}, [
+                      h('div', { class: 'flex between wrap gap-6', style: 'align-items:center;margin-bottom:10px' }, [
+                        h('span', { class: 'xcel-sku-code' }, sku.code),
+                        h('span', { class: ['xcel-pill', sku.recommended && 'accent'] }, sku.badge),
+                      ]),
+                      h('h3', { style: 'margin:0 0 8px;font-size:17px;font-weight:700;color:#ffffff' }, sku.name),
+                      h('div', { class: 'xcel-sku-price' }, skuTier.value === 'std' ? sku.priceStd : sku.pricePro),
+                      h('div', { style: 'font-size:11.5px;color:rgba(255,255,255,.58);margin:4px 0 12px' }, sku.unit),
+                      h('p', { style: 'font-size:12.6px;line-height:1.68;color:rgba(255,255,255,.78);margin:0 0 14px' }, sku.desc),
+                      h('ul', { class: 'xcel-sku-list' }, sku.features.map((f) => h('li', {}, f))),
+                    ]),
+                    h('button', {
+                      class: ['xcel-cta', sku.recommended ? 'primary' : 'outline'],
+                      style: 'width:100%;margin-top:8px',
+                      onClick: (e) => { e.stopPropagation(); requestTrial(sku.code); },
+                    }, [h('span', {}, sku.cta), h('span', {}, '→')]),
+                  ]))),
                 ]),
-                h('div', { class: 'ic' }, [
-                  h('b', {}, '实时数据'),
-                  h('p', {}, '上方三项数字来自平台公开接口的实时汇总，与数据公示大屏同源，任何人均可独立核验。'),
+
+                /* 04. 4 列实证案例与生态伙伴网格 */
+                h('section', { class: 'xcel-sec', id: 'sec-cases' }, [
+                  h('div', { class: 'xcel-sec-num' }, '04 · VERIFIED CASES & ECOSYSTEM'),
+                  h('h2', {}, '行业实证与合规生态协同'),
+                  h('p', { class: 'xcel-sec-lead' }, '覆盖钢铁、铝、水泥、电力与第三方核查及转型金融协同场景。'),
+                  h('div', { class: 'xcel-grid-4' }, CASES.map((cs) => h('article', { class: 'xcel-case-card' }, [
+                    h('span', { class: 'xcel-pill', style: 'align-self:flex-start' }, cs.tag),
+                    h('h4', {}, cs.title),
+                    h('div', { style: 'font-family:var(--mono);font-size:14px;font-weight:700;color:#00ffb9' }, cs.metric),
+                    h('p', {}, cs.desc),
+                  ]))),
+                ]),
+
+                /* 05. 合规与 FAQ */
+                h('section', { class: 'xcel-sec', id: 'sec-faq' }, [
+                  h('div', { class: 'xcel-sec-num' }, '05 · COMPLIANCE FAQ'),
+                  h('h2', {}, '企业采购与欧盟合规高频问答'),
+                  h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, FAQS.map((f, i) => h('div', {
+                    style: 'background:#23233c;border:1px solid hsla(0,0%,100%,.16)',
+                  }, [
+                    h('button', {
+                      style: 'width:100%;text-align:left;background:transparent;border:0;padding:15px 18px;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:12px',
+                      onClick: () => { faqOpen.value = faqOpen.value === i ? -1 : i; },
+                    }, [
+                      h('span', {}, f.q),
+                      h('span', { style: 'color:#00ffb9;font-family:var(--mono);font-size:16px' }, faqOpen.value === i ? '−' : '+'),
+                    ]),
+                    faqOpen.value === i ? h('div', {
+                      style: 'padding:0 18px 16px;font-size:13.2px;line-height:1.75;color:rgba(255,255,255,.78);border-top:1px solid hsla(0,0%,100%,.10);padding-top:12px',
+                    }, f.a) : null,
+                  ]))),
+                ]),
+              ]),
+
+              /* 右侧吸顶目录锚点轨 */
+              h('aside', { class: 'xcel-rail', 'aria-label': '页面目录导航' }, [
+                h('div', { class: 'xcel-rail-title' }, 'ON THIS PAGE'),
+                ...ANCHORS.map((a) => h('button', {
+                  class: ['xcel-rail-btn', activeAnchor.value === a.id && 'active'],
+                  onClick: () => jumpTo(a.id),
+                }, a.label)),
+                h('div', { style: 'margin-top:22px;padding-top:16px;border-top:1px solid hsla(0,0%,100%,.14);display:flex;flex-direction:column;gap:8px' }, [
+                  h('button', { class: 'xcel-cta primary', style: 'height:38px;font-size:12.5px', onClick: enterWorkspace }, [
+                    h('span', {}, '进入工作台'), h('span', {}, '→'),
+                  ]),
+                  h('button', { class: 'xcel-cta outline', style: 'height:36px;font-size:12px', onClick: () => App.go('/zk/dpp/en') }, [
+                    h('span', {}, 'EN ZK-DPP Verify'), h('span', {}, '↗'),
+                  ]),
                 ]),
               ]),
             ]),
           ]),
 
-          /* ---------- ⑤ 应用场景 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-scenes' }, [
-            secHead('sec-scenes', '应用场景', '同一个账本，服务三类主体——企业管资产，出口保合规，监管有抓手。'),
-            h('div', { class: 'scene-grid' }, SCENARIOS.map((s) =>
-              h('article', { class: 'scene-card' }, [
-                h('div', { class: 'sc-img', style: `background-image:url("${s.img}")` }, [h('span', { class: 'sc-tag' }, s.tag)]),
-                h('div', { class: 'sc-body' }, [h('h3', {}, s.t), h('p', {}, s.d),
-                  h('div', { class: 'sc-foot' }, s.foot.map((c) => h('i', {}, c)))]),
-              ]))),
-          ]),
-
-          /* ---------- ⑥ 碳治理·古今中外 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-history' }, [
-            secHead('sec-history', '碳治理 · 古今中外', '从西周的虞官到巴黎协定——一部跨越三千年的"环境账本"。今天，碳链通把它记到每一吨排放。'),
-            h('div', { class: 'doc-wrap' }, [
-              h('div', { class: 'doc-video' }, [
-                h('img', { class: 'doc-player', src: './img/login/bento-1.jpg', alt: '工业生产现场' }),
-                h('div', { class: 'doc-caption' }, '工业排放与清洁能源场景素材'),
-              ]),
-              h('div', { class: 'doc-photos' }, [
-                h('div', { class: 'dp-item', style: 'background-image:url("./img/login/carbon-farm.jpg")' }, [h('span', {}, '风电场 · 清洁电力')]),
-                h('div', { class: 'dp-item', style: 'background-image:url("./img/login/carbon-solar.jpg")' }, [h('span', {}, '光伏阵列 · 分布式能源')]),
-                h('div', { class: 'dp-item', style: 'background-image:url("./img/login/carbon-forest.jpg")' }, [h('span', {}, '森林碳汇 · 生态屏障')]),
-              ]),
-            ]),
-            h('div', { class: 'tl-grid' }, TIMELINE.map((col) =>
-              h('div', { class: ['tl-col', 'tl-' + col.tone], 'data-glyph': col.glyph }, [
-                h('div', { class: 'tl-era' }, [col.era, h('span', { class: 'tl-count' }, col.items.length + ' 个节点')]),
-                col.items.map((it) => h('div', { class: 'tl-item' }, [
-                  h('div', { class: 'tl-y' }, it.y),
-                  h('div', { class: 'tl-body' }, [h('b', {}, it.t), h('p', {}, it.d)]),
-                ])),
-              ]))),
-          ]),
-
-          /* ---------- ⑦ 常见问题 ---------- */
-          h('section', { class: 'sec rv', id: 'sec-faq' }, [
-            secHead('sec-faq', '常见问题', '关于碳资产、数据安全与准入的五个高频问题。'),
-            h('div', { class: 'faq-list' }, FAQS.map((f, i) =>
-              h('div', { class: ['faq-item', faqOpen.value === i && 'open'] }, [
-                h('button', { class: 'faq-q', onClick: () => toggleFaq(i) }, [
-                  h('span', {}, f.q),
-                  h('i', { class: 'faq-caret' }, faqOpen.value === i ? '−' : '+'),
+          /* 深蓝工业 Footer */
+          h('footer', { class: 'xcel-footer' }, [
+            h('div', { class: 'xcel-container' }, [
+              h('div', { class: 'xcel-footer-grid' }, [
+                h('div', {}, [
+                  h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:28px;width:auto;margin-bottom:12px;display:block' }),
+                  h('p', { style: 'font-size:12.6px;line-height:1.7;color:rgba(255,255,255,.68);margin:0;max-width:340px' },
+                    '瀚海 · 碳链通（CarbonChain Hub）—— 面向工业制造与对欧出口的零知识可信碳足迹与联盟链存证基础设施。'),
                 ]),
-                faqOpen.value === i ? h('div', { class: 'faq-a' }, f.a) : null,
-              ]))),
-          ]),
-
-          /* ---------- Footer ---------- */
-          h('footer', { class: 'brand-footer rv' }, [
-            h('div', { class: 'bf-brand' }, [
-              h('div', { class: 'brand-logo' }, [h('img', { src: './img/logo-mark.png', alt: '碳链通' })]),
-              h('div', { class: 'brand-txt' }, [h('strong', {}, '碳链通 CarbonChain Hub'), h('span', {}, '工业碳资产动态核算可信存证平台')]),
-            ]),
-            h('div', { class: 'bf-cols' }, [
-              h('div', { class: 'bf-col' }, [
-                h('b', {}, '公众探索'),
-                h('button', { onClick: () => App.go('/screen') }, '数据公示大屏'),
-                h('button', { onClick: () => App.go('/explorer') }, '区块链浏览器'),
-                h('button', { onClick: () => App.go('/notice') }, '通知公告'),
-                h('button', { onClick: () => jumpTo('sec-open') }, '开放数据'),
+                h('div', {}, [
+                  h('h5', {}, '核心入口'),
+                  h('button', { onClick: enterWorkspace }, '登录 / 进入工作台'),
+                  h('button', { onClick: () => App.go('/zk/dpp/en') }, '英文 ZK-DPP 买家核验页'),
+                  h('a', { href: './tools/supplier-zk-offline.html', target: '_blank', rel: 'noopener' }, '供应商零安装离线算碳器'),
+                  h('button', { onClick: () => App.go('/mrv/factor') }, '公开排放因子台账'),
+                ]),
+                h('div', {}, [
+                  h('h5', {}, '公开核验'),
+                  h('button', { onClick: () => App.go('/screen') }, '数据公示大屏'),
+                  h('button', { onClick: () => App.go('/explorer') }, '区块链浏览器'),
+                  h('button', { onClick: () => App.go('/real') }, '国内公开真实数据层'),
+                  h('button', { onClick: () => App.go('/notice') }, '通知公告'),
+                ]),
+                h('div', {}, [
+                  h('h5', {}, '合规与标准参考'),
+                  h('a', { href: 'https://www.mee.gov.cn', target: '_blank', rel: 'noopener noreferrer' }, '生态环境部 (MEE 2025-47)'),
+                  h('a', { href: 'https://taxation-customs.ec.europa.eu/carbon-border-adjustment-mechanism_en', target: '_blank', rel: 'noopener noreferrer' }, 'EU CBAM (Reg. 2023/956)'),
+                  h('button', { onClick: () => jumpTo('sec-sku') }, '工业 SKU 报价与 PoC 条款'),
+                  h('button', { onClick: () => jumpTo('sec-faq') }, '常见问题 FAQ'),
+                ]),
               ]),
-              h('div', { class: 'bf-col' }, [
-                h('b', {}, '数据来源'),
-                h('a', { href: 'https://www.mee.gov.cn', target: '_blank', rel: 'noopener noreferrer' }, '生态环境部'),
-                h('a', { href: 'https://www.cneeex.com', target: '_blank', rel: 'noopener noreferrer' }, '上海环境能源交易所'),
-                h('a', { href: 'https://icapcarbonaction.com', target: '_blank', rel: 'noopener noreferrer' }, 'ICAP 国际碳行动伙伴关系'),
-                h('button', { onClick: () => jumpTo('sec-history') }, '碳治理时间线'),
+              h('div', { style: 'padding-top:18px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:11.5px;color:rgba(255,255,255,.52)' }, [
+                h('span', {}, `© ${new Date().getFullYear()} HANHAI · CarbonChain Hub. All rights reserved.`),
+                h('span', {}, '核算与存证辅助基础设施 · 正式清关与履约结论以法定持牌核查机构审定为准'),
               ]),
-              h('div', { class: 'bf-col' }, [
-                h('b', {}, '支持'),
-                h('button', { onClick: () => jumpTo('sec-faq') }, '常见问题'),
-                h('button', { onClick: () => { if (window.__cchOpenAuth) window.__cchOpenAuth('login'); else App.go('/login'); } }, '登录 / 注册'),
-                h('button', { onClick: () => { if (window.__cchCopilotOpen) window.__cchCopilotOpen(''); } }, 'AI 顾问'),
-              ]),
-            ]),
-            h('div', { class: 'bf-copy' }, [
-              h('span', {}, '碳链通 CarbonChain Hub · 工业碳资产动态核算可信存证平台'),
-              h('span', {}, '公开数据与商业保密的边界由链上存证机制支撑 · ' + new Date().getFullYear()),
-              h('span', { class: 'tiny', style: 'opacity:.75' },
-                '本平台为高校学生竞赛演示项目（挑战杯），未取得任何政府授权或机构背书；'
-                + '业务库企业/机构主体均为合成演示数据，真实外部数据（EPA GHGRP、Climate TRACE、世界银行等）均注明原始出处，'
-                + '平台提供核算与存证辅助功能，不替代法定核查结论，不构成任何投资或法律建议。'),
             ]),
           ]),
         ]);

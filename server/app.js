@@ -231,6 +231,8 @@ app.use('/api/plant3d', require('./routes/plant3d'));
  * ⚠ 本层刻意不挂 authRequired：数据源本身是公开数据集（Public Domain / CC BY），
  *   锁在登录后会让第三方无法核验平台的真实性主张，"可核验"就成了"请相信"。 */
 app.use('/api/real', require('./routes/real'));
+/* V3.0 免费只读核查员沙箱（须位于 international.js 之前，允许核查员凭临时核查码免常规账号只读） */
+app.use('/api/verifier-sandbox', require('./routes/verifierSandbox'));
 /* ADR-0002 双端核心三闭环受控内部业务桥接（须位于 international.js 之前，避免被 authRequired 劫持） */
 app.use('/api/internal/biz', require('./routes/internalBiz'));
 /* WP5 国际互认：挂载在 /api 根上，端点为 /api/cbam/* /api/greenpower/* /api/report/* /api/cost/* */

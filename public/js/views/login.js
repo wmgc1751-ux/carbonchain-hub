@@ -308,8 +308,7 @@
               h('x-icon', { name: 'chevronLeft', size: 12 }), '返回首页',
             ]),
             h('div', { class: 'au-logo' }, [
-              h('span', { class: 'au-logo-mark' }, [h('x-icon', { name: 'leaf', size: 20 })]),
-              h('span', { class: 'au-logo-t' }, [h('b', {}, '碳链通'), h('small', {}, 'CarbonChain Hub · 平台端')]),
+              h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', style: 'height:30px;width:auto;display:block' }),
             ]),
             h('h1', { class: 'au-h1' }, ['工业碳资产动态核算', h('em', {}, '链上可信存证')]),
             h('p', { class: 'au-slogan' }, '让每一吨碳 · 可测量 · 可信赖 · 可核验'),

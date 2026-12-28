@@ -57,12 +57,14 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const C = require('../crypto/curve');
 const PD = require('../crypto/pedersen');
 const RP = require('../crypto/rangeproof');
 const REL = require('../crypto/relation');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
+const gm = require('../blockchain/gm-crypto');
 
 /** 协议版本（升级时必须改，历史证明需按版本验证） */
 const PROTOCOL_VERSION = 'zkc-v1';
@@ -1411,6 +1413,17 @@ async function issueDppPassport(p) {
     actualRangeProof,
     rangeProof,
     linkProof,
+    ...(p.sourceAttestation ? { sourceAttestation: normalizeSourceAttestation(p.sourceAttestation) } : {}),
+    ...(p.auditorPubKey ? {
+      auditTrapdoor: encryptAuditTrapdoor({
+        auditorPubKey: p.auditorPubKey,
+        dppId,
+        commitmentHex: cmActual.encode,
+        actualIntensity: embeddedIntensity,
+        actualScaled,
+        blindActual: blind,
+      }),
+    } : {}),
   };
 
   const anchorSvc = require('./anchor');
@@ -1464,6 +1477,8 @@ async function issueDppPassport(p) {
     actualRangeProof,
     rangeProof,
     linkProof,
+    sourceAttestation: storedProofEnvelope.sourceAttestation || null,
+    auditTrapdoor: storedProofEnvelope.auditTrapdoor || null,
     chain: {
       txId: chain.txId,
       blockIndex: chain.blockIndex,
@@ -1728,6 +1743,572 @@ async function verifyDppPassport(dppId) {
   };
 }
 
+/* ==================================================================================
+ * 十、V3.0 源头签名锚定、可审计零知识（核查员解盲陷门）与多级前体同态聚合（HP-V3-03）
+ * ================================================================================== */
+
+const SM3_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const PRECURSOR_WEIGHT_SCALE = 10000;
+const ALLOWED_ATTESTATION_TYPES = Object.freeze(['HJ212', 'TAX_INVOICE', 'CNAS_REPORT', 'CEMS_TELEMETRY', 'ERP_LEDGER', 'CUSTOM']);
+
+/** 解析 SM2 公钥（支持 SPKI PEM 或未压缩点 04||X||Y 130-hex）→ { point, hex } */
+function parseSm2PublicKeyPoint(pubKey) {
+  if (!pubKey) throw new Error('auditorPubKey 不能为空');
+  let hex;
+  if (typeof pubKey === 'string' && pubKey.includes('BEGIN PUBLIC KEY')) {
+    const spki = crypto.createPublicKey(pubKey).export({ type: 'spki', format: 'der' });
+    hex = spki.subarray(spki.length - 65).toString('hex').toUpperCase();
+  } else if (typeof pubKey === 'string') {
+    hex = pubKey.replace(/^0x/i, '').toUpperCase();
+  } else if (pubKey && pubKey.X !== undefined) {
+    hex = C.encodePoint(pubKey);
+  } else {
+    throw new Error('不支持的 SM2 公钥格式（需 SPKI PEM 或 130 位未压缩点 hex）');
+  }
+  const point = C.decodePoint(hex);
+  if (C.isZero(point)) throw new Error('SM2 公钥不能为无穷远点');
+  return { point, hex: C.encodePoint(point) };
+}
+
+/** 解析 SM2 私钥（支持 PKCS#8 PEM / 64-hex / bigint）→ 标量 d ∈ (0, N) */
+function parseSm2PrivateScalar(privKey) {
+  if (privKey === null || privKey === undefined) throw new Error('auditorPrivKey 不能为空');
+  let d;
+  if (typeof privKey === 'bigint') {
+    d = privKey;
+  } else if (typeof privKey === 'string' && privKey.includes('BEGIN')) {
+    const pk = crypto.createPrivateKey(privKey);
+    const der = pk.export({ type: 'pkcs8', format: 'der' });
+    const spki = crypto.createPublicKey(pk).export({ type: 'spki', format: 'der' });
+    const expectPubHex = spki.subarray(spki.length - 65).toString('hex').toUpperCase();
+    let found = null;
+    for (let pos = 0; pos <= der.length - 34; pos++) {
+      if (der[pos] === 0x04 && der[pos + 1] === 0x20) {
+        const cand = BigInt('0x' + der.subarray(pos + 2, pos + 34).toString('hex'));
+        if (cand > 0n && cand < C.N && C.encodePoint(C.mul(cand, C.G)) === expectPubHex) {
+          found = cand;
+          break;
+        }
+      }
+    }
+    if (!found) throw new Error('无法从 SM2 PEM 私钥解析有效标量 d');
+    d = found;
+  } else if (typeof privKey === 'string' && SM3_HEX_RE.test(privKey.replace(/^0x/i, ''))) {
+    d = BigInt('0x' + privKey.replace(/^0x/i, ''));
+  } else {
+    throw new Error('不支持的 SM2 私钥格式（需 PKCS#8 PEM、64 位 hex 或 bigint）');
+  }
+  if (d <= 0n || d >= C.N) throw new Error('SM2 私钥标量越界');
+  return d;
+}
+
+/** 规范化并校验源头签名锚定（Source-Attested Commitment，堵死 Garbage-In） */
+function normalizeSourceAttestation(att) {
+  if (!att || typeof att !== 'object') throw new Error('sourceAttestation 必须为对象');
+  const sourceType = String(att.sourceType || '').trim().toUpperCase();
+  const docId = String(att.docId || '').trim();
+  const docSm3Hash = String(att.docSm3Hash || '').trim().toLowerCase();
+  const issuerSig = String(att.issuerSig || '').trim();
+  const issuerPubKey = att.issuerPubKey ? String(att.issuerPubKey).trim() : null;
+  if (!sourceType || !ALLOWED_ATTESTATION_TYPES.includes(sourceType)) {
+    throw new Error(`sourceType 非法：仅支持 ${ALLOWED_ATTESTATION_TYPES.join('/')}`);
+  }
+  if (!docId || docId.length > 128) throw new Error('sourceAttestation.docId 必填且不超过 128 字符');
+  if (!SM3_HEX_RE.test(docSm3Hash)) throw new Error('sourceAttestation.docSm3Hash 必须为 64 位 SM3 十六进制摘要');
+  if (!issuerSig || issuerSig.length < 16) throw new Error('sourceAttestation.issuerSig 签章不能为空');
+  if (issuerPubKey && gm.available) {
+    const sigOk = gm.sm2Verify(issuerPubKey, docSm3Hash, issuerSig);
+    if (!sigOk) throw new Error('sourceAttestation 源头签章 SM2 验签失败（疑似伪造原始凭证）');
+  }
+  const attestationDigest = C.hashHex(
+    'carbonchain-hub/source-attestation/v1',
+    sourceType,
+    docId,
+    docSm3Hash,
+    issuerSig,
+  );
+  return {
+    sourceType,
+    docId,
+    docSm3Hash,
+    issuerSig,
+    ...(issuerPubKey ? { issuerPubKey } : {}),
+    attestationDigest,
+  };
+}
+
+/** 校验公开包内的源头签名锚定 */
+function verifySourceAttestation(att) {
+  if (!att) return { ok: true, present: false, reason: '未附带源头锚定（可选字段）' };
+  try {
+    const norm = normalizeSourceAttestation(att);
+    if (att.attestationDigest && String(att.attestationDigest).toLowerCase() !== norm.attestationDigest) {
+      return { ok: false, present: true, reason: 'sourceAttestation 摘要不匹配（源头凭证字段被篡改）' };
+    }
+    return {
+      ok: true,
+      present: true,
+      sigVerified: !!(norm.issuerPubKey && gm.available),
+      attestationDigest: norm.attestationDigest,
+      reason: norm.issuerPubKey ? '源头凭证 SM3 摘要与 SM2 签章验证通过' : '源头凭证 SM3 摘要与结构绑定验证通过',
+    };
+  } catch (e) {
+    return { ok: false, present: true, reason: e.message };
+  }
+}
+
+/** SM2-ECDH + SM3 KDF + AES-256-GCM 封装核查员授权解盲陷门（欧盟买家仍 100% 零知识不可见） */
+function encryptAuditTrapdoor({ auditorPubKey, dppId, commitmentHex, actualIntensity, actualScaled, blindActual }) {
+  const { point: auditorPt, hex: auditorPubKeyHex } = parseSm2PublicKeyPoint(auditorPubKey);
+  const ephemPriv = C.randomScalar();
+  const ephemPub = C.mul(ephemPriv, C.G);
+  const ephemPubHex = C.encodePoint(ephemPub);
+  const sharedPt = C.mul(ephemPriv, auditorPt);
+  if (C.isZero(sharedPt)) throw new Error('ECDH 共享密钥点退化为无穷远点');
+  const sharedAffine = C.toAffine(sharedPt);
+  const aesKeyHex = C.sm3Hex(Buffer.concat([
+    Buffer.from('carbonchain-hub/audit-trapdoor/v1|', 'utf8'),
+    Buffer.from(C.HEX(sharedAffine.x), 'hex'),
+    Buffer.from(C.HEX(sharedAffine.y), 'hex'),
+    Buffer.from(ephemPubHex, 'hex'),
+  ]));
+  const aesKey = Buffer.from(aesKeyHex, 'hex');
+  const iv = crypto.randomBytes(12);
+  const aad = Buffer.from(`carbonchain-hub/audit-trapdoor-aad/v1|${dppId}|${String(commitmentHex).toUpperCase()}`, 'utf8');
+  const plaintext = JSON.stringify({
+    dppId: String(dppId),
+    commitment: String(commitmentHex).toUpperCase(),
+    actualIntensity: Number(actualIntensity),
+    actualScaled: String(actualScaled),
+    blindActual: String(blindActual),
+  });
+  const cipher = crypto.createCipheriv('aes-256-gcm', aesKey, iv);
+  cipher.setAAD(aad);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    version: 1,
+    scheme: 'SM2-ECDH+SM3+AES-256-GCM',
+    auditorPubKeyHex,
+    ephemeralPubKey: ephemPubHex,
+    iv: iv.toString('hex'),
+    authTag: authTag.toString('hex'),
+    ciphertext: ct.toString('hex'),
+    aadDigest: C.sm3Hex(aad),
+  };
+}
+
+/** 核查员凭私钥一键解盲 auditTrapdoor，并强制复核与公开承诺 cmActual 逐字节一致 */
+function decryptAuditTrapdoor(dppProof, auditorPrivKey) {
+  const pl = dppProof && dppProof.publicPayload ? dppProof.publicPayload : dppProof;
+  const trap = pl && pl.auditTrapdoor;
+  if (!trap || trap.version !== 1 || trap.scheme !== 'SM2-ECDH+SM3+AES-256-GCM') {
+    throw new Error('证明包缺少合法的 auditTrapdoor（可审计零知识陷门）');
+  }
+  const d = parseSm2PrivateScalar(auditorPrivKey);
+  const ephemPubPt = C.decodePoint(trap.ephemeralPubKey);
+  const sharedPt = C.mul(d, ephemPubPt);
+  if (C.isZero(sharedPt)) throw new Error('ECDH 共享点非法');
+  const sharedAffine = C.toAffine(sharedPt);
+  const aesKeyHex = C.sm3Hex(Buffer.concat([
+    Buffer.from('carbonchain-hub/audit-trapdoor/v1|', 'utf8'),
+    Buffer.from(C.HEX(sharedAffine.x), 'hex'),
+    Buffer.from(C.HEX(sharedAffine.y), 'hex'),
+    Buffer.from(String(trap.ephemeralPubKey).toUpperCase(), 'hex'),
+  ]));
+  const aesKey = Buffer.from(aesKeyHex, 'hex');
+  const dppId = String(pl.dppId || '');
+  const commitmentHex = String(pl.commitment || '').toUpperCase();
+  const aad = Buffer.from(`carbonchain-hub/audit-trapdoor-aad/v1|${dppId}|${commitmentHex}`, 'utf8');
+  if (trap.aadDigest && C.sm3Hex(aad) !== trap.aadDigest) {
+    throw new Error('auditTrapdoor AAD 绑定校验失败（陷门可能被移花接木到其他护照）');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, Buffer.from(trap.iv, 'hex'));
+  decipher.setAAD(aad);
+  decipher.setAuthTag(Buffer.from(trap.authTag, 'hex'));
+  let plain;
+  try {
+    plain = Buffer.concat([
+      decipher.update(Buffer.from(trap.ciphertext, 'hex')),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch (e) {
+    throw new Error('auditTrapdoor 解密失败：核查员私钥不匹配或密文/AAD 已被篡改');
+  }
+  const data = JSON.parse(plain);
+  const commitPt = C.decodePoint(commitmentHex);
+  const openOk = PD.open(commitPt, BigInt(data.actualScaled), BigInt(data.blindActual));
+  if (!openOk) {
+    throw new Error('解盲结果与公开承诺 cmActual 不一致（企业疑似提交虚假陷门明文）');
+  }
+  return {
+    ok: true,
+    dppId,
+    actualIntensity: Number(data.actualIntensity),
+    actualScaled: String(data.actualScaled),
+    blindActual: String(data.blindActual),
+    commitmentVerified: true,
+    note: '核查员已通过授权解盲陷门复核明文强度，且与链上公开 Pedersen 承诺逐字节一致。',
+  };
+}
+
+/**
+ * 无状态构造 ZK-DPP 零知识证明包（HP-V3-03，支持可选 sourceAttestation 与 auditorPubKey）。
+ */
+function buildDppProof(p) {
+  const dppId = String(p.dppId || cu.bizNo('DPP'));
+  const embeddedIntensity = Number(p.embeddedIntensity);
+  const thresholdIntensity = Number(p.thresholdIntensity);
+  if (!Number.isFinite(embeddedIntensity) || embeddedIntensity < 0) {
+    throw new Error('embeddedIntensity 必须为非负数字');
+  }
+  if (!Number.isFinite(thresholdIntensity) || thresholdIntensity <= 0) {
+    throw new Error('thresholdIntensity 必须大于 0');
+  }
+  const actualScaled = BigInt(Math.round(embeddedIntensity * DPP_SCALE));
+  const thresholdScaled = BigInt(Math.round(thresholdIntensity * DPP_SCALE));
+  const maxVal = (1n << BigInt(DPP_BITS)) - 1n;
+  if (actualScaled > maxVal || thresholdScaled > maxVal) {
+    throw new Error('强度数值超出 32 位零知识证明范围');
+  }
+  const thresholdOk = actualScaled <= thresholdScaled;
+  const marginScaled = thresholdOk ? (thresholdScaled - actualScaled) : 0n;
+
+  const blindActual = p.blindActual !== undefined ? BigInt(p.blindActual) : C.randomScalar();
+  const blindMargin = p.blindMargin !== undefined ? BigInt(p.blindMargin) : C.randomScalar();
+  const cmActual = PD.commit(actualScaled, blindActual);
+  const cmMargin = PD.commit(marginScaled, blindMargin);
+
+  const actualRangeProof = RP.wireOnly(RP.prove(actualScaled, blindActual, cmActual, { bits: DPP_BITS }));
+  const rangeProof = RP.wireOnly(RP.prove(marginScaled, blindMargin, cmMargin, { bits: DPP_BITS }));
+
+  let linkProof = null;
+  if (thresholdOk) {
+    const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), cmActual.commit), cmMargin.commit);
+    const k = C.mod(-(blindActual + blindMargin), C.N);
+    if (C.isZero(D) || !C.equals(D, C.mul(k, PD.H_EMISSION))) {
+      throw new Error('ZK-DPP 差值链接证明自检失败：D ≠ k·H');
+    }
+    const nonce = C.randomScalar();
+    const R = C.mul(nonce, PD.H_EMISSION);
+    const c = C.hashToScalar(
+      'carbonchain-hub/zk-dpp-link/v1',
+      dppId,
+      cmActual.encode,
+      cmMargin.encode,
+      thresholdScaled,
+      C.encodePoint(D),
+      C.encodePoint(R),
+    );
+    const s = C.mod(nonce + C.mod(c * k, C.N), C.N);
+    linkProof = { version: 1, R: C.encodePoint(R), s: C.HEX(s) };
+  }
+
+  const sourceAttestation = p.sourceAttestation ? normalizeSourceAttestation(p.sourceAttestation) : null;
+  const auditTrapdoor = p.auditorPubKey
+    ? encryptAuditTrapdoor({
+      auditorPubKey: p.auditorPubKey,
+      dppId,
+      commitmentHex: cmActual.encode,
+      actualIntensity: embeddedIntensity,
+      actualScaled,
+      blindActual,
+    })
+    : null;
+
+  const publicPayload = {
+    protocol: `${PROTOCOL_VERSION}:dpp-v3`,
+    hashAlgorithm: 'SM3',
+    dppId,
+    cnCode: p.cnCode ? String(p.cnCode) : null,
+    productName: p.productName ? String(p.productName) : null,
+    batchNo: p.batchNo ? String(p.batchNo) : null,
+    period: p.period ? String(p.period) : null,
+    thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
+    thresholdOk,
+    commitment: cmActual.encode,
+    marginCommitment: cmMargin.encode,
+    actualRangeProof,
+    rangeProof,
+    linkProof,
+    sourceAttestation,
+    auditTrapdoor,
+  };
+  publicPayload.publicDigest = C.hashHex(
+    'carbonchain-hub/zk-dpp-public/v3',
+    dppId,
+    cmActual.encode,
+    cmMargin.encode,
+    String(publicPayload.thresholdIntensity),
+    String(thresholdOk),
+    actualRangeProof.digest,
+    rangeProof.digest,
+    linkProof ? `${linkProof.R}|${linkProof.s}` : 'NO_LINK',
+    sourceAttestation ? sourceAttestation.attestationDigest : 'NO_ATTESTATION',
+    auditTrapdoor ? `${auditTrapdoor.ephemeralPubKey}|${auditTrapdoor.authTag}|${auditTrapdoor.ciphertext}` : 'NO_TRAPDOOR',
+  );
+
+  return {
+    publicPayload,
+    privateWitness: {
+      dppId,
+      embeddedIntensity,
+      actualScaled: actualScaled.toString(),
+      blindActual: blindActual.toString(),
+      blindMargin: blindMargin.toString(),
+    },
+  };
+}
+
+/**
+ * 无状态验真 ZK-DPP 零知识证明包（支持验证双 IPA + Schnorr + sourceAttestation + publicDigest）。
+ */
+function verifyDppProof(dppProof) {
+  const pl = dppProof && dppProof.publicPayload ? dppProof.publicPayload : dppProof;
+  const checks = [];
+  const push = (name, ok, detail) => checks.push({ name, pass: !!ok, detail });
+  if (!pl || !pl.commitment || !pl.marginCommitment) {
+    return { ok: false, reason: '缺少 ZK-DPP 承诺字段', checks };
+  }
+  try {
+    const commitPt = C.decodePoint(pl.commitment);
+    const marginPt = C.decodePoint(pl.marginCommitment);
+    const va = pl.actualRangeProof ? RP.verify(pl.actualRangeProof, commitPt) : { ok: false, reason: '缺少 actualRangeProof' };
+    const vm = pl.rangeProof ? RP.verify(pl.rangeProof, marginPt) : { ok: false, reason: '缺少 rangeProof' };
+    push('实际强度 32 位 Bulletproofs v2 IPA 范围证明', va.ok, va.reason);
+    push('合规裕度 32 位 Bulletproofs v2 IPA 范围证明', vm.ok, vm.reason);
+
+    let linkOk = false;
+    if (pl.thresholdOk) {
+      if (pl.linkProof && pl.linkProof.version === 1 && SM3_HEX_RE.test(String(pl.linkProof.s || ''))) {
+        const thresholdScaled = BigInt(Math.round(Number(pl.thresholdIntensity) * DPP_SCALE));
+        const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), commitPt), marginPt);
+        const R = C.decodePoint(pl.linkProof.R);
+        const s = BigInt('0x' + pl.linkProof.s);
+        const c = C.hashToScalar(
+          'carbonchain-hub/zk-dpp-link/v1',
+          pl.dppId,
+          pl.commitment,
+          pl.marginCommitment,
+          thresholdScaled,
+          C.encodePoint(D),
+          C.encodePoint(R),
+        );
+        linkOk = c !== 0n && !C.isZero(D) && !C.isZero(R) && s >= 0n && s < C.N
+          && C.equals(C.mul(s, PD.H_EMISSION), C.add(R, C.mul(c, D)));
+      }
+      push('Fiat-Shamir SM3 Schnorr 阈值链接证明', linkOk, linkOk ? '绑定一致' : '链接证明无效或缺失');
+    } else {
+      push('超标批次不具备合规链接证明', !pl.linkProof, 'thresholdOk=false');
+    }
+
+    const attRes = verifySourceAttestation(pl.sourceAttestation);
+    push('源头签名锚定（sourceAttestation）', attRes.ok, attRes.reason);
+
+    let digestOk = true;
+    if (pl.publicDigest) {
+      const expectDigest = C.hashHex(
+        'carbonchain-hub/zk-dpp-public/v3',
+        pl.dppId,
+        pl.commitment,
+        pl.marginCommitment,
+        String(pl.thresholdIntensity),
+        String(Boolean(pl.thresholdOk)),
+        pl.actualRangeProof ? pl.actualRangeProof.digest : '',
+        pl.rangeProof ? pl.rangeProof.digest : '',
+        pl.linkProof ? `${pl.linkProof.R}|${pl.linkProof.s}` : 'NO_LINK',
+        pl.sourceAttestation ? pl.sourceAttestation.attestationDigest : 'NO_ATTESTATION',
+        pl.auditTrapdoor ? `${pl.auditTrapdoor.ephemeralPubKey}|${pl.auditTrapdoor.authTag}|${pl.auditTrapdoor.ciphertext}` : 'NO_TRAPDOOR',
+      );
+      digestOk = expectDigest === pl.publicDigest;
+      push('公开载荷 SM3 绑定摘要自洽', digestOk, digestOk ? `${expectDigest.slice(0, 16)}…` : '摘要失配（载荷被篡改）');
+    }
+
+    const ok = Boolean(pl.thresholdOk) && va.ok && vm.ok && linkOk && attRes.ok && digestOk;
+    return {
+      ok,
+      thresholdOk: Boolean(pl.thresholdOk),
+      actualRangeProofValid: va.ok,
+      rangeProofValid: vm.ok,
+      linkProofValid: linkOk,
+      sourceAttestationValid: attRes.ok,
+      hasAuditTrapdoor: Boolean(pl.auditTrapdoor),
+      reason: ok
+        ? 'ZK-DPP V3 验真通过（双 IPA + Schnorr + 源头锚定与公开摘要全绿）'
+        : (checks.find((x) => !x.pass)?.detail || 'ZK-DPP 验真未通过'),
+      checks,
+    };
+  } catch (e) {
+    return { ok: false, reason: `ZK-DPP 验真异常：${e.message}`, checks };
+  }
+}
+
+/**
+ * 链主 Pedersen 多级前体同态聚合（Tier-N Roll-up，HP-V3-03）。
+ * 数学原理：C_total = Σ (wᵢ · C_precursor,i) + w_self · C_self
+ * 全程上下游仅交换公开承诺点与公开用量权重，互不暴露各自隐含碳单耗与盲化因子。
+ *
+ * @param {Array<{supplierId?:string, materialCode?:string, commitment:string, weight:number, actualRangeProof?:object}>} precursors
+ * @param {{processName?:string, commitment:string, weight?:number, actualRangeProof?:object}} selfItem
+ */
+function aggregatePrecursorCommitments(precursors, selfItem) {
+  if (!Array.isArray(precursors) || !precursors.length) {
+    throw new Error('precursors 前体列表不能为空');
+  }
+  if (!selfItem || !selfItem.commitment) {
+    throw new Error('selfItem.commitment（链主自身工艺承诺）必填');
+  }
+  const items = [];
+  const pts = [];
+  const weights = [];
+
+  for (let i = 0; i < precursors.length; i++) {
+    const p = precursors[i];
+    const w = Number(p.weight);
+    if (!Number.isFinite(w) || w <= 0) throw new Error(`第 ${i} 个前体权重 weight 必须为正数`);
+    const pt = C.decodePoint(p.commitment);
+    if (C.isZero(pt)) throw new Error(`第 ${i} 个前体承诺为无穷远点`);
+    if (p.actualRangeProof) {
+      const vr = RP.verify(p.actualRangeProof, pt);
+      if (!vr.ok) throw new Error(`第 ${i} 个前体范围证明无效：${vr.reason}`);
+    }
+    const wScaled = BigInt(Math.round(w * PRECURSOR_WEIGHT_SCALE));
+    if (wScaled <= 0n) throw new Error(`第 ${i} 个前体缩放后权重为 0`);
+    pts.push(pt);
+    weights.push(wScaled);
+    items.push({
+      role: 'PRECURSOR',
+      supplierId: String(p.supplierId || `SUP-${i + 1}`),
+      materialCode: String(p.materialCode || `MAT-${i + 1}`),
+      commitment: C.encodePoint(pt),
+      weight: Number(w.toFixed(4)),
+      weightScaled: wScaled.toString(),
+      actualRangeProof: p.actualRangeProof ? RP.wireOnly(p.actualRangeProof) : null,
+    });
+  }
+
+  const selfW = selfItem.weight !== undefined ? Number(selfItem.weight) : 1;
+  if (!Number.isFinite(selfW) || selfW <= 0) throw new Error('selfItem.weight 必须为正数');
+  const selfPt = C.decodePoint(selfItem.commitment);
+  if (C.isZero(selfPt)) throw new Error('selfItem.commitment 不能为无穷远点');
+  if (selfItem.actualRangeProof) {
+    const vr = RP.verify(selfItem.actualRangeProof, selfPt);
+    if (!vr.ok) throw new Error(`链主自身工艺范围证明无效：${vr.reason}`);
+  }
+  const selfWScaled = BigInt(Math.round(selfW * PRECURSOR_WEIGHT_SCALE));
+  pts.push(selfPt);
+  weights.push(selfWScaled);
+
+  const aggPt = PD.linearCombine(pts, weights);
+  const aggregatedCommitment = C.encodePoint(aggPt);
+  const selfNorm = {
+    role: 'SELF_PROCESS',
+    processName: String(selfItem.processName || 'FINAL_ASSEMBLY'),
+    commitment: C.encodePoint(selfPt),
+    weight: Number(selfW.toFixed(4)),
+    weightScaled: selfWScaled.toString(),
+    actualRangeProof: selfItem.actualRangeProof ? RP.wireOnly(selfItem.actualRangeProof) : null,
+  };
+
+  const digest = C.hashHex(
+    'carbonchain-hub/precursor-rollup/v1',
+    aggregatedCommitment,
+    String(PRECURSOR_WEIGHT_SCALE),
+    ...items.flatMap((x) => [x.supplierId, x.materialCode, x.commitment, x.weightScaled]),
+    selfNorm.processName,
+    selfNorm.commitment,
+    selfNorm.weightScaled,
+  );
+
+  return {
+    protocol: 'zkc-v3:precursor-rollup',
+    hashAlgorithm: 'SM3',
+    weightScale: PRECURSOR_WEIGHT_SCALE,
+    intensityScale: DPP_SCALE,
+    totalScale: PRECURSOR_WEIGHT_SCALE * DPP_SCALE,
+    precursorCount: items.length,
+    precursors: items,
+    selfItem: selfNorm,
+    aggregatedCommitment,
+    digest,
+    createdAt: new Date().toISOString(),
+    privacyNotice: 'Pedersen 同态聚合已合成成品总承诺，上下游互不暴露隐含碳单耗与盲化因子。',
+  };
+}
+
+/**
+ * 无状态验真 Pedersen 多级前体同态聚合（任意第三方均可独立重算 MSM 验证）。
+ */
+function verifyPrecursorAggregation(agg) {
+  const checks = [];
+  const push = (name, ok, detail) => checks.push({ name, pass: !!ok, detail });
+  if (!agg || !Array.isArray(agg.precursors) || !agg.precursors.length || !agg.selfItem || !agg.aggregatedCommitment) {
+    return { ok: false, reason: '缺少前体同态聚合必要字段', checks };
+  }
+  try {
+    const pts = [];
+    const weights = [];
+    for (let i = 0; i < agg.precursors.length; i++) {
+      const p = agg.precursors[i];
+      const pt = C.decodePoint(p.commitment);
+      const wScaled = BigInt(p.weightScaled);
+      if (C.isZero(pt) || wScaled <= 0n) {
+        return { ok: false, reason: `第 ${i} 个前体承诺或权重非法`, checks };
+      }
+      if (p.actualRangeProof) {
+        const vr = RP.verify(p.actualRangeProof, pt);
+        push(`前体 #${i} (${p.supplierId}) 范围证明`, vr.ok, vr.reason);
+        if (!vr.ok) return { ok: false, reason: `第 ${i} 个前体范围证明无效：${vr.reason}`, checks };
+      }
+      pts.push(pt);
+      weights.push(wScaled);
+    }
+
+    const selfPt = C.decodePoint(agg.selfItem.commitment);
+    const selfWScaled = BigInt(agg.selfItem.weightScaled);
+    if (C.isZero(selfPt) || selfWScaled <= 0n) {
+      return { ok: false, reason: '链主自身工艺承诺或权重非法', checks };
+    }
+    if (agg.selfItem.actualRangeProof) {
+      const vr = RP.verify(agg.selfItem.actualRangeProof, selfPt);
+      push('链主自身工艺范围证明', vr.ok, vr.reason);
+      if (!vr.ok) return { ok: false, reason: `链主自身工艺范围证明无效：${vr.reason}`, checks };
+    }
+    pts.push(selfPt);
+    weights.push(selfWScaled);
+
+    const expectPt = PD.linearCombine(pts, weights);
+    const actualPt = C.decodePoint(agg.aggregatedCommitment);
+    const homomorphicOk = C.equals(expectPt, actualPt);
+    push('Pedersen 同态线性组合 Σ(wᵢ·Cᵢ) + w_self·C_self == C_total', homomorphicOk,
+      homomorphicOk ? `${agg.precursors.length} 个前体 + 自身工艺同态合成一致` : '同态合成点不匹配（前体承诺/权重/总承诺被篡改）');
+
+    const expectDigest = C.hashHex(
+      'carbonchain-hub/precursor-rollup/v1',
+      agg.aggregatedCommitment,
+      String(agg.weightScale || PRECURSOR_WEIGHT_SCALE),
+      ...agg.precursors.flatMap((x) => [x.supplierId, x.materialCode, x.commitment, String(x.weightScaled)]),
+      agg.selfItem.processName,
+      agg.selfItem.commitment,
+      String(agg.selfItem.weightScaled),
+    );
+    const digestOk = expectDigest === agg.digest;
+    push('同态聚合包 SM3 摘要自洽', digestOk, digestOk ? `${expectDigest.slice(0, 16)}…` : '摘要失配');
+
+    const ok = homomorphicOk && digestOk;
+    return {
+      ok,
+      homomorphicValid: homomorphicOk,
+      digestValid: digestOk,
+      precursorCount: agg.precursors.length,
+      reason: ok ? '多级前体 Pedersen 同态聚合验真通过' : (checks.find((x) => !x.pass)?.detail || '同态聚合验真失败'),
+      checks,
+    };
+  } catch (e) {
+    return { ok: false, reason: `同态聚合验真异常：${e.message}`, checks };
+  }
+}
+
 module.exports = {
   PROTOCOL_VERSION, DEFAULT_BITS,
   buildCommitment, verifyCommitment, authorizedDisclose,
@@ -1735,5 +2316,10 @@ module.exports = {
   buildFormulaProof, buildFormulaProofFromValues, verifyFormulaProof, saveFormulaProof,
   saveCommitment, listCommitments, safeJson,
   issueDppPassport, listDppPassports, verifyDppPassport,
+  /* HP-V3-03 新增：源头签名锚定、可审计零知识陷门与多级前体同态聚合 */
+  normalizeSourceAttestation, verifySourceAttestation,
+  encryptAuditTrapdoor, decryptAuditTrapdoor,
+  buildDppProof, verifyDppProof,
+  aggregatePrecursorCommitments, verifyPrecursorAggregation,
   selfTest,
 };

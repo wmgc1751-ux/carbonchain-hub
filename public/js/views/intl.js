@@ -157,17 +157,26 @@
             quantity: Number(savForm.quantityTon),
             actualIntensity: Number(savForm.actualIntensity),
           });
-          if (!r || !r.content) throw new Error('导出返回内容为空');
-          const blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          if (!r || (!r.content && !r.contentBase64)) throw new Error('导出返回内容为空');
+          let blob;
+          if (r.contentBase64) {
+            const bin = atob(String(r.contentBase64));
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            blob = new Blob([bytes], { type: r.contentType || 'application/zip' });
+          } else {
+            blob = new Blob([r.content], { type: r.contentType || (fmt === 'xml' ? 'application/xml;charset=utf-8' : 'text/csv;charset=utf-8') });
+          }
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = r.fileName || `CBAM_Communication_Template_${savForm.cnCode}_${savForm.year}.${fmt}`;
+          const ext = fmt === 'dossier-zip' ? 'zip' : fmt;
+          a.download = r.fileName || `CBAM_Communication_Template_${savForm.cnCode}_${savForm.year}.${ext}`;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
-          App.notify.ok(`已导出欧盟 CBAM 官方申报模板（${fmt.toUpperCase()}）`);
+          App.notify.ok(`已导出欧盟 CBAM ${fmt === 'dossier-zip' ? '核查证据包（ZIP）' : '官方申报模板（' + fmt.toUpperCase() + '）'}`);
         } catch (e) { App.notify.err(e.message || '导出失败'); }
         finally { tplExportBusy.value = false; }
       }
@@ -282,6 +291,8 @@
                 h('span', { class: 'hh-badge hh-badge--ok no-print' }, [h('span', { class: 'hh-pulse' }), 'MEE 2025-47 (0.5306)']),
                 h('button', { class: 'btn sm primary no-print', disabled: savBusy.value, onClick: doSavingsReport },
                   [h('x-icon', { name: 'target', size: 14 }), savBusy.value ? '测算中…' : '生成省税账单']),
+                h('button', { class: 'btn sm no-print', disabled: tplExportBusy.value, onClick: () => exportCbamOfficialTpl('dossier-zip') },
+                  '导出欧盟核查证据包 (ZIP)'),
                 h('button', { class: 'btn sm no-print', disabled: tplExportBusy.value, onClick: () => exportCbamOfficialTpl('xml') },
                   '导出欧盟官方 XML'),
                 h('button', { class: 'btn sm no-print', disabled: tplExportBusy.value, onClick: () => exportCbamOfficialTpl('csv') },

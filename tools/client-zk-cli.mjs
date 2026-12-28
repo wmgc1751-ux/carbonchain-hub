@@ -28,6 +28,7 @@ const require = createRequire(import.meta.url);
 const C = require('../server/crypto/curve');
 const PD = require('../server/crypto/pedersen');
 const RP = require('../server/crypto/rangeproof');
+const ZK = require('../server/services/zkCarbon');
 const gm = require('../server/blockchain/gm-crypto');
 const cu = require('../server/blockchain/crypto-utils');
 
@@ -47,6 +48,10 @@ function parseArgs(argv) {
     qty: 520.5,
     intensity: 1.4285,
     threshold: 1.8500,
+    sourceType: 'CNAS_REPORT',
+    docId: 'CNAS-2026-STEEL-0881',
+    docSm3: null,
+    auditorPubKey: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -62,8 +67,12 @@ function parseArgs(argv) {
     else if (a === '--qty') args.qty = Number(next());
     else if (a === '--intensity') args.intensity = Number(next());
     else if (a === '--threshold') args.threshold = Number(next());
+    else if (a === '--source-type') args.sourceType = next();
+    else if (a === '--doc-id') args.docId = next();
+    else if (a === '--doc-sm3') args.docSm3 = next();
+    else if (a === '--auditor-pubkey') args.auditorPubKey = next();
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node tools/client-zk-cli.mjs [--demo] [--product <name>] [--cn-code <code>] [--batch <no>] [--period <p>] [--qty <ton>] [--intensity <tCO2e/t>] [--threshold <tCO2e/t>] [--out <file>] [--json]');
+      console.log('Usage: node tools/client-zk-cli.mjs [--demo] [--product <name>] [--cn-code <code>] [--batch <no>] [--period <p>] [--qty <ton>] [--intensity <tCO2e/t>] [--threshold <tCO2e/t>] [--source-type <type>] [--doc-id <id>] [--doc-sm3 <hex>] [--auditor-pubkey <hex|pem>] [--out <file>] [--json]');
       process.exit(0);
     }
   }
@@ -77,75 +86,50 @@ function generateClientDppBundle(opts) {
   }
   const tStart = Date.now();
 
-  /* 1. 企业本地生成独立 SM2 密钥对（绝不上传私钥） */
+  /* 1. 企业本地生成独立 SM2 密钥对（绝不上传私钥）；Demo 模式额外生成模拟源头签发机构与 ISO 14065 核查员密钥对 */
   const wallet = gm.generateSm2Wallet();
+  const demoAuditorWallet = (!opts.auditorPubKey && opts.demo) ? gm.generateSm2Wallet() : null;
+  const auditorPubKey = opts.auditorPubKey || (demoAuditorWallet ? demoAuditorWallet.publicKey : null);
 
-  /* 2. 本地定点缩放与 Pedersen 承诺 */
-  const actualScaled = BigInt(Math.round(opts.intensity * DPP_SCALE));
-  const thresholdScaled = BigInt(Math.round(opts.threshold * DPP_SCALE));
-  const maxVal = (1n << BigInt(DPP_BITS)) - 1n;
-  if (actualScaled < 0n || actualScaled > maxVal || thresholdScaled <= 0n || thresholdScaled > maxVal) {
-    throw new Error('碳强度或阈值超出 32 位零知识证明合法范围');
+  let sourceAttestation = null;
+  if (opts.docSm3 || opts.demo) {
+    const issuerWallet = gm.generateSm2Wallet();
+    const docSm3Hash = opts.docSm3 || gm.sm3(`RAW_SOURCE_DOC|${opts.sourceType}|${opts.docId}|${opts.batch}`);
+    const issuerSig = gm.sm2Sign(issuerWallet.privateKey, docSm3Hash);
+    sourceAttestation = ZK.normalizeSourceAttestation({
+      sourceType: opts.sourceType,
+      docId: opts.docId,
+      docSm3Hash,
+      issuerSig,
+      issuerPubKey: issuerWallet.publicKey,
+    });
   }
-  const thresholdOk = actualScaled <= thresholdScaled;
-  const marginScaled = thresholdOk ? (thresholdScaled - actualScaled) : 0n;
 
-  const blindActual = C.randomScalar();
-  const blindMargin = C.randomScalar();
-  const cmActual = PD.commit(actualScaled, blindActual);
-  const cmMargin = PD.commit(marginScaled, blindMargin);
-
-  /* 3. 本地生成双 32 位 Bulletproofs v2 IPA (SM3) 范围证明 */
-  const actualRangeProof = RP.wireOnly(RP.prove(actualScaled, blindActual, cmActual, { bits: DPP_BITS }));
-  const rangeProof = RP.wireOnly(RP.prove(marginScaled, blindMargin, cmMargin, { bits: DPP_BITS }));
-
-  /* 4. 合规时本地生成 Fiat-Shamir SM3 Schnorr 链接证明 */
+  /* 2. 使用 V3 无状态 ZK-DPP 引擎生成双 32 位 Bulletproofs v2 IPA + Schnorr + 可选源头锚定 + 可选核查员解盲陷门 */
   const dppId = `DPP-CLI-${Date.now().toString(36).toUpperCase()}`;
-  let linkProof = null;
-  if (thresholdOk) {
-    const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), cmActual.commit), cmMargin.commit);
-    const k = C.mod(-(blindActual + blindMargin), C.N);
-    if (C.isZero(D) || !C.equals(D, C.mul(k, PD.H_EMISSION))) {
-      throw new Error('本地 Schnorr 链接证明自检失败：D ≠ k·H');
-    }
-    const nonce = C.randomScalar();
-    const R = C.mul(nonce, PD.H_EMISSION);
-    const c = C.hashToScalar(
-      'carbonchain-hub/zk-dpp-link/v1',
-      dppId,
-      cmActual.encode,
-      cmMargin.encode,
-      thresholdScaled,
-      C.encodePoint(D),
-      C.encodePoint(R),
-    );
-    const s = C.mod(nonce + C.mod(c * k, C.N), C.N);
-    linkProof = { version: 1, R: C.encodePoint(R), s: C.HEX(s) };
-  }
-
-  /* 5. 组装公开提交载荷（绝不含私钥、原始碳强度与盲化因子） */
-  const publicPayload = {
-    protocol: 'zkc-v1:client-dpp-v2',
-    hashAlgorithm: 'SM3',
-    signatureSuite: 'SM2-with-SM3',
+  const built = ZK.buildDppProof({
     dppId,
-    enterprise: opts.entName,
     cnCode: opts.cnCode,
     productName: opts.product,
     batchNo: opts.batch,
     period: opts.period,
+    embeddedIntensity: opts.intensity,
+    thresholdIntensity: opts.threshold,
+    sourceAttestation,
+    auditorPubKey,
+  });
+
+  /* 3. 组装公开提交载荷（绝不含私钥、原始碳强度与盲化因子） */
+  const publicPayload = {
+    ...built.publicPayload,
+    protocol: 'zkc-v3:client-dpp-v3',
+    signatureSuite: 'SM2-with-SM3',
+    enterprise: opts.entName,
     quantityTon: Number(opts.qty.toFixed(3)),
-    thresholdIntensity: Number(opts.threshold.toFixed(4)),
-    thresholdOk,
-    commitment: cmActual.encode,
-    marginCommitment: cmMargin.encode,
-    actualRangeProof,
-    rangeProof,
-    linkProof,
     createdAt: new Date().toISOString(),
   };
 
-  /* 6. 企业本地计算 SM3 业务哈希并离线 SM2 签名 */
+  /* 4. 企业本地计算 SM3 业务哈希并离线 SM2 签名 */
   const canonicalPayload = cu.stableStringify(publicPayload);
   const businessHashSm3 = gm.sm3(canonicalPayload);
   const signatureHex = gm.sm2Sign(wallet.privateKey, businessHashSm3);
@@ -165,20 +149,21 @@ function generateClientDppBundle(opts) {
   const localPrivateVault = {
     privateKeyPem: wallet.privateKey,
     embeddedIntensity: opts.intensity,
-    actualScaled: actualScaled.toString(),
-    blindActual: blindActual.toString(),
-    blindMargin: blindMargin.toString(),
+    actualScaled: built.privateWitness.actualScaled,
+    blindActual: built.privateWitness.blindActual,
+    blindMargin: built.privateWitness.blindMargin,
   };
 
   return {
     publicSubmission,
     localPrivateVault,
+    demoAuditorWallet,
     elapsedMs: Date.now() - tStart,
   };
 }
 
 /** 模拟外部买方/海关/平台服务端：仅凭公开提交包执行无状态独立验真 */
-function verifyClientDppSubmission(submission) {
+function verifyClientDppSubmission(submission, demoAuditorWallet = null) {
   const t0 = Date.now();
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, pass: !!ok, detail });
@@ -195,38 +180,27 @@ function verifyClientDppSubmission(submission) {
   const sigOk = gm.sm2Verify(signer.publicKey, businessHashSm3, signatureHex);
   add('SM2 端侧地址绑定与离线签名有效', addrOk && sigOk, `addr=${signer.address}`);
 
-  /* 3. 验证双 32 位 Bulletproofs v2 IPA (SM3) 范围证明 */
-  const commitPt = C.decodePoint(pl.commitment);
-  const marginPt = C.decodePoint(pl.marginCommitment);
-  const va = RP.verify(pl.actualRangeProof, commitPt);
-  const vm = RP.verify(pl.rangeProof, marginPt);
-  add('Bulletproofs v2 IPA (SM3) 实际强度非负证明', va.ok, `${pl.actualRangeProof.bits}-bit`);
-  add('Bulletproofs v2 IPA (SM3) 合规裕度非负证明', vm.ok, `${pl.rangeProof.bits}-bit`);
-
-  /* 4. 验证 Fiat-Shamir SM3 Schnorr 链接证明 */
-  let linkOk = false;
-  if (pl.thresholdOk && pl.linkProof) {
-    const thresholdScaled = BigInt(Math.round(pl.thresholdIntensity * DPP_SCALE));
-    const D = C.sub(C.sub(C.mul(thresholdScaled, C.G), commitPt), marginPt);
-    const R = C.decodePoint(pl.linkProof.R);
-    const s = BigInt('0x' + pl.linkProof.s);
-    const c = C.hashToScalar(
-      'carbonchain-hub/zk-dpp-link/v1',
-      pl.dppId,
-      pl.commitment,
-      pl.marginCommitment,
-      thresholdScaled,
-      C.encodePoint(D),
-      C.encodePoint(R),
-    );
-    linkOk = c !== 0n && !C.isZero(D) && !C.isZero(R)
-      && C.equals(C.mul(s, PD.H_EMISSION), C.add(R, C.mul(c, D)));
-  }
-  add('Fiat-Shamir SM3 Schnorr 阈值链接证明', pl.thresholdOk ? linkOk : !pl.linkProof,
+  /* 3. 调用 V3 ZK-DPP 验真（双 32 位 IPA + Schnorr + 源头签名锚定 + 公开摘要） */
+  const dppVr = ZK.verifyDppProof(pl);
+  add('Bulletproofs v2 IPA (SM3) 双 32-bit 范围证明', dppVr.actualRangeProofValid && dppVr.rangeProofValid, 'actual + margin 均通过');
+  add('Fiat-Shamir SM3 Schnorr 阈值链接证明', pl.thresholdOk ? dppVr.linkProofValid : !pl.linkProof,
     pl.thresholdOk ? '证明 actual ≤ threshold 且未泄露真实单耗' : '超标批次无合规链接证明');
+  if (pl.sourceAttestation) {
+    add('源头签名锚定（Source-Attested Commitment）', dppVr.sourceAttestationValid,
+      `${pl.sourceAttestation.sourceType} / ${pl.sourceAttestation.docId} SM2 签章验证通过`);
+  }
 
-  const ok = checks.every((x) => x.pass);
-  return { ok, checks, verifyMs: Date.now() - t0 };
+  /* 4. 若为 Demo 核查员模式，额外演示 ISO 14065 核查员私钥一键解盲 auditTrapdoor */
+  let auditorUnblind = null;
+  if (pl.auditTrapdoor && demoAuditorWallet) {
+    auditorUnblind = ZK.decryptAuditTrapdoor(pl, demoAuditorWallet.privateKey);
+    add('可审计零知识（ISO 14065 核查员授权解盲陷门）',
+      auditorUnblind.ok && auditorUnblind.commitmentVerified,
+      `核查员解盲得 ${auditorUnblind.actualIntensity} tCO₂e/t 且与 cmActual 逐字节一致（欧盟买家侧不可见）`);
+  }
+
+  const ok = checks.every((x) => x.pass) && dppVr.ok;
+  return { ok, checks, auditorUnblind, verifyMs: Date.now() - t0 };
 }
 
 /** 零泄漏审计：确保公开提交包中绝不出现私钥、原始碳强度或盲化因子 */
@@ -253,9 +227,9 @@ function auditZeroLeakage(publicSubmission, localPrivateVault) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const { publicSubmission, localPrivateVault, elapsedMs } = generateClientDppBundle(opts);
+  const { publicSubmission, localPrivateVault, demoAuditorWallet, elapsedMs } = generateClientDppBundle(opts);
   const leakAudit = auditZeroLeakage(publicSubmission, localPrivateVault);
-  const verifyRes = verifyClientDppSubmission(publicSubmission);
+  const verifyRes = verifyClientDppSubmission(publicSubmission, demoAuditorWallet);
   const bundleBytes = Buffer.byteLength(JSON.stringify(publicSubmission), 'utf8');
 
   if (opts.out) {
