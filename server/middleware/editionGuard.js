@@ -24,11 +24,18 @@ function matchesPrefix(pathStr, prefix) {
 
 function isRoleAllowedInEdition(role, edition = getEdition()) {
   const r = String(role || '').trim().toUpperCase();
+  /* V3.4.1：全发行版彻底下线独立 TRADER（交易端）角色 */
+  if (r === 'TRADER') return false;
   if (edition === 'sandbox') return true;
   if (edition === 'enterprise') return r === 'ENTERPRISE' || r === 'ADMIN';
   if (edition === 'gov-park') return r === 'REGULATOR' || r === 'ADMIN';
   return true;
 }
+
+const ALWAYS_BLOCKED_PREFIXES = [
+  '/api/trade',
+  '/api/credit',
+];
 
 const ALWAYS_ALLOW_PREFIXES = [
   '/api/verifier-sandbox',
@@ -54,11 +61,21 @@ const GOV_PARK_BLOCKED_PREFIXES = [
 ];
 
 function editionGuard(req, res, next) {
-  const edition = getEdition();
-  if (edition === 'sandbox') return next();
-
   const p = String(req.originalUrl || req.path || '').split('?')[0];
   if (!p.startsWith('/api/')) return next();
+
+  /* V3.4.1：全发行版（含 sandbox）默认关闭独立交易端口 /api/trade 与 /api/credit */
+  for (const blk of ALWAYS_BLOCKED_PREFIXES) {
+    if (matchesPrefix(p, blk)) {
+      return res.status(403).json({
+        code: 403,
+        message: '独立交易端口已下线，履约测算已整合至企业端国内履约核算',
+      });
+    }
+  }
+
+  const edition = getEdition();
+  if (edition === 'sandbox') return next();
 
   for (const allow of ALWAYS_ALLOW_PREFIXES) {
     if (matchesPrefix(p, allow)) return next();

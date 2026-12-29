@@ -34,16 +34,14 @@
   /* 演示身份的图标与职责说明 —— 键与 /auth/demo-accounts 的 role 对齐。
    * 新增角色账号后只需在这里补一行，下拉即自动展示。 */
   const ROLE_META = {
-    ADMIN: { icon: 'shield', d: '全平台配置与用户治理' },
     REGULATOR: { icon: 'bank', d: '存证核验与行业对标' },
-    ENTERPRISE: { icon: 'factory', d: '碳账本与履约清缴' },
-    VERIFIER: { icon: 'verify', d: '核查任务与出证' },
-    TRADER: { icon: 'trade', d: '履约清缴仿真沙盘（非持牌交易场所）' },
+    ENTERPRISE: { icon: 'factory', d: '碳账本、CBAM 与 ZK 护照' },
+    VERIFIER: { icon: 'verify', d: '核查任务与独立出证' },
+    ADMIN: { icon: 'shield', d: '系统运维与审批' },
   };
 
-  /* 下拉里的角色分组顺序：按业务主线排列（企业 → 核查 → 监管 → 管理 → 交易）。
-   * 不用后端返回顺序，是为了让"多账号"这件事读起来有结构，而不是 23 行平铺。 */
-  const ROLE_ORDER = ['ENTERPRISE', 'VERIFIER', 'REGULATOR', 'ADMIN', 'TRADER'];
+  /* 业务客户端角色收敛为三类：企业 → 核查 → 监管；ADMIN 退居幕后角落极简链接 */
+  const ROLE_ORDER = ['ENTERPRISE', 'VERIFIER', 'REGULATOR'];
 
   const PageLogin = defineComponent({
     name: 'page-login',
@@ -67,14 +65,15 @@
       const pageEl = ref(null);
       const netEl = ref(null);
 
-      /* 演示身份分组：角色 → 主体 → 账号。
-       * 十几个账号平铺成一个长列表没人读得下去，分组后才看得出
-       * "一个主体下有几个岗位、谁负责录入、谁负责审批"。 */
+      const bizAccounts = computed(() => accounts.value.filter((a) => ROLE_ORDER.includes(a.role)));
+      const adminAccount = computed(() => accounts.value.find((a) => a.role === 'ADMIN') || null);
+
+      /* 演示身份分组：仅展示企业 / 核查 / 监管三大业务端 */
       const ddGroups = computed(() => {
         const q = ddQuery.value.trim().toLowerCase();
         const hit = (a) => !q || [a.username, a.realName, a.orgName, a.postCn, a.roleCn]
           .some((v) => v && String(v).toLowerCase().includes(q));
-        const list = accounts.value.filter(hit);
+        const list = bizAccounts.value.filter(hit);
         return ROLE_ORDER
           .map((role) => {
             const items = list.filter((a) => a.role === role);
@@ -341,7 +340,7 @@
               /* ---------- 登录 ---------- */
               tab.value === 'login' ? h('div', { class: 'au-view', key: 'login' }, [
                 h('h2', { class: 'au-title' }, '登录工作台'),
-                h('p', { class: 'au-sub' }, '企业 · 核查 · 监管 · 管理 · 交易，五类角色统一入口'),
+                h('p', { class: 'au-sub' }, '企业 · 核查 · 监管 · 零信任协作统一入口'),
                 h('form', {
                   onSubmit: (e) => { e.preventDefault(); submit(); },
                 }, [
@@ -386,8 +385,8 @@
                     loading.value ? '正在验证…' : '登 录',
                   ]),
 
-                  /* 演示身份下拉：与主表单解耦，账号数量不影响表单区高度 */
-                  accounts.value.length ? h('div', { class: ['au-dd', demoSel.value && 'has-sel'] }, [
+                  /* 演示身份下拉：仅展示企业/核查/监管三大业务端 */
+                  bizAccounts.value.length ? h('div', { class: ['au-dd', demoSel.value && 'has-sel'] }, [
                     h('button', {
                       class: 'au-dd-btn', type: 'button', 'aria-expanded': ddOpen.value ? 'true' : 'false',
                       'aria-haspopup': 'listbox',
@@ -400,7 +399,7 @@
                       h('b', { class: 'au-dd-cur' }, demoSel.value
                         ? `${demoSel.value.orgName || demoSel.value.realName || demoSel.value.roleCn}`
                           + (demoSel.value.postCn ? ` · ${demoSel.value.postCn}` : `（${demoSel.value.roleCn}）`)
-                        : `选择演示身份，一键填入（${accounts.value.length} 个账号）`),
+                        : `选择演示身份，一键填入（${bizAccounts.value.length} 个账号）`),
                       h('x-icon', { name: 'chevronDown', size: 13, class: ['au-dd-chev', ddOpen.value && 'up'] }),
                     ]),
                     ddOpen.value ? h('div', { class: 'au-dd-pop', role: 'listbox', 'aria-label': '演示身份列表' }, [
@@ -459,10 +458,17 @@
                       : '未读取到演示账号，请确认后端服务已启动且数据库已初始化。',
                   ]),
 
-                  h('p', { class: 'au-foot' }, [
-                    '没有账号？',
-                    h('a', { onClick: (e) => { e.preventDefault(); tab.value = 'register'; err.value = ''; } },
-                      '注册企业 / 机构接入'),
+                  h('p', { class: 'au-foot', style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' }, [
+                    h('span', {}, [
+                      '没有账号？',
+                      h('a', { onClick: (e) => { e.preventDefault(); tab.value = 'register'; err.value = ''; } },
+                        '注册企业 / 机构接入'),
+                    ]),
+                    adminAccount.value ? h('a', {
+                      style: 'font-size:11.5px;color:var(--tx-3);opacity:.82;cursor:pointer',
+                      title: '幕后系统运维：注册审批 / 留资查看 / 密钥与因子库治理',
+                      onClick: (e) => { e.preventDefault(); useAccount(adminAccount.value); },
+                    }, '系统运维登录') : null,
                   ]),
                 ]),
               ]) : null,

@@ -666,7 +666,7 @@
       FILE_ANCHOR: ['文件 IPFS 存证', 't-mute'],
       ORACLE_FEED: ['预言机数据存证', 't-chain'],
     },
-    role: { ENTERPRISE: '企业端', VERIFIER: '核查机构端', REGULATOR: '监管端', TRADER: '履约清缴仿真沙盘', ADMIN: '管理端' },
+    role: { ENTERPRISE: '企业端', VERIFIER: '核查机构端', REGULATOR: '监管端', ADMIN: '系统运维' },
     /* 交易方向 */
     orderSide: { BUY: ['买入', 't-danger'], SELL: ['卖出', 't-ok'] },
     orderStatus: { OPEN: ['挂单中', 't-info'], PARTIAL: ['部分成交', 't-warn'], FILLED: ['已成交', 't-ok'], CANCELLED: ['已撤单', 't-mute'] },

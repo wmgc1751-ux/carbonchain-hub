@@ -386,17 +386,15 @@ router.post('/change-password', authRequired, wrap(async (req, res) => {
  *
  * 顺序即分类顺序，前端按 role 分组展示。 */
 const DEMO_USERNAMES = [
-  /* 管理端：唯一管理员，跨闭环运维，不参与业务决策 */
+  /* 管理端：底层运维席位（标记 isOpsOnly: true，不作为对外业务演示端） */
   'admin',
   /* 监管端：原闭环席位 */
   'reg001',
   /* 核查端：沧州机构审核岗 —— 受理任务、复核出证上链 */
   'ver_cz_review',
   /* 企业端：保定四家真实焚烧企业（LJGK 真实 CEMS 数据），
-     按「总览 → 填报核算 → 履约清缴 → 交易挂单」单账号贯穿全流程 */
+     按「总览 → 填报核算 → 履约清缴 → 欧盟 CBAM」单账号贯穿全流程 */
   'ent_zjbd', 'ent_yfkw', 'ent_yxyf', 'ent_zjyls',
-  /* 交易端：原闭环席位（持四家企业代理授权） */
-  'trader01',
 ];
 
 /* ⚠ 2026-10-30 变更史（当日四步，最终 = 上方口径）：
@@ -420,8 +418,8 @@ const DEMO_USERNAMES = [
  * 人名来源存在，不提供登录入口。 */
 
 
-/** 全新 initdb 库兜底演示账号白名单（无保定四企种子数据时保证登录页下拉完整可用） */
-const FALLBACK_DEMO_USERNAMES = ['admin', 'reg001', 'ver001', 'ent001', 'trader01'];
+/** 全新 initdb 库兜底演示账号白名单（V3.4.1 已移除 TRADER） */
+const FALLBACK_DEMO_USERNAMES = ['admin', 'reg001', 'ver001', 'ent001'];
 
 router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   if (!DEMO_ACCOUNTS) return fail(res, '演示账号接口已在当前环境关闭', 403);
@@ -434,7 +432,7 @@ router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   );
   let rows = await queryByNames(DEMO_USERNAMES);
   const foundRoles = new Set(rows.map((r) => r.role));
-  const missingCoreRole = !foundRoles.has('ENTERPRISE') || !foundRoles.has('VERIFIER') || !foundRoles.has('REGULATOR') || !foundRoles.has('TRADER');
+  const missingCoreRole = !foundRoles.has('ENTERPRISE') || !foundRoles.has('VERIFIER') || !foundRoles.has('REGULATOR');
   let orderedNames = [...DEMO_USERNAMES];
 
   if (rows.length === 0 || missingCoreRole) {
@@ -465,19 +463,20 @@ router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   const result = orderedNames
     .filter((u) => byName.has(u))
     .map((u) => byName.get(u))
-    .filter((r) => isRoleAllowedInEdition(r.role, currentEdition))
+    .filter((r) => r.role !== 'TRADER' && isRoleAllowedInEdition(r.role, currentEdition))
     .sort((a, b) => (ROLE_ORDER[a.role] || 9) - (ROLE_ORDER[b.role] || 9))
     .map((r) => ({
       username: r.username,
       /* 口令不可反解（库里只有 pbkdf2 摘要），演示口令是约定值：
-       * 两个管理员账号为 admin123（便于区分管理端），其余一律 123456。 */
+       * 管理员账号为 admin123（底层运维），其余一律 123456。 */
       password: r.role === 'ADMIN' ? 'admin123' : '123456',
       realName: r.real_name,
       role: r.role,
       roleCn: ROLE_CN[r.role],
+      isOpsOnly: r.role === 'ADMIN',
       post: r.post || null,
       postCn: (r.post && postCn.get(r.post)) || null,
-      orgName: r.org_name || (r.role === 'ADMIN' ? '碳链通平台运营方' : null),
+      orgName: r.org_name || (r.role === 'ADMIN' ? '碳链通平台运营方（底层运维）' : null),
     }));
   ok(res, result);
 }));

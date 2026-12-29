@@ -40,7 +40,6 @@
      *   但页面能显示内容（因为 /ent/overview 也是有效页），所以肉眼很难发现。
      *   这类"静默重定向"必须靠 hash 判据才能查出。 */
     REGULATOR: ['/ops', '/gov', '/keys', '/mrv'],
-    TRADER: ['/ent/credit'],
     ENTERPRISE: ['/mrv'],
     VERIFIER: ['/mrv'],
     /* ADMIN 原本就有 /reg/consortium 等授权，此处仅追加 /mrv —— 不能把原有项冲掉。
@@ -124,11 +123,6 @@
     ['/reg/notices', 'page-reg-notices'],
     ['/ent/dynamic', 'page-dynamic'],
     ['/ent/credit', 'page-credit'],
-    ['/trade/market', 'page-trade-market'],
-    ['/trade/orders', 'page-trade-orders'],
-    ['/trade/account', 'page-trade-account'],
-    ['/trade/deals', 'page-trade-deals'],
-    ['/trade/offset', 'page-trade-offset'],
     ['/admin/overview', 'page-admin-overview'],
     ['/admin/factors', 'page-admin-factors'],
     ['/admin/users', 'page-admin-users'],
@@ -195,8 +189,8 @@
   ];
   ROUTES.forEach(([p, v]) => App.define(p, v));
 
-  const ROLE_HOME = { ENTERPRISE: '/ent/overview', VERIFIER: '/ver/overview', REGULATOR: '/reg/overview', TRADER: '/trade/market', ADMIN: '/admin/overview' };
-  const ROLE_PREFIX = { ENTERPRISE: '/ent', VERIFIER: '/ver', REGULATOR: '/reg', TRADER: '/trade', ADMIN: '/admin' };
+  const ROLE_HOME = { ENTERPRISE: '/ent/overview', VERIFIER: '/ver/overview', REGULATOR: '/reg/overview', ADMIN: '/admin/overview' };
+  const ROLE_PREFIX = { ENTERPRISE: '/ent', VERIFIER: '/ver', REGULATOR: '/reg', ADMIN: '/admin' };
 
   /** 该角色能否进入该路径 —— 守卫与巡检脚本共用的唯一判据（纯函数） */
   function canEnter(role, p) {
@@ -316,22 +310,6 @@
         { path: '/ops', icon: 'chart', label: '生产运维监控' },
         { path: '/explorer', icon: 'block', label: '区块链浏览器' },
         { path: '/verify', icon: 'shield', label: '科研验证中心' },
-      ] },
-    ],
-    TRADER: [
-      { group: '履约清缴仿真沙盘', items: [
-        { path: '/trade/market', icon: 'chart', label: '行情仿真视图' },
-        /* 「成交记录」已并入本页的标签（同一批 trade_deal 不该有两个入口）。
-         * /trade/deals 路由保留可达，但侧栏不再占一格。 */
-        { path: '/trade/orders', icon: 'coin', label: '委托与清缴仿真' },
-      ] },
-      { group: '沙盘账户与抵销', items: [
-        { path: '/trade/account', icon: 'wallet', label: '沙盘持仓账户' },
-        { path: '/trade/offset', icon: 'leaf', label: 'CCER 抵销仿真' },
-      ] },
-      { group: '信息服务', items: [
-        { path: '/explorer', icon: 'block', label: '区块链浏览器' },
-        { path: '/screen', icon: 'globe', label: '公示大屏' },
       ] },
     ],
     ADMIN: [
@@ -543,9 +521,6 @@
     '/reg/consortium': ['监管端', '联盟链治理'], '/reg/dynamic': ['监管端', '动态核算监管'],
     '/reg/credit': ['监管端', '碳资产总览'],
     '/reg/notices': ['监管端', '通知公告管理'],
-    '/trade/market': ['履约清缴仿真沙盘', '行情仿真视图'], '/trade/orders': ['履约清缴仿真沙盘', '委托与清缴仿真'],
-    '/trade/account': ['履约清缴仿真沙盘', '沙盘持仓账户'], '/trade/deals': ['履约清缴仿真沙盘', '成交仿真记录'],
-    '/trade/offset': ['履约清缴仿真沙盘', 'CCER 抵销仿真'],
     '/admin/overview': ['管理端', '管理总览'], '/admin/factors': ['管理端', '因子库维护'],
     '/admin/users': ['管理端', '用户与权限'], '/admin/reconcile': ['管理端', '对账中心'],
     '/keys': ['治理', '国密密钥治理'],
