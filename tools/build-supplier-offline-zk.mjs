@@ -341,6 +341,7 @@ const HTML = `<!DOCTYPE html>
 
   <footer class="footer">
     <span>HANHAI | CarbonChain Hub · 零依赖离线密码学套件（SM3 GB/T 32905-2016 + SM2 Curve Pedersen + 32-bit Bulletproofs v2 IPA）</span>
+    <span id="tool-fp-footer">离线工具自证指纹（v3.5.1）：计算中…</span>
     <span>提示：本工具可离线运行，不替代欧盟认可核查机构法定核查</span>
   </footer>
 </main>
@@ -726,11 +727,24 @@ const HTML = `<!DOCTYPE html>
     return equals(lhs, rhs);
   }
 
-  /* ==================== 4. 启动自检 SM3 标准向量 ==================== */
+  /* ==================== 4. 启动自检 SM3 标准向量 + 工具自证指纹（HP-V3.5.1-CHAIN） ==================== */
   const sm3Ok = sm3Bytes('abc') === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0';
+  const TOOL_VERSION = 'v3.5.1';
+  const TOOL_FINGERPRINT = Object.freeze({
+    toolVersion: TOOL_VERSION,
+    coreSm3Hash: sm3Bytes(
+      'HANHAI-OFFLINE-ZK|' + TOOL_VERSION + '|'
+      + sm3Bytes.toString() + '|' + bpProve.toString() + '|' + bpVerify.toString()
+    ),
+    mode: 'zero-external-offline',
+  });
   document.getElementById('sm3-selftest-pill').textContent = sm3Ok
-    ? '✔ 国密 SM3 + Bulletproofs v2 IPA 就绪'
+    ? '✔ 国密 SM3 + Bulletproofs v2 IPA 就绪 (' + TOOL_VERSION + ')'
     : '✘ SM3 内核异常';
+  const fpEl = document.getElementById('tool-fp-footer');
+  if (fpEl) {
+    fpEl.textContent = '工具自证指纹 (' + TOOL_FINGERPRINT.toolVersion + ') SM3: ' + TOOL_FINGERPRINT.coreSm3Hash.slice(0, 20) + '…';
+  }
 
   /* ==================== 5. 核心单笔构造与验真（复用给单笔与 CSV 批量） ==================== */
   function buildOneBundle(rec) {
@@ -800,6 +814,7 @@ const HTML = `<!DOCTYPE html>
       rangeProof,
       linkProof,
       sourceAttestation,
+      toolFingerprint: TOOL_FINGERPRINT,
       createdAt: new Date().toISOString(),
     };
     bundle.publicDigest = hashParts(
@@ -1074,6 +1089,7 @@ const checks = [
   ['含国密 SM3 标准向量与完整 32 位 Bulletproofs v2 IPA 内核', HTML.includes('66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0') && HTML.includes('carbonchain-hub/bulletproof/v2') && HTML.includes('bpVerify')],
   ['含 CSV 批量导入与 dpp-bundles.json 导出能力', HTML.includes('dpp-bundles.json') && HTML.includes('supplier-zk-batch-template.csv')],
   ['含 RFC 4180 CSV 解析器、异步进度条与 <=720px 手机端折行', HTML.includes('parseCsvRfc4180') && HTML.includes('csvProgressFill') && HTML.includes('max-width: 720px')],
+  ['含工具自证指纹 toolFingerprint (v3.5.1 + coreSm3Hash + 页脚展示)', HTML.includes('toolFingerprint') && HTML.includes("toolVersion: TOOL_VERSION") && HTML.includes('tool-fp-footer')],
 ];
 let allOk = true;
 for (const [name, ok] of checks) {

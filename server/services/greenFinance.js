@@ -41,6 +41,9 @@ async function ensureBankSchema() {
         INDEX idx_gfbt_ent (ent_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+    await db.query('ALTER TABLE green_finance_bank_token ADD COLUMN access_count INT NOT NULL DEFAULT 0').catch(() => {});
+    await db.query('ALTER TABLE green_finance_bank_token ADD COLUMN last_access_ip VARCHAR(64) NULL').catch(() => {});
+    await db.query('ALTER TABLE green_finance_bank_token ADD COLUMN last_access_at DATETIME NULL').catch(() => {});
     bankSchemaReady = true;
     return true;
   } catch (e) {
@@ -288,6 +291,9 @@ async function createBankToken(p = {}) {
     createdBy,
     note,
     status: 'ACTIVE',
+    accessCount: 0,
+    lastAccessIp: null,
+    lastAccessAt: null,
     expiresAt: expiresAt.toISOString(),
     createdAt: now.toISOString(),
     storageMode: 'memory',
@@ -318,21 +324,27 @@ async function createBankToken(p = {}) {
 
 /**
  * 银行风控免登录只读尽调视图（脱敏输出，仅暴露风控评级与链上证据摘要）。
+ * V3.5.1：每次访问递增 accessCount 并记录 lastAccessIp、lastAccessAt。
  */
-async function getBankViewByCode(rawCode) {
+async function getBankViewByCode(rawCode, opts = {}) {
   const code = String(rawCode || '').trim();
   if (!code) throw makeErr('银行尽调访问码不能为空', 400);
 
   let tok = memBankTokens.get(code) || null;
+  let fromDb = false;
   if (!tok && await ensureBankSchema()) {
     try {
       const row = await db.one('SELECT * FROM green_finance_bank_token WHERE access_code = ?', [code]);
       if (row) {
+        fromDb = true;
         tok = {
           code: row.access_code,
           entId: Number(row.ent_id),
           bankName: row.bank_name,
           status: row.status,
+          accessCount: Number(row.access_count || 0),
+          lastAccessIp: row.last_access_ip || null,
+          lastAccessAt: row.last_access_at ? new Date(row.last_access_at).toISOString() : null,
           expiresAt: new Date(row.expires_at).toISOString(),
           createdAt: new Date(row.created_at).toISOString(),
         };
@@ -343,6 +355,19 @@ async function getBankViewByCode(rawCode) {
   if (tok.status !== 'ACTIVE') throw makeErr('该银行尽调码已被吊销', 403);
   if (Date.now() > Date.parse(tok.expiresAt)) throw makeErr('该银行尽调码已过期，请联系企业重新签发', 410);
 
+  const ip = String(opts.ip || '').trim().slice(0, 64) || null;
+  const nowIso = new Date().toISOString();
+  tok.accessCount = Number(tok.accessCount || 0) + 1;
+  tok.lastAccessIp = ip;
+  tok.lastAccessAt = nowIso;
+  if (memBankTokens.has(code)) memBankTokens.set(code, tok);
+  if (fromDb && await ensureBankSchema()) {
+    db.query(
+      'UPDATE green_finance_bank_token SET access_count = COALESCE(access_count, 0) + 1, last_access_ip = ?, last_access_at = NOW() WHERE access_code = ?',
+      [ip, code]
+    ).catch(() => {});
+  }
+
   const oracle = await evaluateEnterpriseOracle(tok.entId);
   return {
     accessMode: 'BANK_READ_ONLY_DUE_DILIGENCE',
@@ -350,14 +375,99 @@ async function getBankViewByCode(rawCode) {
       code: tok.code,
       bankName: tok.bankName,
       expiresAt: tok.expiresAt,
+      accessCount: tok.accessCount,
+      lastAccessAt: tok.lastAccessAt,
     },
     ...oracle,
   };
+}
+
+/**
+ * V3.5.1：列出本企业（或管理员查全平台）已签发的银行只读尽调码、访问次数与最近 IP。
+ */
+async function listBankTokens(opts = {}) {
+  const entId = opts.entId ? Number(opts.entId) : null;
+  if (await ensureBankSchema()) {
+    try {
+      const where = entId ? 'WHERE ent_id = ?' : '';
+      const rows = await db.query(
+        `SELECT access_code, ent_id, bank_name, created_by, note, status,
+                access_count, last_access_ip, last_access_at, expires_at, created_at
+           FROM green_finance_bank_token ${where}
+          ORDER BY id DESC LIMIT 100`,
+        entId ? [entId] : []
+      );
+      if (rows && rows.length) {
+        return rows.map((r) => ({
+          code: r.access_code,
+          entId: Number(r.ent_id),
+          bankName: r.bank_name,
+          createdBy: r.created_by,
+          note: r.note,
+          status: r.status,
+          accessCount: Number(r.access_count || 0),
+          lastAccessIp: r.last_access_ip || null,
+          lastAccessAt: r.last_access_at ? new Date(r.last_access_at).toISOString() : null,
+          expiresAt: new Date(r.expires_at).toISOString(),
+          createdAt: new Date(r.created_at).toISOString(),
+        }));
+      }
+    } catch (e) { /* fallback */ }
+  }
+  return [...memBankTokens.values()]
+    .filter((t) => !entId || Number(t.entId) === entId)
+    .reverse()
+    .map((t) => ({
+      code: t.code,
+      entId: t.entId,
+      bankName: t.bankName,
+      createdBy: t.createdBy,
+      note: t.note,
+      status: t.status,
+      accessCount: Number(t.accessCount || 0),
+      lastAccessIp: t.lastAccessIp || null,
+      lastAccessAt: t.lastAccessAt || null,
+      expiresAt: t.expiresAt,
+      createdAt: t.createdAt,
+    }));
+}
+
+/**
+ * V3.5.1：一键吊销银行尽调码（置 status='REVOKED'，吊销后 bank-view 返回 403）。
+ */
+async function revokeBankToken(rawCode, opts = {}) {
+  const code = String(rawCode || '').trim();
+  if (!code) throw makeErr('银行尽调访问码不能为空', 400);
+  const entId = opts.entId ? Number(opts.entId) : null;
+  const isAdmin = !!opts.isAdmin;
+
+  const mem = memBankTokens.get(code);
+  if (mem) {
+    if (!isAdmin && entId && Number(mem.entId) !== entId) {
+      throw makeErr('无权吊销其他企业的银行尽调码（403）', 403);
+    }
+    mem.status = 'REVOKED';
+    memBankTokens.set(code, mem);
+    return { code, status: 'REVOKED', revokedAt: new Date().toISOString() };
+  }
+
+  if (await ensureBankSchema()) {
+    const row = await db.one('SELECT id, ent_id FROM green_finance_bank_token WHERE access_code = ?', [code]);
+    if (!row) throw makeErr(`银行尽调码 ${code} 不存在`, 404);
+    if (!isAdmin && entId && Number(row.ent_id) !== entId) {
+      throw makeErr('无权吊销其他企业的银行尽调码（403）', 403);
+    }
+    await db.query("UPDATE green_finance_bank_token SET status = 'REVOKED' WHERE id = ?", [row.id]);
+    return { code, status: 'REVOKED', revokedAt: new Date().toISOString() };
+  }
+  throw makeErr(`银行尽调码 ${code} 不存在`, 404);
 }
 
 module.exports = {
   computeOracleRating,
   evaluateEnterpriseOracle,
   createBankToken,
+  listBankTokens,
+  revokeBankToken,
   getBankViewByCode,
 };

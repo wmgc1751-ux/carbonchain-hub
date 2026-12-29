@@ -1093,6 +1093,28 @@ async function main() {
       && st2.validDer && !st2.granted && st2.pkiStatus === 2
       && !stBad.validDer && !stBad.granted,
       `0=${st0.statusName}, 1=${st1.statusName}, 2=${st2.statusName}(blocked)`);
+
+    /* L7⑨ 集团级 HSM 硬件安全扩展位 Fail-Closed 校验（HP-V3.5.1-CHAIN） */
+    const sm2Ks = require('../server/blockchain/sm2-keystore');
+    const origProv = process.env.KEYSTORE_PROVIDER;
+    const origLib = process.env.HSM_PKCS11_LIB;
+    try {
+      delete process.env.KEYSTORE_PROVIDER;
+      delete process.env.HSM_PKCS11_LIB;
+      const fileStatus = sm2Ks.getKeystoreProviderStatus();
+      process.env.KEYSTORE_PROVIDER = 'hsm-gm0018';
+      let hsmFailClosed = false;
+      try { sm2Ks.getKeystoreProviderStatus(); } catch (e) { hsmFailClosed = e.code === 'HSM_DRIVER_MISSING'; }
+      process.env.KEYSTORE_PROVIDER = 'pkcs11';
+      let pkcs11FailClosed = false;
+      try { sm2Ks.getKeystoreProviderStatus(); } catch (e) { pkcs11FailClosed = e.code === 'HSM_DRIVER_MISSING'; }
+      push('⭐ L7⑨ HSM 硬件安全扩展位：默认 file 正常，hsm-gm0018/pkcs11 缺驱动 100% Fail-Closed',
+        fileStatus.provider === 'file' && fileStatus.mode === 'software-file' && hsmFailClosed && pkcs11FailClosed,
+        `default=${fileStatus.provider}, hsm-gm0018/pkcs11 missing driver -> HSM_DRIVER_MISSING`);
+    } finally {
+      if (origProv === undefined) delete process.env.KEYSTORE_PROVIDER; else process.env.KEYSTORE_PROVIDER = origProv;
+      if (origLib === undefined) delete process.env.HSM_PKCS11_LIB; else process.env.HSM_PKCS11_LIB = origLib;
+    }
   }
 
   /* ================= 汇总 ================= */

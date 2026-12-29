@@ -71,7 +71,7 @@
     { code: '02', title: '合规红线代码级硬校验', desc: '内置 EU 2023/956 Annex II 边界（钢/铝/氢禁绿电抵扣）、Art.9 paidQuotaShare 实付比例校准与 XSD 结构校验。' },
     { code: '03', title: '工业现场脏表原生容错', desc: '零重依赖 OOXML 多 Sheet .xlsx 解析，自动跳过标题合并行、剔除小计/合计行并完成 kg→t 单位换算，原件 SHA-256 锚定。' },
     { code: '04', title: '核查员可授权解盲复核', desc: '独创 Audit Trapdoor 核查员授权解盲陷门与 7 天只读 Verifier Sandbox，兼顾对外商密保护与 EU 法定核查合规要求。' },
-    { code: '05', title: '企业生产纯净版 6 菜单', desc: '一线业务员一键切换生产工作台，将 27 个科研演示菜单收敛为 6 个核心干活入口，零科研干扰，开箱即用。' },
+    { code: '05', title: '企业生产纯净版 7 菜单', desc: '一线业务员一键切换 7 菜单生产工作台（含绿色金融评级），将科研演示菜单极致收敛为核心干活入口，零科研干扰，开箱即用。' },
     { code: '06', title: '零外链内网私有化交付', desc: '提供单机 Docker Compose 私有化交付包与双 MySQL L3 物理隔离账本，零公网出境依赖，满足国央企与涉密工厂等保要求。' },
   ];
 
@@ -82,7 +82,7 @@
   ];
 
   const SKU_CHIPS = [
-    { id: 'edge', code: 'HH-Edge-Private', label: 'HH-Edge-Private 生产纯净版', unitPrice: 98000, unitLabel: '年', price: '¥98,000 / 年', note: '单机内网 Docker 私有化交付 · 双 MySQL L3 隔离 · 6 菜单生产工作台' },
+    { id: 'edge', code: 'HH-Edge-Private', label: 'HH-Edge-Private 生产纯净版', unitPrice: 98000, unitLabel: '年', price: '¥98,000 / 年', note: '单机内网 Docker 私有化交付 · 双 MySQL L3 隔离 · 7 菜单生产工作台（含绿色金融评级）' },
     { id: 'cbam', code: 'HH-CBAM-Passport', label: 'HH-CBAM-Passport 欧盟抢单版', unitPrice: 28000, unitLabel: 'PoC', price: '¥28,000 / PoC', note: '14 天跑通产线 SEE + 欧盟官方包 + 英文 ZK-DPP · 180 天转年单全额抵扣' },
     { id: 'dossier', code: 'HH-CBAM-Dossier', label: 'CBAM 核查卷宗包', unitPrice: 18000, unitLabel: '批次', price: '¥18,000 / 批次', note: '欧盟官方 XML/CSV/ZIP + 结构预检 + 7 天核查员 Verifier Sandbox' },
     { id: 'tiern', code: 'HH-TierN-Rollup', label: '链主 Tier-N 隐私报碳套件', unitPrice: 128000, unitLabel: '年', price: '¥128,000 / 年', note: 'Pedersen 前体同态聚合 + 无限量供应商零安装离线算碳器' },
@@ -244,7 +244,17 @@
         email: '',
         industry: '钢铁冶炼',
         note: '',
+        captchaA: 3,
+        captchaB: 5,
+        captchaAnswer: '',
+        website: '',
       });
+      function refreshLeadCaptcha() {
+        leadForm.captchaA = Math.floor(Math.random() * 8) + 2;
+        leadForm.captchaB = Math.floor(Math.random() * 8) + 1;
+        leadForm.captchaAnswer = '';
+        leadForm.website = '';
+      }
       const activeCase = ref(null);
 
       /* Top 1: 30 秒欧盟 CBAM 税负试算钩子（免登录、零留资即时出数） */
@@ -312,6 +322,7 @@
         leadForm.mode = mode || 'PURCHASE';
         leadErr.value = '';
         leadReceipt.value = null;
+        refreshLeadCaptcha();
         leadOpen.value = true;
       }
 
@@ -322,6 +333,11 @@
         }
         if (!/^[0-9+\-\s()]{7,20}$/.test(leadForm.phone.trim())) {
           leadErr.value = '请输入有效的手机或座机号码（7–20 位数字）';
+          return;
+        }
+        if (Number(leadForm.captchaAnswer) !== (leadForm.captchaA + leadForm.captchaB)) {
+          leadErr.value = `人机校验计算错误，请重新计算 ${leadForm.captchaA} + ${leadForm.captchaB} 的结果`;
+          refreshLeadCaptcha();
           return;
         }
         leadBusy.value = true; leadErr.value = '';
@@ -339,6 +355,10 @@
             industry: leadForm.industry,
             note: leadForm.note.trim() || undefined,
             mode: leadForm.mode,
+            captchaA: leadForm.captchaA,
+            captchaB: leadForm.captchaB,
+            captchaAnswer: Number(leadForm.captchaAnswer),
+            website: leadForm.website || '',
           }, { noAuth: true });
           leadReceipt.value = r;
           App.notify.ok(`预约留资已提交，回执编号 ${r.leadId}`);
@@ -840,6 +860,30 @@
                 h('div', {}, [
                   h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '补充需求（如出口欧盟品类/CN 编码/私有化要求）'),
                   h('textarea', { class: 'input', style: 'width:100%;height:78px', value: leadForm.note, onInput: (e) => { leadForm.note = e.target.value; } }),
+                ]),
+                /* 轻量算术人机校验 + 隐藏蜜罐字段防机器人灌水 */
+                h('div', { style: 'display:flex;gap:10px;align-items:flex-end' }, [
+                  h('div', { style: 'flex:1' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' },
+                      `人机安全校验：${leadForm.captchaA} + ${leadForm.captchaB} = ? *`),
+                    h('input', {
+                      class: 'input mono',
+                      type: 'number',
+                      placeholder: '请输入计算结果',
+                      value: leadForm.captchaAnswer,
+                      onInput: (e) => { leadForm.captchaAnswer = e.target.value; },
+                    }),
+                  ]),
+                  h('button', { class: 'btn sm ghost', type: 'button', onClick: refreshLeadCaptcha }, '换一题'),
+                  h('input', {
+                    type: 'text',
+                    tabindex: -1,
+                    autocomplete: 'off',
+                    'aria-hidden': 'true',
+                    style: 'position:absolute;left:-9999px;width:1px;height:1px;opacity:0',
+                    value: leadForm.website,
+                    onInput: (e) => { leadForm.website = e.target.value; },
+                  }),
                 ]),
                 leadErr.value ? h('div', { class: 'alertbar err' }, leadErr.value) : null,
                 h('button', { class: 'xcel-hero-btn primary', style: 'width:100%', disabled: leadBusy.value, onClick: submitLead },

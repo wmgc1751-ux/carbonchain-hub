@@ -126,6 +126,24 @@ function dispatchLeadWebhook(record) {
 }
 
 async function createLead(b = {}) {
+  /* V3.5.1 轻量人机校验：蜜罐字段 website 非空直接拦截；若传算术验证码则严格校验 */
+  if (b.website !== undefined && b.website !== null && String(b.website).trim() !== '') {
+    const e = new Error('检测到异常自动化提交，请求已被拦截');
+    e.status = 400;
+    throw e;
+  }
+  const hasCaptcha = b.captchaA !== undefined || b.captchaB !== undefined || b.captchaAnswer !== undefined;
+  if (hasCaptcha) {
+    const a = Number(b.captchaA);
+    const c = Number(b.captchaB);
+    const ans = Number(b.captchaAnswer);
+    if (!Number.isFinite(a) || !Number.isFinite(c) || !Number.isFinite(ans) || (a + c !== ans)) {
+      const e = new Error('人机算术校验未通过，请重新计算后提交');
+      e.status = 400;
+      throw e;
+    }
+  }
+
   const companyName = String(b.companyName || '').trim().slice(0, 160);
   const contactName = String(b.contactName || '').trim().slice(0, 80);
   const phone = String(b.phone || '').trim().slice(0, 40);

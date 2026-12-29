@@ -455,6 +455,57 @@ function record(label) {
   };
 }
 
+const SUPPORTED_PROVIDERS = Object.freeze(['file', 'hsm-gm0018', 'pkcs11']);
+
+/**
+ * 集团级 HSM 硬件安全扩展位状态检查（HP-V3.5.1-CHAIN）：
+ *   · 默认 KEYSTORE_PROVIDER=file（本地 AES-256-GCM scrypt-v2 加密文件库）
+ *   · 识别硬件扩展位 'hsm-gm0018'（GM/T 0018 密码设备应用接口）与 'pkcs11'
+ *   · 若配置为硬件模式但未挂载 HSM_PKCS11_LIB 驱动路径（或路径不存在），
+ *     Fail-Closed 抛出明确配置指引错误，严禁静默降级为明文或软件文件库！
+ */
+function getKeystoreProviderStatus() {
+  const provider = String(process.env.KEYSTORE_PROVIDER || 'file').trim().toLowerCase();
+  if (!SUPPORTED_PROVIDERS.includes(provider)) {
+    const err = new Error(
+      `[sm2-keystore] 不支持的 KEYSTORE_PROVIDER="${provider}"，仅支持 ${SUPPORTED_PROVIDERS.join(' / ')}（Fail-Closed 拒绝静默降级）`
+    );
+    err.code = 'KEYSTORE_PROVIDER_UNSUPPORTED';
+    throw err;
+  }
+  const isHardware = provider === 'hsm-gm0018' || provider === 'pkcs11';
+  if (isHardware) {
+    const libPath = String(process.env.HSM_PKCS11_LIB || '').trim();
+    if (!libPath || !fs.existsSync(libPath)) {
+      const err = new Error(
+        `[sm2-keystore] 已启用硬件安全模式 KEYSTORE_PROVIDER=${provider}，但未检测到有效驱动 HSM_PKCS11_LIB`
+        + `${libPath ? `（路径不存在：${libPath}）` : '（环境变量未设置）'}。`
+        + '请挂载厂商 GM/T 0018 / PKCS#11 共享库（如 /usr/lib/libswsds.so 或 /usr/lib/softhsm/libsofthsm2.so）并设置 HSM_PKCS11_LIB 后重启，严禁静默降级为软件文件库。'
+      );
+      err.code = 'HSM_DRIVER_MISSING';
+      throw err;
+    }
+    return {
+      provider,
+      mode: 'hardware',
+      ready: true,
+      failClosed: true,
+      driverConfigured: true,
+      standard: provider === 'hsm-gm0018' ? 'GM/T 0018-2023 (SDF)' : 'OASIS PKCS#11 v2.40+',
+      supportedProviders: SUPPORTED_PROVIDERS,
+    };
+  }
+  return {
+    provider: 'file',
+    mode: 'software-file',
+    ready: true,
+    failClosed: true,
+    encryptedAtRest: Boolean(process.env.KEYSTORE_SECRET),
+    kdf: process.env.KEYSTORE_SECRET ? KDF_NAME : 'plaintext-dev-only',
+    supportedProviders: SUPPORTED_PROVIDERS,
+  };
+}
+
 function labels() { return Object.keys(store); }
 function all() { return store; }
 function reload() { load(); return store; }
@@ -462,6 +513,6 @@ function reload() { load(); return store; }
 load();
 
 module.exports = {
-  FILE, available, capability, migrationStatus, fingerprint,
+  FILE, available, capability, migrationStatus, getKeystoreProviderStatus, fingerprint,
   ensure, currentKey, rotate, sign, verify, record, labels, all, reload,
 };

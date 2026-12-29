@@ -48,10 +48,30 @@ router.post('/tokens', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'REGULAT
   }
 }));
 
+/** V3.5.1：列出本企业（或管理员查全平台）已签发的临时核查访问码、访问次数与最近 IP */
+router.get('/tokens', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : (req.query.entId ? Number(req.query.entId) : null);
+  const items = await sandbox.listTokens({ entId });
+  ok(res, { count: items.length, items });
+}));
+
+/** V3.5.1：一键吊销核查访问码（吊销后 dossier/claim/findings 一律 403） */
+router.post('/tokens/:code/revoke', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const isAdmin = req.user.role === 'ADMIN' || req.user.role === 'REGULATOR';
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null;
+  try {
+    const r = await sandbox.revokeToken(req.params.code, { entId, isAdmin });
+    await writeLog(req, 'VERIFIER_SANDBOX_REVOKE', '吊销核查访问码', r.code, `status=REVOKED`);
+    ok(res, r, `核查访问码 ${r.code} 已吊销`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
 /** 核查员凭码免常规账号只读查看 5% 实质性阈值、不确定度与分源底稿 */
 router.get('/dossier/:code', publicSandboxLimiter, wrap(async (req, res) => {
   try {
-    const r = await sandbox.getDossier(req.params.code);
+    const r = await sandbox.getDossier(req.params.code, { ip: req.ip });
     ok(res, r);
   } catch (e) {
     fail(res, e.message, e.status || 400);

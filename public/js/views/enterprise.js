@@ -34,6 +34,15 @@
       const sandboxModal = ref(false);
       const sandboxBusy = ref(false);
       const sandboxRes = ref(null);
+      const sandboxTokens = ref([]);
+      const revokeBusyCode = ref('');
+
+      async function loadSandboxTokens() {
+        try {
+          const r = await App.API.get('/verifier-sandbox/tokens');
+          sandboxTokens.value = Array.isArray(r) ? r : ((r && (r.items || r.tokens || r.rows)) || []);
+        } catch (e) { sandboxTokens.value = []; }
+      }
 
       async function issueSandboxToken() {
         sandboxModal.value = true;
@@ -41,8 +50,21 @@
         try {
           sandboxRes.value = await App.API.post('/verifier-sandbox/tokens', {});
           App.notify.ok('已签发 7 天核查员只读沙箱访问码');
+          await loadSandboxTokens();
         } catch (e) { App.notify.err(e.message || '签发核查码失败'); }
         finally { sandboxBusy.value = false; }
+      }
+
+      async function revokeSandboxToken(code) {
+        if (!code) return;
+        if (!(await App.confirm(`确认立即吊销核查码 ${code}？吊销后外部核查员将立即失去只读访问权限。`))) return;
+        revokeBusyCode.value = code;
+        try {
+          await App.API.post('/verifier-sandbox/tokens/' + encodeURIComponent(code) + '/revoke', {});
+          App.notify.ok(`核查码 ${code} 已立即吊销`);
+          await loadSandboxTokens();
+        } catch (e) { App.notify.err(e.message || '吊销失败'); }
+        finally { revokeBusyCode.value = ''; }
       }
 
       async function load() {
@@ -141,22 +163,54 @@
                 h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/dynamic') }, [h('x-icon', { name: 'leaf', size: 14 }), '动态核算']),
               ],
             default: () => [
-              /* 签发 7 天核查码（Verifier Sandbox）弹窗 */
+              /* 签发 7 天核查码（Verifier Sandbox）与已签发码审计/一键吊销弹窗 */
               h('x-modal', {
                 modelValue: sandboxModal.value,
-                title: '签发 7 天核查员只读沙箱访问码（Verifier Sandbox）',
-                width: '560px',
+                title: '核查员只读沙箱访问码（签发与一键吊销）',
+                width: '720px',
                 'onUpdate:modelValue': (v) => { sandboxModal.value = v; },
               }, {
-                default: () => sandboxBusy.value
-                  ? h('div', { class: 'tiny dim' }, '正在生成 7 天核查访问码与核查员专属密钥…')
-                  : (sandboxRes.value ? h('div', { class: 'col gap-10' }, [
-                    h('div', { class: 'tiny dim' }, '请将以下信息发送给第三方持牌核查员（免注册只读；verifierKey 为核查员专属销项密钥，企业不得自关 CAR）：'),
-                    h('div', { class: 'hashbox' }, `访问码 (code)：${sandboxRes.value.code}`),
-                    h('div', { class: 'hashbox' }, `核查员密钥 (verifierKey)：${sandboxRes.value.verifierKey}`),
-                    h('div', { class: 'hashbox' }, `直达链接：${location.origin}${location.pathname}#/verifier-sandbox/${sandboxRes.value.code}`),
-                    h('div', { class: 'tiny dim' }, `有效期至：${String(sandboxRes.value.expiresAt || '').slice(0, 19)}`),
-                  ]) : h('div', { class: 'tiny dim' }, '未获取到访问码')),
+                default: () => h('div', { class: 'col gap-14' }, [
+                  sandboxBusy.value
+                    ? h('div', { class: 'tiny dim' }, '正在生成 7 天核查访问码与核查员专属密钥…')
+                    : (sandboxRes.value ? h('div', { class: 'col gap-8' }, [
+                      h('div', { class: 'tiny dim' }, '最新签发（免注册只读；verifierKey 为核查员专属销项密钥，企业不得自关 CAR）：'),
+                      h('div', { class: 'hashbox' }, `访问码 (code)：${sandboxRes.value.code}`),
+                      h('div', { class: 'hashbox' }, `核查员密钥 (verifierKey)：${sandboxRes.value.verifierKey}`),
+                      h('div', { class: 'hashbox' }, `直达链接：${location.origin}${location.pathname}#/verifier-sandbox/${sandboxRes.value.code}`),
+                      h('div', { class: 'tiny dim' }, `有效期至：${String(sandboxRes.value.expiresAt || '').slice(0, 19)}`),
+                    ]) : null),
+                  h('div', { style: 'border-top:1px solid var(--hair);padding-top:12px' }, [
+                    h('div', { class: 'flex between mb-8', style: 'align-items:center' }, [
+                      h('b', { style: 'font-size:13px' }, `已签发核查码与访问审计（${sandboxTokens.value.length} 条）`),
+                      h('button', { class: 'btn xs', onClick: loadSandboxTokens }, '刷新列表'),
+                    ]),
+                    h('x-table', {
+                      columns: [
+                        { key: 'code', title: '核查码', width: '150px' },
+                        { key: 'status', title: '状态', width: '90px' },
+                        { key: 'accessCount', title: '访问次数', align: 'right', width: '80px' },
+                        { key: 'lastAccessIp', title: '最近访问 IP', width: '125px' },
+                        { key: 'ops', title: '操作', width: '90px' },
+                      ],
+                      rows: sandboxTokens.value,
+                      rowKey: 'code',
+                      empty: '暂无已签发核查码',
+                    }, {
+                      'col-code': ({ row }) => h('span', { class: 'mono tiny' }, row.code),
+                      'col-status': ({ row }) => h('span', { class: ['tag plain', row.status === 'ACTIVE' ? 't-chain' : 't-alert'] }, row.status || 'ACTIVE'),
+                      'col-accessCount': ({ row }) => h('span', { class: 'mono' }, String(row.accessCount ?? 0)),
+                      'col-lastAccessIp': ({ row }) => h('span', { class: 'mono tiny dim' }, row.lastAccessIp || '—'),
+                      'col-ops': ({ row }) => row.status === 'REVOKED'
+                        ? h('span', { class: 'tiny dim' }, '已吊销')
+                        : h('button', {
+                          class: 'btn xs danger',
+                          disabled: revokeBusyCode.value === row.code,
+                          onClick: () => revokeSandboxToken(row.code),
+                        }, revokeBusyCode.value === row.code ? '吊销中…' : '一键吊销'),
+                    }),
+                  ]),
+                ]),
                 footer: () => [
                   sandboxRes.value ? h('button', {
                     class: 'btn sm primary',

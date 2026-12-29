@@ -35,7 +35,7 @@ const bankViewLimiter = rateLimit({
 /* 免登录只读：银行风控 7 天尽调视图（必须置于 router.use(authRequired) 之前，HP-V3.2-02） */
 router.get('/intl/green-finance/bank-view/:code', bankViewLimiter, wrap(async (req, res) => {
   try {
-    const r = await GF.getBankViewByCode(req.params.code);
+    const r = await GF.getBankViewByCode(req.params.code, { ip: req.ip });
     ok(res, r);
   } catch (e) {
     fail(res, e.message, e.status || 400);
@@ -313,6 +313,26 @@ router.post('/intl/green-finance/bank-tokens', requireRole('ENTERPRISE', 'ADMIN'
     await writeLog(req, 'GREEN_FINANCE_BANK_TOKEN', '签发银行只读尽调码', r.code,
       `ent=${entId} bank=${r.bankName} expiresAt=${r.expiresAt}`);
     ok(res, r, `已生成 7 天银行风控只读尽调码 ${r.code}`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/** V3.5.1：列出本企业（或管理员查全平台）已签发的银行只读尽调码、访问次数与最近 IP */
+router.get('/intl/green-finance/bank-tokens', requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : (req.query.entId ? Number(req.query.entId) : null);
+  const items = await GF.listBankTokens({ entId });
+  ok(res, { count: items.length, items });
+}));
+
+/** V3.5.1：一键吊销银行只读尽调码（吊销后 bank-view 返回 403） */
+router.post('/intl/green-finance/bank-tokens/:code/revoke', requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const isAdmin = req.user.role === 'ADMIN' || req.user.role === 'REGULATOR';
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : null;
+  try {
+    const r = await GF.revokeBankToken(req.params.code, { entId, isAdmin });
+    await writeLog(req, 'GREEN_FINANCE_BANK_REVOKE', '吊销银行只读尽调码', r.code, 'status=REVOKED');
+    ok(res, r, `银行尽调码 ${r.code} 已吊销`);
   } catch (e) {
     fail(res, e.message, e.status || 400);
   }

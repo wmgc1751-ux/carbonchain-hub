@@ -953,7 +953,29 @@
       const ceaPrice = ref(95);        // CEA 参考单价（元/吨）
       const simU95 = ref(2.5);         // 模拟器目标 U95 (%)
       const bankToken = ref(null);
+      const bankTokens = ref([]);
       const tokenBusy = ref(false);
+      const revokeBankCode = ref('');
+
+      async function loadBankTokens() {
+        if (!isEnt) return;
+        try {
+          const r = await App.API.get('/intl/green-finance/bank-tokens');
+          bankTokens.value = Array.isArray(r) ? r : ((r && (r.items || r.tokens || r.rows)) || []);
+        } catch (e) { bankTokens.value = []; }
+      }
+
+      async function revokeBankToken(code) {
+        if (!code) return;
+        if (!(await App.confirm(`确认立即吊销银行尽调码 ${code}？吊销后银行外部链接将立即失效。`))) return;
+        revokeBankCode.value = code;
+        try {
+          await App.API.post('/intl/green-finance/bank-tokens/' + encodeURIComponent(code) + '/revoke', {});
+          App.notify.ok(`银行尽调码 ${code} 已立即吊销`);
+          await loadBankTokens();
+        } catch (e) { App.notify.err(e.message || '吊销失败'); }
+        finally { revokeBankCode.value = ''; }
+      }
 
       async function loadOracle() {
         if (!entId.value) return;
@@ -974,6 +996,7 @@
           const url = `${location.origin}${location.pathname}#/bank-oracle/${encodeURIComponent(r.code)}`;
           App.copyText(url);
           App.notify.ok(`已签发 7 天只读银行尽调链接并复制：${r.code}`);
+          await loadBankTokens();
         } catch (e) { App.notify.err(e.message || '签发银行尽调码失败'); }
         finally { tokenBusy.value = false; }
       }
@@ -981,6 +1004,7 @@
       onMounted(async () => {
         ents.value = await useEnts(isEnt, entId);
         await loadOracle();
+        await loadBankTokens();
       });
 
       return () => {
@@ -1055,6 +1079,40 @@
                     h('button', { class: 'btn sm', onClick: () => { App.copyText(`${location.origin}${location.pathname}#/bank-oracle/${bankToken.value.code}`); App.notify.ok('已复制尽调链接'); } }, '复制链接'),
                   ]),
                 ]),
+              }) : null,
+
+              isEnt ? h('x-card', {
+                title: `已签发银行尽调码与访问审计（${bankTokens.value.length} 条）`,
+                sub: '随时掌握银行外部只读链接的访问次数与最近访问 IP，支持一键即时吊销',
+                class: 'no-print',
+              }, {
+                actions: () => h('button', { class: 'btn sm', onClick: loadBankTokens }, '刷新列表'),
+                default: () => h('x-table', {
+                  columns: [
+                    { key: 'code', title: '尽调码', width: '160px' },
+                    { key: 'status', title: '状态', width: '95px' },
+                    { key: 'accessCount', title: '访问次数', align: 'right', width: '90px' },
+                    { key: 'lastAccessIp', title: '最近访问 IP', width: '140px' },
+                    { key: 'expiresAt', title: '有效期至', width: '150px' },
+                    { key: 'ops', title: '操作', width: '100px' },
+                  ],
+                  rows: bankTokens.value,
+                  rowKey: 'code',
+                  empty: '暂无已签发的银行只读尽调码',
+                }, {
+                  'col-code': ({ row }) => h('span', { class: 'mono tiny' }, row.code),
+                  'col-status': ({ row }) => h('span', { class: ['tag plain', row.status === 'ACTIVE' ? 't-chain' : 't-alert'] }, row.status || 'ACTIVE'),
+                  'col-accessCount': ({ row }) => h('span', { class: 'mono' }, String(row.accessCount ?? 0)),
+                  'col-lastAccessIp': ({ row }) => h('span', { class: 'mono tiny dim' }, row.lastAccessIp || '—'),
+                  'col-expiresAt': ({ row }) => h('span', { class: 'tiny dim' }, String(row.expiresAt || '—').slice(0, 16)),
+                  'col-ops': ({ row }) => row.status === 'REVOKED'
+                    ? h('span', { class: 'tiny dim' }, '已吊销')
+                    : h('button', {
+                      class: 'btn xs danger',
+                      disabled: revokeBankCode.value === row.code,
+                      onClick: () => revokeBankToken(row.code),
+                    }, revokeBankCode.value === row.code ? '吊销中…' : '一键吊销'),
+                }),
               }) : null,
             ] : null,
           ]),

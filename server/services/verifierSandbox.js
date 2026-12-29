@@ -58,6 +58,9 @@ async function ensureSchema() {
     await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN verifier_pub_key VARCHAR(256) NULL').catch(() => {});
     await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN claim_receipt VARCHAR(64) NULL').catch(() => {});
     await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN claimed_at DATETIME NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN access_count INT NOT NULL DEFAULT 0').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN last_access_ip VARCHAR(64) NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN last_access_at DATETIME NULL').catch(() => {});
     await db.query(`
       CREATE TABLE IF NOT EXISTS verifier_sandbox_finding (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -163,6 +166,9 @@ async function createToken(p = {}) {
     createdBy,
     note,
     status: 'ACTIVE',
+    accessCount: 0,
+    lastAccessIp: null,
+    lastAccessAt: null,
     expiresAt: expiresAt.toISOString(),
     createdAt: now.toISOString(),
     storageMode: 'memory',
@@ -219,6 +225,9 @@ async function loadToken(rawCode) {
           createdBy: row.created_by,
           note: row.note,
           status: row.status,
+          accessCount: Number(row.access_count || 0),
+          lastAccessIp: row.last_access_ip || null,
+          lastAccessAt: row.last_access_at ? new Date(row.last_access_at).toISOString() : null,
           expiresAt: new Date(row.expires_at).toISOString(),
           createdAt: new Date(row.created_at).toISOString(),
           storageMode: 'database',
@@ -272,9 +281,22 @@ function safeJson(s, fallback) {
 
 /**
  * 核查员凭码只读获取核算底稿、5% 实质性阈值、不确定度摘要及 CAR/CL 列表。
+ * V3.5.1：每次访问递增 accessCount 并记录 lastAccessIp、lastAccessAt。
  */
-async function getDossier(rawCode) {
+async function getDossier(rawCode, opts = {}) {
   const tok = await loadToken(rawCode);
+  const ip = String(opts.ip || '').trim().slice(0, 64) || null;
+  const nowIso = new Date().toISOString();
+  tok.accessCount = Number(tok.accessCount || 0) + 1;
+  tok.lastAccessIp = ip;
+  tok.lastAccessAt = nowIso;
+  if (memTokens.has(tok.code)) memTokens.set(tok.code, tok);
+  if (tok.storageMode === 'database' && await ensureSchema()) {
+    db.query(
+      'UPDATE verifier_sandbox_token SET access_count = COALESCE(access_count, 0) + 1, last_access_ip = ?, last_access_at = NOW() WHERE access_code = ?',
+      [ip, tok.code]
+    ).catch(() => {});
+  }
   let enterprise = { entId: tok.entId, entName: `Enterprise #${tok.entId}`, industry: null, region: null };
   let batch = null;
   let sources = [];
@@ -376,6 +398,8 @@ async function getDossier(rawCode) {
       accreditationNo: tok.accreditationNo || null,
       verifierPubKey: tok.verifierPubKey || null,
       claimedAt: tok.claimedAt || null,
+      accessCount: tok.accessCount || 0,
+      lastAccessAt: tok.lastAccessAt || null,
     },
     enterprise,
     materiality: {
@@ -796,9 +820,101 @@ async function exportCarDossier(rawCode) {
   };
 }
 
+/**
+ * V3.5.1：列出本企业（或管理员查全平台）已签发的临时核查访问码（不含敏感密钥）。
+ */
+async function listTokens(opts = {}) {
+  const entId = opts.entId ? Number(opts.entId) : null;
+  if (await ensureSchema()) {
+    try {
+      const where = entId ? 'WHERE ent_id = ?' : '';
+      const rows = await db.query(
+        `SELECT access_code, ent_id, batch_no, year, verifier_org, created_by, note, status,
+                claimed_verifier_name, claimed_at, access_count, last_access_ip, last_access_at,
+                expires_at, created_at
+           FROM verifier_sandbox_token ${where}
+          ORDER BY id DESC LIMIT 100`,
+        entId ? [entId] : []
+      );
+      if (rows && rows.length) {
+        return rows.map((r) => ({
+          code: r.access_code,
+          entId: Number(r.ent_id),
+          batchNo: r.batch_no,
+          year: Number(r.year),
+          verifierOrg: r.verifier_org,
+          createdBy: r.created_by,
+          note: r.note,
+          status: r.status,
+          claimed: !!r.claimed_at,
+          claimedVerifierName: r.claimed_verifier_name || null,
+          accessCount: Number(r.access_count || 0),
+          lastAccessIp: r.last_access_ip || null,
+          lastAccessAt: r.last_access_at ? new Date(r.last_access_at).toISOString() : null,
+          expiresAt: new Date(r.expires_at).toISOString(),
+          createdAt: new Date(r.created_at).toISOString(),
+        }));
+      }
+    } catch (e) { /* fallback to mem */ }
+  }
+  return [...memTokens.values()]
+    .filter((t) => !entId || Number(t.entId) === entId)
+    .reverse()
+    .map((t) => ({
+      code: t.code,
+      entId: t.entId,
+      batchNo: t.batchNo,
+      year: t.year,
+      verifierOrg: t.verifierOrg,
+      createdBy: t.createdBy,
+      note: t.note,
+      status: t.status,
+      claimed: !!t.claimedAt,
+      claimedVerifierName: t.claimedVerifierName || null,
+      accessCount: Number(t.accessCount || 0),
+      lastAccessIp: t.lastAccessIp || null,
+      lastAccessAt: t.lastAccessAt || null,
+      expiresAt: t.expiresAt,
+      createdAt: t.createdAt,
+    }));
+}
+
+/**
+ * V3.5.1：一键吊销核查访问码（置 status='REVOKED'，吊销后 getDossier/claim/findings 一律 403）。
+ */
+async function revokeToken(rawCode, opts = {}) {
+  const code = String(rawCode || '').trim();
+  if (!code) throw makeErr('核查访问码不能为空', 400);
+  const entId = opts.entId ? Number(opts.entId) : null;
+  const isAdmin = !!opts.isAdmin;
+
+  const mem = memTokens.get(code);
+  if (mem) {
+    if (!isAdmin && entId && Number(mem.entId) !== entId) {
+      throw makeErr('无权吊销其他企业的核查访问码（403）', 403);
+    }
+    mem.status = 'REVOKED';
+    memTokens.set(code, mem);
+    return { code, status: 'REVOKED', revokedAt: new Date().toISOString() };
+  }
+
+  if (await ensureSchema()) {
+    const row = await db.one('SELECT id, ent_id, status FROM verifier_sandbox_token WHERE access_code = ?', [code]);
+    if (!row) throw makeErr(`核查访问码 ${code} 不存在`, 404);
+    if (!isAdmin && entId && Number(row.ent_id) !== entId) {
+      throw makeErr('无权吊销其他企业的核查访问码（403）', 403);
+    }
+    await db.query("UPDATE verifier_sandbox_token SET status = 'REVOKED' WHERE id = ?", [row.id]);
+    return { code, status: 'REVOKED', revokedAt: new Date().toISOString() };
+  }
+  throw makeErr(`核查访问码 ${code} 不存在`, 404);
+}
+
 module.exports = {
   MATERIALITY_THRESHOLD_PCT,
   createToken,
+  listTokens,
+  revokeToken,
   getDossier,
   submitOrCloseFinding,
   remediateFinding,
