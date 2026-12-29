@@ -697,11 +697,11 @@ router.get('/dpp/list', authRequired, wrap(async (req, res) => {
   ok(res, r);
 }));
 
-/** 公开核验 ZK-DPP 护照（免登录，海关/买家随时可实时重验 ZK 范围证明与链上锚定） */
+/** 公开核验 ZK-DPP 护照（免登录，海关/买家随时可实时重验 ZK 范围证明与链上锚定，并附带 W3C VC 2.0 JSON-LD 凭证壳） */
 router.get('/dpp/verify/:dppId', wrap(async (req, res) => {
   const r = await ZK.verifyDppPassport(req.params.dppId);
   if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.dppId} 不存在`, 404);
-  ok(res, r);
+  ok(res, { ...r, w3cVc: ZK.toW3cVerifiableCredential(r) });
 }));
 
 /* ==================================================================================

@@ -14,6 +14,26 @@ const infra = require('../services/infra');
 const db = require('../db');
 
 const router = express.Router();
+
+/* ---------------- V3.3 Top 6 · SIEM 审计日志标准化导出（ADMIN / REGULATOR） ----------------
+ * 必须位于下方 router.use(authRequired, requireRole('ADMIN')) 之前，允许监管端同权导出。 */
+router.get('/audit/export', authRequired, requireRole('ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const auditChain = require('../services/auditChain');
+  const format = String(req.query.format || 'jsonl').trim().toLowerCase();
+  if (!['jsonl', 'syslog'].includes(format)) {
+    return fail(res, 'format 仅支持 jsonl 或 syslog', 400);
+  }
+  const limit = Math.max(1, Math.min(1000, Number(req.query.limit) || 200));
+  const exported = await auditChain.exportAuditLogs({ format, limit });
+  if (String(req.query.envelope || '') === '1') {
+    return ok(res, exported);
+  }
+  res.setHeader('Content-Type', exported.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${exported.fileName}"`);
+  res.setHeader('X-Audit-Export-Count', String(exported.count));
+  return res.status(200).send(exported.content);
+}));
+
 router.use(authRequired, requireRole('ADMIN'));
 
 /* ---------------- A1 管理总览（管理端自有口径） ----------------

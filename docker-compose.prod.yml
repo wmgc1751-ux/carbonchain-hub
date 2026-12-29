@@ -61,6 +61,11 @@ services:
       dockerfile: Dockerfile
     container_name: cch-app
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${APP_BIND_HOST:-127.0.0.1}:${APP_PORT:-8300}:8300"
     environment:
@@ -69,29 +74,32 @@ services:
       DEMO_ACCOUNTS: "false"
       INSTANCE_LOCK: "1"
       DEFAULT_UI_MODE: ${DEFAULT_UI_MODE:-commercial}
-      # 业务库最小权限账号（禁止 root）
+      # 业务库最小权限账号（禁止 root）+ 可选传输层 TLS
       DB_HOST: mysql-biz
       DB_PORT: "3306"
       DB_USER: ${DB_USER:-cch_biz_rw}
       DB_PASSWORD: ${DB_PASSWORD:?请设置 DB_PASSWORD}
       DB_NAME: ${DB_NAME:-carbon_chain}
-      # 独立账本库只追加账号（禁止 root 与 UPDATE/DELETE）
+      DB_SSL: ${DB_SSL:-}
+      # 独立账本库只追加账号（禁止 root 与 UPDATE/DELETE）+ 可选传输层 TLS
       LEDGER_DB_HOST: mysql-ledger
       LEDGER_DB_PORT: "3306"
       LEDGER_DB_USER: ${LEDGER_DB_USER:-cch_ledger_append}
       LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:?请设置 LEDGER_DB_PASSWORD}
       LEDGER_DB_NAME: ${LEDGER_DB_NAME:-carbon_chain_ledger}
+      LEDGER_DB_SSL: ${LEDGER_DB_SSL:-}
       # 强随机安全密钥（无默认值，缺一即 Fail-Closed 拒启）
       JWT_SECRET: ${JWT_SECRET:?请设置至少 32 位强随机 JWT_SECRET}
       KEYSTORE_SECRET: ${KEYSTORE_SECRET:?请设置至少 24 位强随机 KEYSTORE_SECRET}
       KEYSTORE_MASTER_SEED: ${KEYSTORE_MASTER_SEED:?请设置至少 32 位强随机 KEYSTORE_MASTER_SEED}
       HJ212_PW: ${HJ212_PW:?请设置 HJ212_PW}
       MINI_ANCHOR_TOKEN: ${MINI_ANCHOR_TOKEN:?请设置 MINI_ANCHOR_TOKEN}
-      # 等保三级可选扩展：OIDC/SSO、Syslog/SIEM、外部中立见证 TSA、合规 OCR
+      # 等保三级与商业闭环可选扩展：OIDC/SSO、Syslog/SIEM、RFC 3161 TSA、企微/飞书推单、合规 OCR
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       SYSLOG_TARGET: ${SYSLOG_TARGET:-}
       EXTERNAL_WITNESS_TSA_URL: ${EXTERNAL_WITNESS_TSA_URL:-}
+      LEAD_WEBHOOK_URL: ${LEAD_WEBHOOK_URL:-}
       OCR_API_ENDPOINT: ${OCR_API_ENDPOINT:-}
       OCR_API_KEY: ${OCR_API_KEY:-}
       CEMS_INTERVAL_MS: ${CEMS_INTERVAL_MS:-86400000}

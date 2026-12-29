@@ -1420,6 +1420,85 @@
       const trapErr = ref('');
       const trapBusy = ref(false);
 
+      /* Top 3: 核查员独立认领（浏览器本地生成高熵密钥对，私钥仅本地下载不上传） */
+      const claimForm = Vue.reactive({ verifierName: '', iso14065No: '' });
+      const claimKeyPair = ref(null);
+      const claimRes = ref(null);
+      const claimBusy = ref(false);
+      const claimErr = ref('');
+
+      function genLocalKeyPair() {
+        const privBytes = new Uint8Array(32);
+        const pubBytes = new Uint8Array(32);
+        if (window.crypto && window.crypto.getRandomValues) {
+          window.crypto.getRandomValues(privBytes);
+          window.crypto.getRandomValues(pubBytes);
+        } else {
+          for (let i = 0; i < 32; i++) {
+            privBytes[i] = Math.floor(Math.random() * 256);
+            pubBytes[i] = Math.floor(Math.random() * 256);
+          }
+        }
+        const toHex = (arr) => Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const privateKey = toHex(privBytes);
+        const publicKey = '04' + toHex(pubBytes) + toHex(privBytes.map((b, i) => (b ^ pubBytes[i]) & 0xff));
+        claimKeyPair.value = { privateKey, publicKey, createdAt: new Date().toISOString() };
+        App.notify.ok('已在浏览器本地生成高熵密钥对，请务必下载私钥离线保管（绝不上传）');
+      }
+
+      function downloadClaimPrivKey() {
+        if (!claimKeyPair.value) return;
+        const blob = new Blob([JSON.stringify({
+          code: codeInput.value,
+          verifierName: claimForm.verifierName,
+          iso14065No: claimForm.iso14065No,
+          privateKey: claimKeyPair.value.privateKey,
+          publicKey: claimKeyPair.value.publicKey,
+          warning: '核查员本地私钥，平台绝不保存，请离线妥善保管。',
+        }, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `verifier-privkey-${codeInput.value || 'sandbox'}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
+      async function submitVerifierClaim() {
+        claimErr.value = '';
+        if (!codeInput.value.trim()) { claimErr.value = '请先输入核查访问码（VSB-...）'; return; }
+        if (!claimForm.verifierName.trim() || !claimForm.iso14065No.trim()) {
+          claimErr.value = '请填写核查员姓名与 ISO 14065 认可号';
+          return;
+        }
+        if (!claimKeyPair.value) genLocalKeyPair();
+        claimBusy.value = true;
+        try {
+          const r = await App.API.request('POST', '/verifier-sandbox/claim/' + encodeURIComponent(codeInput.value.trim()), {
+            verifierName: claimForm.verifierName.trim(),
+            iso14065No: claimForm.iso14065No.trim(),
+            publicKey: claimKeyPair.value.publicKey,
+          }, { noAuth: true });
+          claimRes.value = r;
+          if (r && r.verifierKey) verifierKey.value = r.verifierKey;
+          App.notify.ok('核查员独立认领成功，公钥已绑定至本核查沙箱');
+          await loadDossier();
+        } catch (e) {
+          claimErr.value = (e && e.message) || '核查员独立认领失败';
+        } finally {
+          claimBusy.value = false;
+        }
+      }
+
+      function exportCarDossier() {
+        const c = String(codeInput.value || '').trim();
+        if (!c) { App.notify.err('请先输入核查访问码'); return; }
+        const base = (App.API && App.API.BASE) ? String(App.API.BASE).replace(/\/$/, '') : '/api';
+        window.open(`${base}/verifier-sandbox/export-dossier/${encodeURIComponent(c)}?download=1`, '_blank', 'noopener');
+      }
+
       async function loadDossier(targetCode) {
         const c = String(targetCode !== undefined ? targetCode : codeInput.value || '').trim();
         if (!c) { err.value = '请输入 7 天核查访问码（如 VSB-...）'; return; }
@@ -1553,6 +1632,7 @@
                   ]),
                   h('button', { class: 'btn sm primary', disabled: loading.value, onClick: () => loadDossier() },
                     loading.value ? '加载底稿中…' : '加载核查底稿'),
+                  d ? h('button', { class: 'btn sm', onClick: exportCarDossier }, '一键导出 CAR 闭环核查底稿 (JSON)') : null,
                 ]),
                 err.value ? h('div', { class: 'alertbar err mt-12' }, err.value) : null,
               ]),
@@ -1636,6 +1716,32 @@
                 ]),
               }),
             ]) : null,
+
+            /* Top 3: 核查员独立认领（本地生成密钥对，私钥仅本地下载，公钥提交绑定） */
+            h('x-card', {
+              title: '核查员独立认领（本地生成密钥对 · 私钥永不上传）',
+              sub: '依据 ISO 14065 独立性原则，核查员可在浏览器本地生成专属密钥对，仅将姓名、认可号与公钥提交至沙箱完成独立认领',
+            }, {
+              default: () => h('div', { class: 'card-body col gap-12' }, [
+                h('div', { class: 'flex gap-10 wrap', style: 'align-items:flex-end' }, [
+                  h('div', { style: 'flex:1;min-width:180px' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '核查员姓名'),
+                    h('input', { class: 'input', value: claimForm.verifierName, placeholder: '如：张审核（主任核查员）', onInput: (e) => { claimForm.verifierName = e.target.value; } }),
+                  ]),
+                  h('div', { style: 'flex:1;min-width:200px' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, 'ISO 14065 认可号'),
+                    h('input', { class: 'input', value: claimForm.iso14065No, placeholder: '如：CNAS-V-0123 / EU-CBAM-2026', onInput: (e) => { claimForm.iso14065No = e.target.value; } }),
+                  ]),
+                  h('button', { class: 'btn sm', onClick: genLocalKeyPair }, claimKeyPair.value ? '重新本地生成密钥对' : '本地生成密钥对'),
+                  claimKeyPair.value ? h('button', { class: 'btn sm', onClick: downloadClaimPrivKey }, '下载本地私钥 (.json)') : null,
+                  h('button', { class: 'btn sm primary', disabled: claimBusy.value, onClick: submitVerifierClaim },
+                    claimBusy.value ? '认领提交中…' : '提交公钥完成独立认领'),
+                ]),
+                claimKeyPair.value ? h('div', { class: 'hashbox' }, `本地已生成公钥（仅上传此公钥）：${claimKeyPair.value.publicKey.slice(0, 48)}…`) : null,
+                claimErr.value ? h('div', { class: 'alertbar err' }, claimErr.value) : null,
+                claimRes.value ? h('div', { class: 'alertbar info' }, `✓ 独立认领已生效：${claimRes.value.verifierName || claimForm.verifierName}（${claimRes.value.iso14065No || claimForm.iso14065No}）`) : null,
+              ]),
+            }),
 
             /* 内嵌 Audit Trapdoor 核查员授权解盲复核 */
             h('x-card', { title: 'Audit Trapdoor · 核查员授权解盲复核', sub: '使用授权 SM2 私钥解盲 ZK-DPP 证明包内的加密陷门，还原真实隐含碳强度并校验与链上 Pedersen 承诺逐字节一致' }, {

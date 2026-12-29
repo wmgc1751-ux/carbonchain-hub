@@ -1235,6 +1235,53 @@
         }, 80);
       }
 
+      function exportW3cVcJsonLd() {
+        const r = result.value;
+        if (!r) return;
+        const ch = r.chain || {};
+        const vc = r.w3cVc || {
+          '@context': ['https://www.w3.org/ns/credentials/v2'],
+          id: `urn:hanhai:zk-dpp:${r.dppId}`,
+          type: ['VerifiableCredential', 'CarbonFootprintPassportCredential'],
+          issuer: {
+            id: 'did:web:carbonchain.dpdns.org',
+            name: 'HANHAI | CarbonChain Hub',
+          },
+          validFrom: r.issuedAt || new Date().toISOString(),
+          credentialSubject: {
+            id: `urn:hanhai:batch:${r.batchNo || r.dppId}`,
+            dppId: r.dppId,
+            productName: enProductLabel(r),
+            cnCode: r.cnCode,
+            batchNo: r.batchNo,
+            quantityTon: r.quantityTon,
+            period: r.period,
+            thresholdIntensityTco2ePerTon: r.thresholdIntensity,
+            thresholdCompliant: !!r.thresholdOk,
+            privacyGuarantee: 'Actual unit consumption concealed via Pedersen Commitment + Bulletproofs v2 IPA (SM3)',
+          },
+          proof: {
+            type: 'BulletproofsV2IPASM3Proof2026',
+            created: verifiedAt.value || new Date().toISOString(),
+            verificationMethod: 'did:web:carbonchain.dpdns.org#sm2-consortium-poa',
+            proofPurpose: 'assertionMethod',
+            pedersenCommitment: r.commitment || null,
+            authorityChainBlockIndex: ch.blockIndex ?? null,
+            authorityChainTxId: ch.txId || null,
+            cryptographicallyVerified: !!(r.proofValid && r.chainAnchored),
+          },
+        };
+        const blob = new Blob([JSON.stringify(vc, null, 2)], { type: 'application/vc+ld+json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `ZK-DPP-${r.dppId || 'passport'}.vc.jsonld`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
       async function loadSamplePassport() {
         errorMsg.value = '';
         loading.value = true;
@@ -1558,6 +1605,13 @@
                   title: r ? 'Export 1-Page English Buyer Compliance Brief' : 'Verify a passport first to enable PDF brief export',
                   onClick: downloadComplianceBrief,
                 }, 'Download 1-Page Compliance Brief (PDF/Print)'),
+                h('button', {
+                  class: 'dpp-en-btn ghost',
+                  style: 'height:34px;font-size:12px;padding:0 12px',
+                  disabled: !r,
+                  title: r ? 'Download W3C Verifiable Credential 2.0 (JSON-LD)' : 'Verify a passport first to export W3C VC 2.0',
+                  onClick: exportW3cVcJsonLd,
+                }, 'Export W3C VC 2.0 (JSON-LD)'),
               ]),
             ]),
 

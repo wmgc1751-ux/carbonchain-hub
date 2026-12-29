@@ -49,10 +49,42 @@ router.get('/dossier/:code', wrap(async (req, res) => {
   }
 }));
 
-/** 核查员凭 verifierKey 提交 CAR/CL/VERIFIED 发现项或复核销项关闭（严禁企业自关） */
+/** V3.3 Top 3：核查员免登录自持 SM2 公钥认领邀请码（防覆盖，返回独立 claimReceipt） */
+router.post('/claim/:code', wrap(async (req, res) => {
+  const b = req.body || {};
+  try {
+    const r = await sandbox.claimToken(req.params.code, {
+      verifierName: b.verifierName,
+      accreditationNo: b.accreditationNo,
+      verifierPubKey: b.verifierPubKey,
+      claimProof: b.claimProof,
+    });
+    ok(res, r, `核查邀请码 ${r.code} 已绑定核查员 ${r.verifierName} 的自持 SM2 公钥`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/** V3.3 Top 3：一键导出 ISO 14064-3 CAR 核查底稿（免登录只读，支持 ?download=1） */
+router.get('/export-dossier/:code', wrap(async (req, res) => {
+  try {
+    const r = await sandbox.exportCarDossier(req.params.code);
+    const asDownload = String(req.query.download || '').toLowerCase() === '1' || String(req.query.download || '').toLowerCase() === 'true';
+    if (asDownload) {
+      res.setHeader('Content-Type', r.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${r.fileName}"`);
+      return res.status(200).send(JSON.stringify(r.dossier, null, 2));
+    }
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/** 核查员凭 verifierKey / claimReceipt 提交 CAR/CL/VERIFIED 发现项或复核销项关闭（严禁企业自关） */
 router.post('/findings/:code', wrap(async (req, res) => {
   const b = req.body || {};
-  const verifierKey = b.verifierKey || req.headers['x-verifier-key'] || '';
+  const verifierKey = b.verifierKey || b.claimReceipt || req.headers['x-verifier-key'] || req.headers['x-claim-receipt'] || '';
   try {
     const r = await sandbox.submitOrCloseFinding(req.params.code, {
       verifierKey,

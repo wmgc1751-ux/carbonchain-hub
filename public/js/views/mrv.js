@@ -161,7 +161,11 @@
       const docCommitRes = ref(null);
       const docErr = ref('');
       const docDragOver = ref(false);
-      const docFactorVersion = ref('v2026.2-MEE47');
+      const DOC_FACTOR_KEY = 'cch_mrv_factor_version';
+      const savedDocFactor = (() => {
+        try { return localStorage.getItem(DOC_FACTOR_KEY) || 'v2026.2-MEE47'; } catch (e) { return 'v2026.2-MEE47'; }
+      })();
+      const docFactorVersion = ref(savedDocFactor);
       const docSelectedSheet = ref('');
       const ocrStatus = ref(null);
       const lastRawUpload = ref(null);
@@ -542,9 +546,10 @@
             actions: () => [
               h('select', {
                 value: docFactorVersion.value,
-                title: '选择核算电网因子版本',
+                title: '选择核算电网因子版本（本厂偏好自动记忆）',
                 onChange: (e) => {
                   docFactorVersion.value = e.target.value;
+                  try { localStorage.setItem(DOC_FACTOR_KEY, docFactorVersion.value); } catch (err) { /* ignore */ }
                   if (lastRawUpload.value) parseDocPayload(lastRawUpload.value, { sheetName: docSelectedSheet.value || undefined, factorVersion: docFactorVersion.value });
                 },
                 style: 'padding:5px 8px;border-radius:7px;background:var(--bg-0);border:1px solid var(--hair);color:var(--tx-0);font-size:12px',
@@ -679,6 +684,26 @@
                       ? h('div', { class: 'mrv-warn mt-8', style: 'margin-bottom:0' }, [
                         h('b', {}, `工业脏表清洗明细（cleanedWarnings · ${dp.cleanedWarnings.length} 条）：`),
                         ...dp.cleanedWarnings.map((w) => h('div', { class: 'tiny', style: 'margin-top:2px' }, '· ' + w)),
+                      ])
+                      : null,
+                    (dp.rowErrors && dp.rowErrors.length)
+                      ? h('div', { class: 'mrv-bad mt-8', style: 'margin-bottom:0' }, [
+                        h('b', { style: 'display:block;margin-bottom:6px' }, `行级报错定位（rowErrors · ${dp.rowErrors.length} 处缺口需修正）：`),
+                        h('x-table', {
+                          columns: [
+                            { key: 'sheet', title: 'Sheet 名', width: '130px' },
+                            { key: 'row', title: '行号', width: '76px', align: 'right' },
+                            { key: 'field', title: '缺失/错误字段', width: '140px' },
+                            { key: 'reason', title: '原因与修正指引' },
+                          ],
+                          rows: dp.rowErrors,
+                          rowKey: (r, idx) => String(idx),
+                        }, {
+                          'col-sheet': ({ row }) => h('span', { class: 'mono tiny' }, row.sheet || row.sheetName || 'Sheet1'),
+                          'col-row': ({ row }) => h('span', { class: 'mono tiny' }, `第 ${row.row ?? row.rowIndex ?? '?'} 行`),
+                          'col-field': ({ row }) => h('span', { class: 'mono tiny', style: 'color:#fda4af' }, row.field || (Array.isArray(row.missingFields) ? row.missingFields.join(', ') : '—')),
+                          'col-reason': ({ row }) => h('span', { class: 'tiny' }, row.reason || row.message || '字段缺失或格式非法'),
+                        }),
                       ])
                       : null,
                     docBatchRes.value
@@ -1403,6 +1428,7 @@
       const certs = ref([]);
       const busy = ref(false);
       const exportBusy = ref(false);
+      const lastXsdValidation = ref(null);
       const factorTable = ref(null);
 
       const PRODUCTS = [
@@ -1505,6 +1531,7 @@
           a.click();
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
+          if (r.xsdValidation) lastXsdValidation.value = r.xsdValidation;
           const xsdNote = r.xsdValidation && r.xsdValidation.valid ? '（结构完整性预检通过，非欧盟官方 XSD 引擎）' : '';
           App.notify.ok(`已导出欧盟 CBAM ${fmt === 'dossier-zip' ? '核查证据包 (ZIP)' : '官方模板 (' + fmt.toUpperCase() + ')'}${xsdNote}：${a.download}`);
         } catch (e) { App.notify.err(e.message || '导出欧盟 CBAM 官方模板失败'); }
@@ -1639,6 +1666,35 @@
                     h('span', {
                       class: 'mrv-tier', style: s.year === year.value ? 'background:rgba(16,185,129,.24);color:var(--ok-tx)' : 'background:var(--bg-0);color:var(--tx-3)',
                     }, `${s.year}: ${(s.factor * 100).toFixed(1)}%`))),
+                ]) : null,
+              lastXsdValidation.value && Array.isArray(lastXsdValidation.value.checklist) && lastXsdValidation.value.checklist.length
+                ? h('div', { style: 'margin-top:16px;border-top:1px solid var(--hair);padding-top:14px' }, [
+                  h('div', { class: 'flex between wrap gap-8 mb-8', style: 'align-items:center' }, [
+                    h('b', { style: 'font-size:13px;color:var(--tx-0)' },
+                      `EU 2023/1773 规则结构体检表（${lastXsdValidation.value.checklist.filter((x) => x.passed || x.ok || x.status === 'PASS').length}/${lastXsdValidation.value.checklist.length} 项通过）`),
+                    h('span', { class: ['hh-badge', lastXsdValidation.value.valid ? 'hh-badge--ok' : 'hh-badge--tamper'] },
+                      lastXsdValidation.value.valid ? '结构完整性预检 PASS（非欧盟官方 XSD 引擎）' : '存在缺失项'),
+                  ]),
+                  h('x-table', {
+                    columns: [
+                      { key: 'ruleId', title: 'RuleID', width: '110px' },
+                      { key: 'category', title: '分类', width: '110px' },
+                      { key: 'field', title: '核验字段', width: '160px' },
+                      { key: 'status', title: '状态', width: '88px' },
+                      { key: 'detail', title: '检查明细' },
+                    ],
+                    rows: lastXsdValidation.value.checklist,
+                    rowKey: (row, idx) => String(row.ruleId || row.id || idx),
+                  }, {
+                    'col-ruleId': ({ row }) => h('span', { class: 'mono tiny' }, row.ruleId || row.id || '—'),
+                    'col-category': ({ row }) => h('span', { class: 'tiny dim' }, row.category || 'Schema'),
+                    'col-field': ({ row }) => h('span', { class: 'mono tiny' }, row.field || row.xpath || '—'),
+                    'col-status': ({ row }) => {
+                      const pass = row.passed !== undefined ? !!row.passed : (row.ok !== undefined ? !!row.ok : row.status === 'PASS');
+                      return h('span', { class: ['hh-badge', pass ? 'hh-badge--ok' : 'hh-badge--tamper'] }, pass ? 'PASS' : 'FAIL');
+                    },
+                    'col-detail': ({ row }) => h('span', { class: 'tiny' }, row.detail || row.message || row.value || '—'),
+                  }),
                 ]) : null,
             ]),
           });

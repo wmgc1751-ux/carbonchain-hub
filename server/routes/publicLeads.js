@@ -66,6 +66,65 @@ function generateLeadId() {
   return `LEAD-${d}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
+/**
+ * V3.3 Top 1：异步无阻塞推送线索至企微 / 飞书 Webhook（3 秒超时，失败仅打 warn，绝不影响留资 200）。
+ */
+function dispatchLeadWebhook(record) {
+  const webhookUrl = String(process.env.LEAD_WEBHOOK_URL || '').trim();
+  if (!webhookUrl || typeof fetch !== 'function') return Promise.resolve({ skipped: true });
+
+  const modeLabel = record.mode === 'PURCHASE' ? '正式采购咨询'
+    : (record.mode === 'DEMO' ? '产品演示预约' : '模式A免费试跑');
+  const summaryLines = [
+    `[瀚海碳链通 · 新B2B留资] ${record.leadId}`,
+    `企业：${record.companyName}${record.industry ? `（${record.industry}）` : ''}`,
+    `联系人：${record.contactName} / ${record.phone}${record.email ? ` / ${record.email}` : ''}`,
+    `意向SKU：${record.skuName} (${record.skuCode}) × ${record.quantity}${record.estimatedPriceText ? ` | ${record.estimatedPriceText}` : ''}`,
+    `意向类型：${modeLabel}`,
+    record.note ? `备注：${record.note}` : null,
+  ].filter(Boolean);
+  const plainText = summaryLines.join('\n');
+  const mdText = [
+    `### 瀚海碳链通 · 新 B2B 留资（${record.leadId}）`,
+    `> **企业**：${record.companyName}${record.industry ? `（${record.industry}）` : ''}`,
+    `> **联系人**：${record.contactName}（${record.phone}${record.email ? ` / ${record.email}` : ''}）`,
+    `> **意向 SKU**：${record.skuName} \`${record.skuCode}\` × ${record.quantity}${record.estimatedPriceText ? `（${record.estimatedPriceText}）` : ''}`,
+    `> **类型**：${modeLabel}`,
+    record.note ? `> **备注**：${record.note}` : null,
+  ].filter(Boolean).join('\n');
+
+  const lowerUrl = webhookUrl.toLowerCase();
+  let body;
+  if (lowerUrl.includes('feishu.cn') || lowerUrl.includes('larksuite.com')) {
+    body = { msg_type: 'text', content: { text: plainText } };
+  } else if (lowerUrl.includes('qyapi.weixin.qq.com') || lowerUrl.includes('wechat')) {
+    body = { msgtype: 'markdown', markdown: { content: mdText } };
+  } else {
+    body = { msgtype: 'markdown', markdown: { content: mdText }, msg_type: 'text', content: { text: plainText } };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  if (timer.unref) timer.unref();
+
+  return fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: controller.signal,
+  })
+    .then((res) => {
+      clearTimeout(timer);
+      if (!res.ok) console.warn(`[publicLeads] webhook HTTP ${res.status} (${record.leadId})`);
+      return { ok: res.ok, status: res.status };
+    })
+    .catch((err) => {
+      clearTimeout(timer);
+      console.warn(`[publicLeads] webhook dispatch failed (${record.leadId}):`, err && err.message ? err.message : err);
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    });
+}
+
 async function createLead(b = {}) {
   const companyName = String(b.companyName || '').trim().slice(0, 160);
   const contactName = String(b.contactName || '').trim().slice(0, 80);
@@ -124,6 +183,9 @@ async function createLead(b = {}) {
     memLeads.unshift(record);
   }
 
+  /* 异步无阻塞推送企微/飞书 Webhook，不阻塞 200 返回 */
+  dispatchLeadWebhook(record);
+
   return record;
 }
 
@@ -156,4 +218,5 @@ router.get('/leads', authRequired, requireRole('ADMIN', 'REGULATOR'), wrap(async
 }));
 
 router.createLead = createLead;
+router.dispatchLeadWebhook = dispatchLeadWebhook;
 module.exports = router;

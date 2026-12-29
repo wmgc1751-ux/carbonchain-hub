@@ -34,6 +34,8 @@
  */
 'use strict';
 
+const os = require('os');
+const dgram = require('dgram');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 
@@ -112,7 +114,9 @@ function append(o = {}) {
     const payload = rowToPayload(rows[0]);
     const h = entryHash(prevHash, payload);
     await conn.query('UPDATE audit_log SET entry_hash = ? WHERE id = ?', [h, id]);
-    return { id, prevHash, entryHash: h, payload };
+    const out = { id, prevHash, entryHash: h, payload };
+    dispatchSyslogTarget({ ...payload, prevHash, entryHash: h });
+    return out;
   }));
 }
 
@@ -304,7 +308,182 @@ async function entry(id) {
   };
 }
 
+/* ==================================================================
+ * V3.3 Top 6 · RFC 5424 Syslog 格式化 + SIEM 异步推送与 JSONL/Syslog 导出
+ * ================================================================== */
+
+function escapeSdParam(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\]/g, '\\]')
+    .replace(/[\r\n]/g, ' ');
+}
+
+function sanitizeMsg(v) {
+  return String(v === null || v === undefined ? '' : v).replace(/[\r\n]+/g, ' ').trim();
+}
+
+/**
+ * 纯 JS RFC 5424 Syslog 格式化（零外部依赖）。
+ * 格式：<PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID MSGID [SD-ID k="v" ...] MSG
+ * Facility=13 (log audit)，Severity=6 (Informational) 或非 SUCCESS 时 4 (Warning)。
+ */
+function formatAuditSyslogLine(entry = {}) {
+  const facility = 13; // log audit
+  const resStr = String(entry.result || 'SUCCESS').toUpperCase();
+  const severity = (resStr === 'FAIL' || resStr === 'ERROR' || resStr === 'DENIED') ? 4 : 6;
+  const pri = facility * 8 + severity;
+
+  let ts;
+  const rawTs = entry.createdAt || entry.created_at_s || entry.created_at || entry.timestamp;
+  if (rawTs) {
+    const parsed = new Date(String(rawTs).includes('T') ? rawTs : String(rawTs).replace(' ', 'T') + 'Z');
+    ts = Number.isFinite(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+  } else {
+    ts = new Date().toISOString();
+  }
+
+  const hostname = (os.hostname() || 'carbonchain-hub').replace(/\s+/g, '-').slice(0, 64);
+  const appName = 'carbonchain-hub';
+  const procId = String(process.pid || '-');
+  const msgId = `AUDIT-${entry.id !== undefined && entry.id !== null ? entry.id : 0}`;
+
+  const sdPairs = [
+    `id="${escapeSdParam(entry.id ?? '')}"`,
+    `user="${escapeSdParam(entry.username || 'anonymous')}"`,
+    `role="${escapeSdParam(entry.role || '-')}"`,
+    `module="${escapeSdParam(entry.module || 'system')}"`,
+    `action="${escapeSdParam(entry.action || '-')}"`,
+    `result="${escapeSdParam(resStr)}"`,
+    `ip="${escapeSdParam(entry.ip || '-')}"`,
+    `hash="${escapeSdParam(entry.entryHash || entry.entry_hash || '')}"`,
+  ];
+  const structuredData = `[audit@53246 ${sdPairs.join(' ')}]`;
+
+  const msgParts = [
+    sanitizeMsg(entry.module || 'system'),
+    sanitizeMsg(entry.action || '-'),
+    entry.target ? `target=${sanitizeMsg(entry.target)}` : null,
+    entry.detail ? sanitizeMsg(entry.detail) : null,
+  ].filter(Boolean);
+  const msg = msgParts.join(' | ');
+
+  return `<${pri}>1 ${ts} ${hostname} ${appName} ${procId} ${msgId} ${structuredData} ${msg}`;
+}
+
+/**
+ * 可选 SYSLOG_TARGET 异步推送钩子（支持 udp://host:port 与 http(s)://...；未配置静默跳过）。
+ */
+function dispatchSyslogTarget(entry) {
+  const target = String(process.env.SYSLOG_TARGET || '').trim();
+  if (!target) return Promise.resolve({ skipped: true });
+  const line = formatAuditSyslogLine(entry);
+
+  if (/^udp:\/\//i.test(target)) {
+    return new Promise((resolve) => {
+      try {
+        const u = new URL(target);
+        const host = u.hostname;
+        const port = Number(u.port) || 514;
+        const sock = dgram.createSocket('udp4');
+        const buf = Buffer.from(line, 'utf8');
+        sock.send(buf, port, host, (err) => {
+          sock.close();
+          if (err) console.warn('[auditChain] syslog UDP dispatch failed:', err.message);
+          resolve({ ok: !err, protocol: 'udp' });
+        });
+      } catch (e) {
+        console.warn('[auditChain] invalid SYSLOG_TARGET:', e.message);
+        resolve({ ok: false, error: e.message });
+      }
+    });
+  }
+
+  if (/^https?:\/\//i.test(target) && typeof fetch === 'function') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    if (timer.unref) timer.unref();
+    return fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: line,
+      signal: controller.signal,
+    })
+      .then((res) => { clearTimeout(timer); return { ok: res.ok, status: res.status, protocol: 'http' }; })
+      .catch((err) => {
+        clearTimeout(timer);
+        console.warn('[auditChain] syslog HTTP dispatch failed:', err && err.message ? err.message : err);
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+      });
+  }
+
+  return Promise.resolve({ skipped: true });
+}
+
+/**
+ * 导出标准 SIEM 审计日志流（支持 format='jsonl' | 'syslog'）。
+ */
+async function exportAuditLogs(opts = {}) {
+  const format = String(opts.format || 'jsonl').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(1000, Number(opts.limit) || 200));
+  let rows = [];
+  if (Array.isArray(opts.entries)) {
+    rows = opts.entries.slice(0, limit);
+  } else {
+    try {
+      const dbRows = await db.query(
+        `SELECT ${SELECT_COLS} FROM audit_log ORDER BY id DESC LIMIT ?`,
+        [limit]
+      );
+      rows = (dbRows || []).map((r) => ({
+        ...rowToPayload(r),
+        prevHash: r.prev_hash || null,
+        entryHash: r.entry_hash || null,
+      }));
+    } catch (e) {
+      rows = [];
+    }
+  }
+
+  if (format === 'syslog') {
+    const lines = rows.map((r) => formatAuditSyslogLine(r));
+    return {
+      format: 'syslog',
+      standard: 'RFC 5424 Syslog',
+      contentType: 'text/plain; charset=utf-8',
+      fileName: 'carbonchain-audit-rfc5424.log',
+      count: lines.length,
+      content: lines.join('\n') + (lines.length ? '\n' : ''),
+    };
+  }
+
+  const lines = rows.map((r) => JSON.stringify({
+    id: r.id,
+    timestamp: r.createdAt || r.timestamp || null,
+    username: r.username,
+    role: r.role,
+    module: r.module,
+    action: r.action,
+    target: r.target,
+    detail: r.detail,
+    ip: r.ip,
+    result: r.result,
+    prevHash: r.prevHash || null,
+    entryHash: r.entryHash || null,
+  }));
+  return {
+    format: 'jsonl',
+    standard: 'NDJSON / JSONL SIEM Stream',
+    contentType: 'application/x-ndjson; charset=utf-8',
+    fileName: 'carbonchain-audit.jsonl',
+    count: lines.length,
+    content: lines.join('\n') + (lines.length ? '\n' : ''),
+  };
+}
+
 module.exports = {
   HASH_FIELDS, entryHash, rowToPayload,
   append, seal, verify, stats, entry,
+  formatAuditSyslogLine, dispatchSyslogTarget, exportAuditLogs,
 };

@@ -51,10 +51,13 @@ async function ensureSchema() {
         INDEX idx_vsb_ent (ent_id, year)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
-    /* 兼容旧表：幂等补充 verifier_key 列 */
-    await db.query(
-      'ALTER TABLE verifier_sandbox_token ADD COLUMN verifier_key VARCHAR(64) NULL AFTER access_code'
-    ).catch(() => {});
+    /* 兼容旧表：幂等补充 verifier_key 与核查员 SM2 公钥认领列（V3.3 Top 3） */
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN verifier_key VARCHAR(64) NULL AFTER access_code').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN claimed_verifier_name VARCHAR(80) NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN accreditation_no VARCHAR(80) NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN verifier_pub_key VARCHAR(256) NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN claim_receipt VARCHAR(64) NULL').catch(() => {});
+    await db.query('ALTER TABLE verifier_sandbox_token ADD COLUMN claimed_at DATETIME NULL').catch(() => {});
     await db.query(`
       CREATE TABLE IF NOT EXISTS verifier_sandbox_finding (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -93,16 +96,28 @@ function generateVerifierKey() {
   return `VK-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
 }
 
+function generateClaimReceipt() {
+  return `CLM-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+}
+
+function safeTimingEqual(a, b) {
+  const s1 = String(a || '').trim();
+  const s2 = String(b || '').trim();
+  if (!s1 || !s2) return false;
+  const b1 = Buffer.from(s1, 'utf8');
+  const b2 = Buffer.from(s2, 'utf8');
+  return b1.length === b2.length && crypto.timingSafeEqual(b1, b2);
+}
+
 function assertVerifierKey(tok, providedKey) {
-  const expected = String((tok && tok.verifierKey) || '').trim();
   const got = String(providedKey || '').trim();
-  if (!expected || !got) {
-    throw makeErr('缺少核查员专属密钥 verifierKey，禁止未授权创建或关闭核查发现项（严禁企业自关 CAR）', 403);
+  if (!got) {
+    throw makeErr('缺少核查员专属密钥 verifierKey 或认领凭据 claimReceipt，禁止未授权创建或关闭核查发现项（严禁企业自关 CAR）', 403);
   }
-  const bExp = Buffer.from(expected, 'utf8');
-  const bGot = Buffer.from(got, 'utf8');
-  if (bExp.length !== bGot.length || !crypto.timingSafeEqual(bExp, bGot)) {
-    throw makeErr('核查员专属密钥 verifierKey 不匹配，拒绝操作（403）', 403);
+  const matchOriginal = safeTimingEqual(tok && tok.verifierKey, got);
+  const matchClaim = safeTimingEqual(tok && tok.claimReceipt, got);
+  if (!matchOriginal && !matchClaim) {
+    throw makeErr('核查员专属密钥 verifierKey / claimReceipt 不匹配，拒绝操作（403）', 403);
   }
 }
 
@@ -185,6 +200,11 @@ async function loadToken(rawCode) {
         tok = {
           code: row.access_code,
           verifierKey: row.verifier_key || null,
+          claimedVerifierName: row.claimed_verifier_name || null,
+          accreditationNo: row.accreditation_no || null,
+          verifierPubKey: row.verifier_pub_key || null,
+          claimReceipt: row.claim_receipt || null,
+          claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null,
           entId: Number(row.ent_id),
           batchNo: row.batch_no,
           year: Number(row.year),
@@ -344,6 +364,11 @@ async function getDossier(rawCode) {
       batchNo: tok.batchNo,
       expiresAt: tok.expiresAt,
       note: tok.note,
+      claimed: !!tok.claimedAt,
+      claimedVerifierName: tok.claimedVerifierName || null,
+      accreditationNo: tok.accreditationNo || null,
+      verifierPubKey: tok.verifierPubKey || null,
+      claimedAt: tok.claimedAt || null,
     },
     enterprise,
     materiality: {
@@ -613,13 +638,10 @@ async function verifyVerifierKey(rawCode, verifierKey) {
     }
   }
 
-  /* 兼容仅传 verifierKey（未传 code）的调用场景：常时间比对内存态，再查数据库 */
-  const bGot = Buffer.from(key, 'utf8');
+  /* 兼容仅传 verifierKey / claimReceipt（未传 code）的调用场景：常时间比对内存态，再查数据库 */
   for (const tok of memTokens.values()) {
     if (tok.status !== 'ACTIVE' || Date.now() > Date.parse(tok.expiresAt)) continue;
-    const exp = String(tok.verifierKey || '');
-    const bExp = Buffer.from(exp, 'utf8');
-    if (bExp.length === bGot.length && crypto.timingSafeEqual(bExp, bGot)) {
+    if (safeTimingEqual(tok.verifierKey, key) || safeTimingEqual(tok.claimReceipt, key)) {
       return {
         valid: true,
         status: 200,
@@ -634,16 +656,15 @@ async function verifyVerifierKey(rawCode, verifierKey) {
   if (await ensureSchema()) {
     try {
       const row = await db.one(
-        "SELECT access_code, verifier_key, ent_id, verifier_org, status, expires_at FROM verifier_sandbox_token WHERE verifier_key = ? AND status = 'ACTIVE' LIMIT 1",
-        [key]
+        "SELECT access_code, verifier_key, claim_receipt, ent_id, verifier_org, status, expires_at FROM verifier_sandbox_token WHERE (verifier_key = ? OR claim_receipt = ?) AND status = 'ACTIVE' LIMIT 1",
+        [key, key]
       );
       if (row) {
         const expMs = new Date(row.expires_at).getTime();
         if (Date.now() > expMs) {
           return { valid: false, status: 410, reason: '该核查员密钥已过期' };
         }
-        const bExp = Buffer.from(String(row.verifier_key || ''), 'utf8');
-        if (bExp.length === bGot.length && crypto.timingSafeEqual(bExp, bGot)) {
+        if (safeTimingEqual(row.verifier_key, key) || safeTimingEqual(row.claim_receipt, key)) {
           return {
             valid: true,
             status: 200,
@@ -659,6 +680,109 @@ async function verifyVerifierKey(rawCode, verifierKey) {
   return { valid: false, status: 403, reason: '核查员专属密钥 verifierKey 无效或已过期' };
 }
 
+/**
+ * V3.3 Top 3：核查员自持 SM2 公钥免登录认领核查邀请码（防他人覆盖，返回独立 claimReceipt）。
+ */
+async function claimToken(rawCode, p = {}) {
+  const tok = await loadToken(rawCode);
+  const verifierName = String(p.verifierName || '').trim().slice(0, 80);
+  if (!verifierName) throw makeErr('verifierName（核查员姓名）必填', 400);
+  const verifierPubKey = String(p.verifierPubKey || '').trim().slice(0, 256);
+  if (verifierPubKey.length < 32) {
+    throw makeErr('verifierPubKey（核查员自持 SM2 公钥）长度不足或格式非法（至少 32 字符）', 400);
+  }
+  const accreditationNo = p.accreditationNo ? String(p.accreditationNo).trim().slice(0, 80) : null;
+
+  /* 防覆盖红线：已认领的邀请码绝不允许他人用不同公钥覆盖 */
+  if (tok.claimedAt && tok.verifierPubKey) {
+    if (!safeTimingEqual(tok.verifierPubKey, verifierPubKey)) {
+      throw makeErr('该核查邀请码已被其他核查员认领绑定，禁止覆盖（409）', 409);
+    }
+    return {
+      claimed: true,
+      alreadyClaimed: true,
+      code: tok.code,
+      verifierName: tok.claimedVerifierName,
+      accreditationNo: tok.accreditationNo,
+      verifierPubKey: tok.verifierPubKey,
+      claimReceipt: tok.claimReceipt,
+      claimedAt: tok.claimedAt,
+    };
+  }
+
+  const claimReceipt = generateClaimReceipt();
+  const claimedAt = new Date().toISOString();
+
+  tok.claimedVerifierName = verifierName;
+  tok.accreditationNo = accreditationNo;
+  tok.verifierPubKey = verifierPubKey;
+  tok.claimReceipt = claimReceipt;
+  tok.claimedAt = claimedAt;
+
+  if (memTokens.has(tok.code)) {
+    memTokens.set(tok.code, tok);
+  }
+  if (await ensureSchema()) {
+    try {
+      await db.query(
+        `UPDATE verifier_sandbox_token
+            SET claimed_verifier_name = ?, accreditation_no = ?, verifier_pub_key = ?,
+                claim_receipt = ?, claimed_at = NOW()
+          WHERE access_code = ? AND claimed_at IS NULL`,
+        [verifierName, accreditationNo, verifierPubKey, claimReceipt, tok.code]
+      );
+    } catch (e) { /* ignore fallback */ }
+  }
+
+  return {
+    claimed: true,
+    code: tok.code,
+    verifierName,
+    accreditationNo,
+    verifierPubKey,
+    claimReceipt,
+    claimedAt,
+    note: '核查邀请码已与核查员自持 SM2 公钥绑定，后续可通过 claimReceipt 独立操作 CAR/CL 发现项与销项。',
+  };
+}
+
+/**
+ * V3.3 Top 3：一键导出 ISO 14064-3 CAR 核查底稿（结构化 JSON + SHA-256 完整性指纹）。
+ */
+async function exportCarDossier(rawCode) {
+  const dossier = await getDossier(rawCode);
+  const exportedAt = new Date().toISOString();
+  const payload = {
+    exportStandard: 'ISO 14064-3:2019 Verification CAR/CL Dossier (CarbonChain Hub v3.3)',
+    exportedAt,
+    accessCode: dossier.token.code,
+    claimInfo: {
+      claimed: !!dossier.token.claimed,
+      verifierName: dossier.token.claimedVerifierName,
+      verifierOrg: dossier.token.verifierOrg,
+      accreditationNo: dossier.token.accreditationNo,
+      verifierPubKey: dossier.token.verifierPubKey,
+      claimedAt: dossier.token.claimedAt,
+    },
+    enterprise: dossier.enterprise,
+    materiality: dossier.materiality,
+    batch: dossier.batch,
+    sources: dossier.sources,
+    uncertaintySnapshot: dossier.uncertaintySnapshot,
+    findingsSummary: dossier.findingsSummary,
+    findings: dossier.findings,
+    complianceNote: dossier.complianceNote,
+  };
+  const jsonText = JSON.stringify(payload, null, 2);
+  const dossierSha256 = crypto.createHash('sha256').update(Buffer.from(jsonText, 'utf8')).digest('hex');
+  return {
+    fileName: `ISO14064-3-CAR-Dossier-${dossier.token.code}.json`,
+    contentType: 'application/json; charset=utf-8',
+    dossierSha256,
+    dossier: { ...payload, dossierSha256 },
+  };
+}
+
 module.exports = {
   MATERIALITY_THRESHOLD_PCT,
   createToken,
@@ -666,4 +790,6 @@ module.exports = {
   submitOrCloseFinding,
   remediateFinding,
   verifyVerifierKey,
+  claimToken,
+  exportCarDossier,
 };

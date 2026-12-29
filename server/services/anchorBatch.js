@@ -32,6 +32,7 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const db = require('../db');
 const cu = require('../blockchain/crypto-utils');
 const anchorSvc = require('./anchor');
@@ -43,28 +44,116 @@ const ANCHOR_ALGO = 'SHA256-MERKLE-1';
 const DEFAULT_LIMIT = 500;
 
 /* ==================================================================
- * 零、可插拔外部中立根哈希见证适配器（HP-V3.2-01）
+ * 零、可插拔外部中立根哈希见证适配器 + RFC 3161 ASN.1 DER 构造（HP-V3.2-01 / V3.3-W2）
  * ------------------------------------------------------------------
- * 仅向外部中立 TSA / 公证网关推送 32 字节 Merkle Root 与公开批次元数据，
- * 绝不外发任何企业业务明文；未配置 EXTERNAL_WITNESS_TSA_URL 时诚实标注
- * witnessMode: 'local-only'，绝不伪造外部时间戳回执。
+ * 仅向外部中立 TSA / 公证网关推送 32 字节 Merkle Root，绝不外发任何企业业务明文；
+ * 未配置 EXTERNAL_WITNESS_TSA_URL 时诚实标注 witnessMode: 'local-only'。
  * ================================================================== */
+
+const witnessReceiptCache = new Map();
+let witnessColumnChecked = false;
+
+function derLength(len) {
+  if (len < 0x80) return Buffer.from([len]);
+  if (len < 0x100) return Buffer.from([0x81, len]);
+  return Buffer.from([0x82, (len >> 8) & 0xff, len & 0xff]);
+}
+
+function derWrap(tag, content) {
+  const body = Buffer.isBuffer(content) ? content : Buffer.concat(content);
+  return Buffer.concat([Buffer.from([tag]), derLength(body.length), body]);
+}
+
+function derPositiveInt(buf) {
+  let b = buf;
+  while (b.length > 1 && b[0] === 0x00) b = b.subarray(1);
+  if (b[0] & 0x80) b = Buffer.concat([Buffer.from([0x00]), b]);
+  return derWrap(0x02, b);
+}
+
+/**
+ * 纯 JS 零依赖构造标准 RFC 3161 TimeStampReq（ASN.1 DER，SHA-256 MessageImprint，certReq=true）。
+ *
+ * TimeStampReq ::= SEQUENCE {
+ *   version        INTEGER { v1(1) },
+ *   messageImprint SEQUENCE {
+ *     hashAlgorithm SEQUENCE { OBJECT IDENTIFIER 2.16.840.1.101.3.4.2.1, NULL },
+ *     hashedMessage OCTET STRING (32 bytes)
+ *   },
+ *   nonce          INTEGER OPTIONAL,
+ *   certReq        BOOLEAN DEFAULT FALSE (TRUE = 01 01 FF)
+ * }
+ *
+ * @param {string} merkleRootHex 64 位 SHA-256 十六进制摘要
+ * @param {{nonce?: Buffer}} [opts]
+ * @returns {Buffer} 标准 DER 字节流（Content-Type: application/timestamp-query）
+ */
+function buildRfc3161TimeStampReq(merkleRootHex, opts = {}) {
+  const clean = String(merkleRootHex || '').trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(clean)) {
+    throw new Error('merkleRootHex 必须为 64 位 SHA-256 十六进制摘要');
+  }
+  const digestBuf = Buffer.from(clean, 'hex');
+  // SHA-256 OID: 2.16.840.1.101.3.4.2.1
+  const sha256Oid = Buffer.from([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]);
+  const asnNull = Buffer.from([0x05, 0x00]);
+  const algId = derWrap(0x30, [sha256Oid, asnNull]);
+  const hashedMsg = derWrap(0x04, digestBuf);
+  const msgImprint = derWrap(0x30, [algId, hashedMsg]);
+
+  const version = Buffer.from([0x02, 0x01, 0x01]); // v1(1)
+  const nonceBytes = Buffer.isBuffer(opts.nonce) && opts.nonce.length > 0
+    ? opts.nonce
+    : crypto.randomBytes(8);
+  const nonceField = derPositiveInt(nonceBytes);
+  const certReqTrue = Buffer.from([0x01, 0x01, 0xff]); // BOOLEAN TRUE
+
+  return derWrap(0x30, [version, msgImprint, nonceField, certReqTrue]);
+}
 
 function getExternalWitnessConfig() {
   const url = String(process.env.EXTERNAL_WITNESS_TSA_URL || '').trim();
   const token = String(process.env.EXTERNAL_WITNESS_TSA_TOKEN || '').trim();
+  const mode = String(process.env.EXTERNAL_WITNESS_MODE || 'rfc3161').trim().toLowerCase();
   const timeoutMs = Math.min(Math.max(Number(process.env.EXTERNAL_WITNESS_TIMEOUT_MS) || 5000, 1000), 30000);
   return {
     configured: Boolean(url),
     url: url || null,
     token: token || null,
+    protocolMode: mode === 'json' ? 'json' : 'rfc3161',
     timeoutMs,
-    witnessMode: url ? 'external-tsa' : 'local-only',
+    witnessMode: url ? (mode === 'json' ? 'external-json-witness' : 'external-rfc3161-tsa') : 'local-only',
   };
+}
+
+/** 优雅持久化 TSA 见证回执（先入内存缓存，再尝试安全落库，绝不崩溃） */
+async function persistWitnessReceipt(batchNo, witnessRecord) {
+  if (batchNo) {
+    witnessReceiptCache.set(String(batchNo), witnessRecord);
+  }
+  try {
+    if (!witnessColumnChecked) {
+      witnessColumnChecked = true;
+      await db.query('ALTER TABLE anchor_batch ADD COLUMN witness_json TEXT NULL').catch(() => {});
+    }
+    if (batchNo) {
+      await db.query(
+        'UPDATE anchor_batch SET witness_json = ? WHERE batch_no = ?',
+        [JSON.stringify(witnessRecord), String(batchNo)]
+      );
+    }
+  } catch {
+    // 无库或列权限受限时优雅回退内存缓存，绝不阻塞主链
+  }
+}
+
+function getWitnessReceipt(batchNo) {
+  return witnessReceiptCache.get(String(batchNo)) || null;
 }
 
 /**
  * 异步向外部中立见证网关推送 32B Merkle Root 获取第三方时间戳回执。
+ * 默认按标准 RFC 3161 发送 application/timestamp-query DER 请求并计算 tsaReceiptSha256；
  * 失败时绝不阻塞本地联盟链锚定，如实返回降级状态。
  *
  * @param {{batchNo:string, merkleRoot:string, algo?:string, leafCount?:number, anchorBlockIndex?:number}} payload
@@ -72,66 +161,122 @@ function getExternalWitnessConfig() {
 async function publishExternalWitness(payload) {
   const cfg = getExternalWitnessConfig();
   if (!cfg.configured) {
-    return {
+    const localRec = {
       witnessMode: 'local-only',
       configured: false,
       status: 'SKIPPED_LOCAL_ONLY',
       merkleRoot: payload.merkleRoot,
+      tsaReceiptSha256: null,
       receipt: null,
-      note: '未配置 EXTERNAL_WITNESS_TSA_URL，当前仅完成本地联盟链 L3 锚定（配置后可自动推送 32B Merkle Root 至外部中立 TSA）',
+      note: '未配置 EXTERNAL_WITNESS_TSA_URL，当前仅完成本地联盟链 L3 锚定（配置后可自动发送 RFC 3161 application/timestamp-query 获取第三方中立时间戳回执）',
     };
+    await persistWitnessReceipt(payload.batchNo, localRec);
+    return localRec;
   }
-  const reqBody = {
-    protocol: 'carbonchain-hub/external-witness/v1',
-    batchNo: payload.batchNo,
-    merkleRoot: payload.merkleRoot,
-    algo: payload.algo || ANCHOR_ALGO,
-    leafCount: Number(payload.leafCount || 0),
-    anchorBlockIndex: payload.anchorBlockIndex ?? null,
-    submittedAt: new Date().toISOString(),
-  };
+
+  let result;
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
-    const resp = await fetch(cfg.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(reqBody),
-      signal: AbortSignal.timeout(cfg.timeoutMs),
-    });
-    const text = await resp.text();
-    let parsed = null;
-    try { parsed = JSON.parse(text); } catch { parsed = { raw: text.slice(0, 512) }; }
-    if (!resp.ok) {
-      return {
-        witnessMode: 'external-tsa-fallback',
-        configured: true,
-        status: 'HTTP_ERROR',
-        httpStatus: resp.status,
-        merkleRoot: payload.merkleRoot,
-        receipt: parsed,
-        note: '本地联盟链锚定已成功，外部中立 TSA 返回非 2xx，待异步重试',
+    if (cfg.protocolMode === 'rfc3161') {
+      const derReq = buildRfc3161TimeStampReq(payload.merkleRoot);
+      const headers = {
+        'Content-Type': 'application/timestamp-query',
+        Accept: 'application/timestamp-reply',
       };
+      if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+      const resp = await fetch(cfg.url, {
+        method: 'POST',
+        headers,
+        body: derReq,
+        signal: AbortSignal.timeout(cfg.timeoutMs),
+      });
+      const respBuf = Buffer.from(await resp.arrayBuffer());
+      const tsaReceiptSha256 = crypto.createHash('sha256').update(respBuf).digest('hex');
+      const isDerSeq = respBuf.length >= 2 && respBuf[0] === 0x30;
+      if (!resp.ok || !isDerSeq) {
+        result = {
+          witnessMode: 'external-tsa-fallback',
+          configured: true,
+          protocol: 'RFC3161',
+          status: resp.ok ? 'INVALID_DER_REPLY' : 'HTTP_ERROR',
+          httpStatus: resp.status,
+          merkleRoot: payload.merkleRoot,
+          tsaReceiptSha256,
+          receiptBytes: respBuf.length,
+          note: '本地联盟链锚定已成功，外部 RFC 3161 TSA 返回非标准 DER 或非 2xx，待异步重试',
+        };
+      } else {
+        result = {
+          witnessMode: 'external-rfc3161-tsa',
+          configured: true,
+          protocol: 'RFC3161',
+          status: 'WITNESSED',
+          merkleRoot: payload.merkleRoot,
+          tsaReceiptSha256,
+          receiptBytes: respBuf.length,
+          receiptBase64: respBuf.toString('base64'),
+          witnessedAt: new Date().toISOString(),
+        };
+      }
+    } else {
+      const reqBody = {
+        protocol: 'carbonchain-hub/external-witness/v1',
+        batchNo: payload.batchNo,
+        merkleRoot: payload.merkleRoot,
+        algo: payload.algo || ANCHOR_ALGO,
+        leafCount: Number(payload.leafCount || 0),
+        anchorBlockIndex: payload.anchorBlockIndex ?? null,
+        submittedAt: new Date().toISOString(),
+      };
+      const headers = { 'Content-Type': 'application/json' };
+      if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+      const resp = await fetch(cfg.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(reqBody),
+        signal: AbortSignal.timeout(cfg.timeoutMs),
+      });
+      const text = await resp.text();
+      const tsaReceiptSha256 = crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+      let parsed = null;
+      try { parsed = JSON.parse(text); } catch { parsed = { raw: text.slice(0, 512) }; }
+      result = resp.ok
+        ? {
+          witnessMode: 'external-json-witness',
+          configured: true,
+          protocol: 'JSON',
+          status: 'WITNESSED',
+          merkleRoot: payload.merkleRoot,
+          tsaReceiptSha256,
+          receipt: parsed,
+          witnessedAt: new Date().toISOString(),
+        }
+        : {
+          witnessMode: 'external-tsa-fallback',
+          configured: true,
+          protocol: 'JSON',
+          status: 'HTTP_ERROR',
+          httpStatus: resp.status,
+          merkleRoot: payload.merkleRoot,
+          tsaReceiptSha256,
+          receipt: parsed,
+          note: '本地联盟链锚定已成功，外部中立网关返回非 2xx，待异步重试',
+        };
     }
-    return {
-      witnessMode: 'external-tsa',
-      configured: true,
-      status: 'WITNESSED',
-      merkleRoot: payload.merkleRoot,
-      receipt: parsed,
-      witnessedAt: new Date().toISOString(),
-    };
   } catch (e) {
-    return {
+    result = {
       witnessMode: 'external-tsa-fallback',
       configured: true,
+      protocol: cfg.protocolMode.toUpperCase(),
       status: 'NETWORK_ERROR',
       merkleRoot: payload.merkleRoot,
+      tsaReceiptSha256: null,
       error: e.message,
       receipt: null,
       note: '本地联盟链锚定已成功，外部中立 TSA 推送超时或不可达，待异步重试',
     };
   }
+  await persistWitnessReceipt(payload.batchNo, result);
+  return result;
 }
 
 /* ==================================================================
@@ -411,8 +556,10 @@ async function stats() {
 
 module.exports = {
   ANCHOR_ALGO,
+  buildRfc3161TimeStampReq,
   getExternalWitnessConfig,
   publishExternalWitness,
+  getWitnessReceipt,
   createBatch,
   listBatches,
   getBatch,

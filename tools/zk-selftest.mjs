@@ -1031,6 +1031,55 @@ async function main() {
     push('⭐ L7⑤ 外部中立见证适配器：未配置 TSA 时诚实标注 witnessMode=local-only',
       localWitness.witnessMode === 'local-only' && localWitness.configured === false && localWitness.receipt === null,
       localWitness.status);
+
+    /* L7⑥ W3C VC 2.0 JSON-LD 壳与零泄漏自检（HP-V3.3-W2-CHAIN Top 4） */
+    const w3cVc = ZK.toW3cVerifiableCredential({
+      ...dppV3.publicPayload,
+      entId: 101,
+      entName: '样本出口钢企',
+      quantityTon: 500.5,
+      proofValid: vrOk.ok,
+      actualRangeProofValid: vrOk.actualRangeProofValid,
+      rangeProofValid: vrOk.rangeProofValid,
+      linkProofValid: vrOk.linkProofValid,
+      chainAnchored: true,
+      chain: { txId: 'b'.repeat(64), blockIndex: 108 },
+      /* 故意传入私密字段，断言白名单映射绝不透传泄漏 */
+      embeddedIntensity: 1.4285,
+      blindActual: dppV3.privateWitness.blindActual,
+      privateWitness: dppV3.privateWitness,
+    });
+    const vcLeaks = findLeaks(w3cVc, [
+      '1.4285',
+      dppV3.privateWitness.actualScaled,
+      dppV3.privateWitness.blindActual,
+      dppV3.privateWitness.blindMargin,
+    ]);
+    push('⭐ L7⑥ W3C VC 2.0 JSON-LD 壳：标准字段合规且 0 明文单耗/盲化因子泄漏',
+      Array.isArray(w3cVc['@context']) && w3cVc['@context'].includes('https://www.w3.org/ns/credentials/v2')
+      && Array.isArray(w3cVc.type) && w3cVc.type.includes('VerifiableCredential') && w3cVc.type.includes('CarbonFootprintPassportCredential')
+      && w3cVc.proof && w3cVc.proof.type === 'Sm2BulletproofsV2Sm3Proof2026'
+      && w3cVc.credentialSubject && w3cVc.credentialSubject.zeroKnowledgeCommitment.commitmentHex === dppV3.publicPayload.commitment
+      && vcLeaks.length === 0,
+      `id=${w3cVc.id}，0 泄漏`);
+
+    /* L7⑦ 标准 RFC 3161 ASN.1 DER TimeStampReq 构造自检（HP-V3.3-W2-CHAIN Top 6） */
+    const testRoot = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const derBuf = anchorBatch.buildRfc3161TimeStampReq(testRoot);
+    const derHex = derBuf.toString('hex');
+    const sha256OidHex = '06096086480165030402010500';
+    let badRootRejected = false;
+    try { anchorBatch.buildRfc3161TimeStampReq('not-a-sha256-hex'); } catch { badRootRejected = true; }
+    push('⭐ L7⑦ RFC 3161 DER TimeStampReq：ASN.1 SEQUENCE/SHA-256 OID/MessageImprint/certReq=TRUE 严格合规',
+      Buffer.isBuffer(derBuf)
+      && derBuf[0] === 0x30
+      && derBuf[1] === derBuf.length - 2
+      && derHex.includes('020101')
+      && derHex.includes(sha256OidHex)
+      && derHex.includes('0420' + testRoot)
+      && derHex.endsWith('0101ff')
+      && badRootRejected === true,
+      `DER ${derBuf.length} 字节，含 SHA-256 OID + 32B MerkleRoot + certReq=TRUE`);
   }
 
   /* ================= 汇总 ================= */

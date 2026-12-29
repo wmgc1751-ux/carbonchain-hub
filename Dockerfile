@@ -24,6 +24,10 @@ COPY db ./db
 COPY tools ./tools
 # tools 内含 evidence-pack / metrics-ledger 等运行期被 require 的模块
 COPY package.json ./
+RUN mkdir -p /app/server/blockchain/.keys && chown -R node:node /app/server/blockchain/.keys
+
+# V3.3 私有化安全基线：禁止以 root 用户运行容器主进程
+USER node
 
 EXPOSE 8300
 # 用 start-prod（幂等结构自检 + 增量迁移），不要用 initdb（会清库重建）

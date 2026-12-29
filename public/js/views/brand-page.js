@@ -247,6 +247,57 @@
       });
       const activeCase = ref(null);
 
+      /* Top 1: 30 秒欧盟 CBAM 税负试算钩子（免登录、零留资即时出数） */
+      const CBAM_HOOK_SECTORS = [
+        { key: 'steel', label: '钢铁（CN 7208 热轧钢卷）', euBench: 1.370, defaultSee: 1.98, defaultActual: 1.48 },
+        { key: 'aluminum', label: '原铝（CN 7601 未锻轧铝）', euBench: 1.464, defaultSee: 6.70, defaultActual: 4.95 },
+        { key: 'cement', label: '水泥（CN 2523 熟料）', euBench: 0.766, defaultSee: 0.88, defaultActual: 0.68 },
+        { key: 'fertilizer', label: '化肥（CN 3102 尿素）', euBench: 1.619, defaultSee: 2.35, defaultActual: 1.72 },
+        { key: 'hydrogen', label: '工业氢（CN 2804）', euBench: 6.840, defaultSee: 10.40, defaultActual: 7.20 },
+      ];
+      const cbamHook = Vue.reactive({
+        sector: 'steel',
+        exportTon: 10000,
+        actualSee: 1.48,
+        euaPriceEur: 75,
+      });
+      const cbamHookCalc = computed(() => {
+        const s = CBAM_HOOK_SECTORS.find((x) => x.key === cbamHook.sector) || CBAM_HOOK_SECTORS[0];
+        const qty = Math.max(0, Number(cbamHook.exportTon) || 0);
+        const actual = Math.max(0, Number(cbamHook.actualSee) || 0);
+        const eua = Math.max(1, Number(cbamHook.euaPriceEur) || 75);
+        /* 2026 EU CBAM 正式征收首年：免费配额保留 97.5%（CBAM 系数 0.975），默认值惩罚加成 +10%（化肥 +1%） */
+        const markup = s.key === 'fertilizer' ? 1.01 : 1.10;
+        const cbamFactor2026 = 0.975;
+        const freeAllocPerTon = s.euBench * cbamFactor2026;
+        const punitiveSee = s.defaultSee * markup;
+        const payableDefault = Math.max(0, punitiveSee - freeAllocPerTon) * qty;
+        const payableActual = Math.max(0, actual - freeAllocPerTon) * qty;
+        const taxDefaultEur = payableDefault * eua;
+        const taxActualEur = payableActual * eua;
+        const savingEur = Math.max(0, taxDefaultEur - taxActualEur);
+        const savingCny = savingEur * 7.85;
+        return {
+          sectorLabel: s.label,
+          punitiveSee,
+          taxDefaultEur,
+          taxActualEur,
+          savingEur,
+          savingCny,
+          markupPct: Math.round((markup - 1) * 100),
+          summaryText: `${s.label} · 年出口 ${qty.toLocaleString('zh-CN')} t · 预估实测 ${actual.toFixed(2)} tCO₂e/t · 2026 预估直省 €${Math.round(savingEur).toLocaleString('zh-CN')}（约 ¥${Math.round(savingCny).toLocaleString('zh-CN')}）`,
+        };
+      });
+      function onHookSectorChange(key) {
+        cbamHook.sector = key;
+        const s = CBAM_HOOK_SECTORS.find((x) => x.key === key);
+        if (s) cbamHook.actualSee = s.defaultActual;
+      }
+      function openTrialWithCbamHook() {
+        leadForm.note = `[30秒CBAM试算带入] ${cbamHookCalc.value.summaryText}`;
+        openLeadDrawer('TRIAL_MODE_A', 'mode-a');
+      }
+
       const selectedSku = computed(() => SKU_CHIPS.find((x) => x.id === selectedSkuId.value) || SKU_CHIPS[1]);
       const estimatedTotalText = computed(() => {
         const sku = selectedSku.value;
@@ -419,6 +470,70 @@
                 ]),
               ]),
               h('div', { class: 'xcel-hero-visual' }, [renderHeroSvg(chainHeight, txCount)]),
+            ]),
+
+            /* ── Top 1: 30 秒欧盟 CBAM 税负试算钩子（免登录、不强制留手机号即时出数） ── */
+            h('section', { style: 'background:#141436;border:1px solid #262648;border-left:4px solid #00af8e;padding:24px 28px;margin-top:36px' }, [
+              h('div', { class: 'flex between wrap gap-12', style: 'align-items:center;margin-bottom:16px' }, [
+                h('div', {}, [
+                  h('div', { style: 'font-family:var(--mono);font-size:12px;color:#00ffb9;letter-spacing:.06em' }, 'FREE 30-SECOND EU CBAM SELF-ASSESSMENT · NO LOGIN REQUIRED'),
+                  h('h2', { style: 'margin:4px 0 0;font-size:22px;color:#ffffff' }, '30 秒欧盟 CBAM 税负试算（2026 正式征收首年）'),
+                ]),
+                h('span', { style: 'font-size:12px;color:#ccccd4' }, '依据 EU 2023/956 2026 基准（97.5% 免费配额）与 +10% 默认值惩罚加成'),
+              ]),
+              h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;align-items:end;margin-bottom:18px' }, [
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '出口行业与 CN 编码'),
+                  h('select', {
+                    class: 'input',
+                    value: cbamHook.sector,
+                    onChange: (e) => onHookSectorChange(e.target.value),
+                  }, CBAM_HOOK_SECTORS.map((s) => h('option', { value: s.key }, s.label))),
+                ]),
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '年对欧出口吨数（t）'),
+                  h('input', {
+                    class: 'input', type: 'number', min: '0', step: '100', value: cbamHook.exportTon,
+                    onInput: (e) => { cbamHook.exportTon = e.target.value; },
+                  }),
+                ]),
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '企业预估实测碳强度（tCO₂e/t）'),
+                  h('input', {
+                    class: 'input', type: 'number', min: '0', step: '0.01', value: cbamHook.actualSee,
+                    onInput: (e) => { cbamHook.actualSee = e.target.value; },
+                  }),
+                ]),
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, 'EUA 碳价参考（EUR/t）'),
+                  h('input', {
+                    class: 'input', type: 'number', min: '1', step: '1', value: cbamHook.euaPriceEur,
+                    onInput: (e) => { cbamHook.euaPriceEur = e.target.value; },
+                  }),
+                ]),
+              ]),
+              h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;background:#0d0d33;border:1px solid #262648;padding:16px 18px;margin-bottom:14px' }, [
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, `欧盟默认值惩罚税负（+${cbamHookCalc.value.markupPct}% 加成后 ${cbamHookCalc.value.punitiveSee.toFixed(2)} tCO₂e/t）`),
+                  h('div', { style: 'font-family:var(--mono);font-size:22px;font-weight:700;color:#fda4af;margin-top:4px' },
+                    `€${Math.round(cbamHookCalc.value.taxDefaultEur).toLocaleString('zh-CN')}`),
+                ]),
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, '企业实测举证预估税负'),
+                  h('div', { style: 'font-family:var(--mono);font-size:22px;font-weight:700;color:#00cccc;margin-top:4px' },
+                    `€${Math.round(cbamHookCalc.value.taxActualEur).toLocaleString('zh-CN')}`),
+                ]),
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, '2026 年度预估直省欧元差额'),
+                  h('div', { style: 'font-family:var(--mono);font-size:24px;font-weight:800;color:#00ffb9;margin-top:4px' },
+                    `€${Math.round(cbamHookCalc.value.savingEur).toLocaleString('zh-CN')}（约 ¥${Math.round(cbamHookCalc.value.savingCny).toLocaleString('zh-CN')}）`),
+                ]),
+              ]),
+              h('div', { class: 'flex between wrap gap-12', style: 'align-items:center' }, [
+                h('span', { style: 'font-size:12px;color:#ccccd4' }, '免责声明：以上为企业自查估算，不替代 ISO 14065 独立核查与欧盟法定清关核定。'),
+                h('button', { class: 'xcel-hero-btn primary', style: 'height:40px;font-size:14px;padding:0 20px', onClick: openTrialWithCbamHook },
+                  '带本次试算参数预约 0 元模式 A 试跑 →'),
+              ]),
             ]),
 
             /* ── Gap #5 下半部分：概览下方独立 border-y 主题 / 行业胶囊区 ── */

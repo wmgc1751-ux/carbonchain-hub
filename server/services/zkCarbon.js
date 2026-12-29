@@ -2309,6 +2309,91 @@ function verifyPrecursorAggregation(agg) {
   }
 }
 
+/**
+ * 将 ZK-DPP 核验视图轻量封装为 W3C Verifiable Credentials 2.0 JSON-LD（HP-V3.3-W2-CHAIN）。
+ * ⚠ 严格白名单字段映射：绝不包含明文单耗、盲化因子或任何私密见证。
+ */
+function toW3cVerifiableCredential(dppView) {
+  if (!dppView || typeof dppView !== 'object') {
+    throw new Error('dppView 不能为空');
+  }
+  const dppId = String(dppView.dppId || dppView.id || 'DPP-UNKNOWN');
+  const commitmentHex = String(dppView.commitment || dppView.commitmentHex || '');
+  const marginCommitmentHex = dppView.marginCommitment ? String(dppView.marginCommitment) : null;
+  const issuerId = dppView.entId
+    ? `did:hanhai:enterprise:${Number(dppView.entId)}`
+    : `did:hanhai:issuer:${C.sm3Hex(String(dppView.entName || dppId)).slice(0, 16)}`;
+  const validFrom = dppView.createdAt
+    ? new Date(dppView.createdAt).toISOString()
+    : (dppView.verifiedAt ? new Date(dppView.verifiedAt).toISOString() : new Date().toISOString());
+  const proofCreated = dppView.verifiedAt ? new Date(dppView.verifiedAt).toISOString() : new Date().toISOString();
+
+  return {
+    '@context': ['https://www.w3.org/ns/credentials/v2'],
+    id: `urn:hanhai:vc:dpp:${dppId}`,
+    type: ['VerifiableCredential', 'CarbonFootprintPassportCredential'],
+    issuer: {
+      id: issuerId,
+      name: dppView.entName ? String(dppView.entName) : 'HANHAI Verified Issuer',
+    },
+    validFrom,
+    credentialSubject: {
+      id: `urn:hanhai:product:${dppView.cnCode || 'UNKNOWN'}:${dppView.batchNo || dppId}`,
+      dppId,
+      cnCode: dppView.cnCode ? String(dppView.cnCode) : null,
+      productName: dppView.productName ? String(dppView.productName) : null,
+      batchNo: dppView.batchNo ? String(dppView.batchNo) : null,
+      period: dppView.period ? String(dppView.period) : null,
+      quantityTon: dppView.quantityTon !== undefined && dppView.quantityTon !== null ? Number(dppView.quantityTon) : null,
+      thresholdIntensityTco2ePerTon: dppView.thresholdIntensity !== undefined && dppView.thresholdIntensity !== null
+        ? Number(dppView.thresholdIntensity)
+        : null,
+      thresholdCompliant: Boolean(dppView.thresholdOk),
+      zeroKnowledgeCommitment: {
+        curve: 'SM2',
+        hashAlgorithm: 'SM3',
+        commitmentHex,
+        marginCommitmentHex,
+      },
+      sourceAttestation: dppView.sourceAttestation
+        ? {
+          sourceType: String(dppView.sourceAttestation.sourceType || ''),
+          docId: String(dppView.sourceAttestation.docId || ''),
+          docSm3Hash: String(dppView.sourceAttestation.docSm3Hash || ''),
+          attestationDigest: dppView.sourceAttestation.attestationDigest || null,
+        }
+        : null,
+      privacyNotice: 'Actual embedded carbon intensity and blinding factors are hidden via Zero-Knowledge Cryptography.',
+    },
+    proof: {
+      type: 'Sm2BulletproofsV2Sm3Proof2026',
+      created: proofCreated,
+      proofPurpose: 'assertionMethod',
+      verificationMethod: `${issuerId}#sm2-key-1`,
+      cryptosuite: 'sm2-pedersen-bulletproofs-v2-ipa-sm3',
+      proofValid: dppView.proofValid !== undefined ? Boolean(dppView.proofValid) : Boolean(dppView.ok),
+      actualRangeProofValid: dppView.actualRangeProofValid !== undefined ? Boolean(dppView.actualRangeProofValid) : null,
+      rangeProofValid: dppView.rangeProofValid !== undefined ? Boolean(dppView.rangeProofValid) : null,
+      linkProofValid: dppView.linkProofValid !== undefined ? Boolean(dppView.linkProofValid) : null,
+      chainAnchor: dppView.chain
+        ? {
+          anchored: Boolean(dppView.chainAnchored),
+          txId: dppView.chain.txId || null,
+          blockIndex: dppView.chain.blockIndex ?? null,
+        }
+        : null,
+      proofDigest: C.hashHex(
+        'carbonchain-hub/w3c-vc-v2/2026',
+        dppId,
+        commitmentHex,
+        String(dppView.cnCode || ''),
+        String(dppView.thresholdIntensity ?? ''),
+        String(Boolean(dppView.thresholdOk)),
+      ),
+    },
+  };
+}
+
 module.exports = {
   PROTOCOL_VERSION, DEFAULT_BITS,
   buildCommitment, verifyCommitment, authorizedDisclose,
@@ -2321,5 +2406,7 @@ module.exports = {
   encryptAuditTrapdoor, decryptAuditTrapdoor,
   buildDppProof, verifyDppProof,
   aggregatePrecursorCommitments, verifyPrecursorAggregation,
+  /* HP-V3.3-W2-CHAIN 新增：W3C VC 2.0 JSON-LD 壳 */
+  toW3cVerifiableCredential,
   selfTest,
 };

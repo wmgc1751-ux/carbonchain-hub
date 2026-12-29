@@ -395,6 +395,7 @@ function parseSheetRowsToItems(sheet, opts = {}) {
   const colNcv = findCol(/热值|发热量|ncv/i);
 
   const items = [];
+  const rowErrors = [];
   const hasStructuredCols = colSource >= 0 && colQty >= 0;
   const SUMMARY_ROW_RE = /(?:小计|合计|总计|累计|汇总|\bsubtotal\b|\bgrand\s*total\b|\btotal\b)/i;
 
@@ -446,9 +447,19 @@ function parseSheetRowsToItems(sheet, opts = {}) {
 
       const srcInfo = detectSourceAndFactor(`${srcCell} ${regionCell} ${unitCell}`, opts);
       const gaps = [];
-      if (!periodStr) gaps.push('缺少合法核算期间(YYYY-MM)');
-      if (!srcInfo) gaps.push(`未识别排放源「${srcCell}」`);
-      if (!Number.isFinite(rawVal) || rawVal <= 0) gaps.push(`活动数据量非法「${qtyRawStr}」`);
+      const rawPreview = nonEmptyCells.join(' | ').slice(0, 120);
+      if (!periodStr) {
+        gaps.push('缺少合法核算期间(YYYY-MM)');
+        rowErrors.push({ sheetName: sheet.name, rowNumber: r + 1, field: 'period', reason: '缺少合法核算期间（期望 YYYY-MM 或 YYYY/MM）', rawPreview });
+      }
+      if (!srcInfo) {
+        gaps.push(`未识别排放源「${srcCell}」`);
+        rowErrors.push({ sheetName: sheet.name, rowNumber: r + 1, field: 'source', reason: `未识别排放源「${srcCell || '空'}」`, rawPreview });
+      }
+      if (!Number.isFinite(rawVal) || rawVal <= 0) {
+        gaps.push(`活动数据量非法「${qtyRawStr}」`);
+        rowErrors.push({ sheetName: sheet.name, rowNumber: r + 1, field: 'quantity', reason: `活动数据量非法或缺失「${qtyRawStr || '空'}」`, rawPreview });
+      }
 
       let norm = { value: null, unit: unitCell || (srcInfo ? srcInfo.targetUnit : '') };
       let estimatedEmissionTco2 = null;
@@ -531,7 +542,33 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     });
   }
 
-  return { headers, items, cleanedWarnings };
+  return { headers, items, cleanedWarnings, rowErrors };
+}
+
+/**
+ * 轻量 CSV 行切分器（兼容双引号包裹与逗号转义），用于检测多行表格型 CSV 批量导入与行级报错定位。
+ */
+function parseCsvToRows(text) {
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
+  return lines.map((line) => {
+    const cols = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur.trim());
+    return cols;
+  });
 }
 
 const SAMPLE_DOCUMENTS = [
@@ -787,6 +824,7 @@ async function parseDocument(p = {}) {
     const sheetsSummary = [];
     const batchItems = [];
     const cleanedWarnings = [];
+    const rowErrors = [];
     for (const sh of rawSheets) {
       const parsed = parseSheetRowsToItems(sh, { factorVersion });
       const selected = (!targetSheetName && !targetSheetIndex)
@@ -799,6 +837,7 @@ async function parseDocument(p = {}) {
         headers: parsed.headers,
         itemCount: parsed.items.length,
         validCount: parsed.items.filter((x) => x.valid).length,
+        invalidCount: parsed.items.filter((x) => !x.valid).length,
         cleanedCount: parsed.cleanedWarnings.length,
         selected,
         previewRows: sh.rows.slice(0, 6),
@@ -806,6 +845,7 @@ async function parseDocument(p = {}) {
       if (selected) {
         for (const it of parsed.items) batchItems.push(it);
         for (const cw of parsed.cleanedWarnings) cleanedWarnings.push(cw);
+        for (const re of (parsed.rowErrors || [])) rowErrors.push(re);
       }
     }
 
@@ -841,6 +881,8 @@ async function parseDocument(p = {}) {
       },
       batchItems,
       cleanedWarnings,
+      rowErrors,
+      invalidRowCount: invalidCount,
       /* 向下兼容单条字段：取首条有效记录填充 */
       period: primary ? primary.period : null,
       sourceType: primary ? primary.sourceType : null,
@@ -926,6 +968,77 @@ async function parseDocument(p = {}) {
     warnings.push('已通过合规 OCR 适配器提取单据文本，请务必进行左右对照人工核对后再确认入账');
   }
 
+  /* 分支 A2：表格型多行 .csv 批量解析与行级报错定位（V3.3 Top 2；键值对样单走下方单据抽取零回归） */
+  const isCsvFile = /\.csv$/i.test(fileName) || String(mimeType).toLowerCase().includes('csv');
+  if (isCsvFile && text.trim()) {
+    const csvRows = parseCsvToRows(text);
+    const firstHeaderJoined = (csvRows[0] || []).join(' ');
+    const isTabularCsv = csvRows.length >= 2
+      && !/^字段\s+数值/.test(firstHeaderJoined)
+      && /(?:排放源|燃料|能源|品种|source|fuel)/i.test(firstHeaderJoined)
+      && /(?:消耗量|用电量|数量|用量|活动数据|quantity|amount)/i.test(firstHeaderJoined);
+    if (isTabularCsv) {
+      const parsedCsv = parseSheetRowsToItems({ name: 'CSV', rows: csvRows }, { factorVersion });
+      const validItems = parsedCsv.items.filter((x) => x.valid);
+      const invalidCount = parsedCsv.items.length - validItems.length;
+      const primary = validItems[0] || parsedCsv.items[0] || null;
+      const totalEstimatedTco2 = Number(
+        validItems.reduce((s, x) => s + (Number(x.estimatedEmissionTco2) || 0), 0).toFixed(4)
+      );
+      return {
+        fileName,
+        fileBytes,
+        sourceSha256,
+        extractorMode: 'csv-tabular-rule',
+        factorVersion,
+        ocrAvailable: getOcrStatus().ocrAvailable,
+        confidence: validItems.length > 0 ? 0.94 : 0.3,
+        isWorkbook: true,
+        sheetCount: 1,
+        sheets: [{
+          index: 1,
+          name: 'CSV',
+          rowCount: csvRows.length,
+          headers: parsedCsv.headers,
+          itemCount: parsedCsv.items.length,
+          validCount: validItems.length,
+          invalidCount,
+          cleanedCount: parsedCsv.cleanedWarnings.length,
+          selected: true,
+          previewRows: csvRows.slice(0, 6),
+        }],
+        batchSummary: {
+          totalRows: parsedCsv.items.length,
+          validRows: validItems.length,
+          invalidRows: invalidCount,
+          totalEstimatedEmissionTco2: totalEstimatedTco2,
+        },
+        batchItems: parsedCsv.items,
+        cleanedWarnings: parsedCsv.cleanedWarnings,
+        rowErrors: parsedCsv.rowErrors,
+        invalidRowCount: invalidCount,
+        period: primary ? primary.period : null,
+        sourceType: primary ? primary.sourceType : null,
+        code: primary ? primary.code : null,
+        factorName: primary ? primary.factorName : null,
+        activityValue: primary ? primary.activityValue : null,
+        unit: primary ? primary.unit : null,
+        normalizedValue: primary ? primary.normalizedValue : null,
+        normalizedUnit: primary ? primary.normalizedUnit : null,
+        qualityTier: validItems.length > 0 ? 'Q2' : 'Q3',
+        estimatedEmissionTco2: totalEstimatedTco2 || (primary ? primary.estimatedEmissionTco2 : null),
+        formula: primary ? primary.formula : null,
+        factorSource: primary ? primary.factorSource : null,
+        voucherNo: primary ? primary.voucherNo : null,
+        labReportNo: primary ? primary.labReportNo : null,
+        measuredNcv: primary ? primary.measuredNcv : null,
+        evidenceSnippets: [`[CSV] 表头: ${parsedCsv.headers.join(' / ')} (${validItems.length}/${parsedCsv.items.length} 有效)`],
+        gaps: invalidCount > 0 ? [`共 ${invalidCount} 行存在缺失或非法字段，请查看 rowErrors 行级定位`] : [],
+        warnings: parsedCsv.cleanedWarnings,
+      };
+    }
+  }
+
   const periodInfo = parsePeriod(text);
   const srcInfo = detectSourceAndFactor(text, { factorVersion });
   const qtyInfo = parseQuantity(text, srcInfo ? srcInfo.targetUnit : null);
@@ -991,6 +1104,8 @@ async function parseDocument(p = {}) {
     labReportNo: meta.labReportNo,
     measuredNcv: meta.measuredNcv,
     evidenceSnippets,
+    rowErrors: [],
+    invalidRowCount: 0,
     gaps,
     warnings,
   };

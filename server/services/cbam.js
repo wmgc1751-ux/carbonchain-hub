@@ -1176,82 +1176,165 @@ function buildZipBuffer(entries) {
 }
 
 /**
- * 校验 CBAM XML 是否满足 EU 2023/1773 必填结构与元素约束（HP-V3-02）。
+ * 校验 CBAM XML 是否满足 EU 2023/1773 必填结构与欧盟 DG TAXUD 核心业务规则（HP-V3.3 Top 4）。
+ * 输出逐项体检表 checklist[]，并保持 isOfficialEuXsdEngine: false 诚实声明。
  */
-function validateCbamXmlSchema(xml) {
+function validateCbamXmlSchema(xml, meta = {}) {
   const s = String(xml || '');
   const errors = [];
-  const checkedFields = [
-    'XMLDeclaration',
-    'CBAMCommunicationReport',
-    'Header.GeneratedAt',
-    'Header.ReportingPeriod',
-    'Header.ComplianceYear',
-    'Header.LegalBasis',
-    'Header.AllocationMode',
-    'Installation.Name',
-    'Installation.CountryCode',
-    'Installation.UNLOCODE',
-    'Goods.CNCode',
-    'Goods.ProductCategory',
-    'Goods.ExportQuantity',
-    'Goods.AnnexIIScopeRule',
-    'Goods.SpecificEmbeddedEmissions.SEE_Direct',
-    'Goods.SpecificEmbeddedEmissions.SEE_Indirect',
-    'Goods.SpecificEmbeddedEmissions.SEE_Total',
-    'Goods.TotalEmissions.TotalEmbeddedEmissions',
-    'CarbonPriceAndCertificates.CBAMFactor',
-    'CarbonPriceAndCertificates.FreeAllocation',
-    'CarbonPriceAndCertificates.PayableEmissions',
-    'CarbonPriceAndCertificates.CertificatesRequired',
-    'CarbonPriceAndCertificates.CarbonPricePaidInOrigin',
-    'CarbonPriceAndCertificates.PaidQuotaShare',
-    'CarbonPriceAndCertificates.EffectiveArt9Deduction',
-    'CarbonPriceAndCertificates.NetPayable',
-  ];
+  const checklist = [];
 
   const mustMatch = [
-    ['XMLDeclaration', /^<\?xml version="1\.0" encoding="UTF-8"\?>/],
-    ['CBAMCommunicationReport', /<CBAMCommunicationReport\b[^>]*xmlns="urn:eu:ec:taxud:cbam:communication:v2"[\s\S]*<\/CBAMCommunicationReport>\s*$/],
-    ['Header.GeneratedAt', /<GeneratedAt>[^<]+<\/GeneratedAt>/],
-    ['Header.ReportingPeriod', /<ReportingPeriod>[^<]+<\/ReportingPeriod>/],
-    ['Header.ComplianceYear', /<ComplianceYear>20\d{2}<\/ComplianceYear>/],
-    ['Header.LegalBasis', /<LegalBasis>[^<]+<\/LegalBasis>/],
-    ['Header.AllocationMode', /<AllocationMode>(PRODUCTION_LINE_PRECURSORS|PLANT_AVERAGE_FALLBACK)<\/AllocationMode>/],
-    ['Installation.Name', /<Installation>[\s\S]*?<Name>[^<]+<\/Name>/],
-    ['Installation.CountryCode', /<CountryCode>[A-Z]{2,4}<\/CountryCode>/],
-    ['Installation.UNLOCODE', /<UNLOCODE>[A-Z0-9]{4,12}<\/UNLOCODE>/],
-    ['Goods.CNCode', /<CNCode>\d{4,8}<\/CNCode>/],
-    ['Goods.ProductCategory', /<ProductCategory>[A-Z0-9_]+<\/ProductCategory>/],
-    ['Goods.ExportQuantity', /<ExportQuantity\b[^>]*>[0-9.]+<\/ExportQuantity>/],
-    ['Goods.AnnexIIScopeRule', /<AnnexIIScopeRule>(SCOPE_1_ONLY|SCOPE_1_AND_2)<\/AnnexIIScopeRule>/],
-    ['Goods.SpecificEmbeddedEmissions.SEE_Direct', /<SEE_Direct\b[^>]*>[0-9.]+<\/SEE_Direct>/],
-    ['Goods.SpecificEmbeddedEmissions.SEE_Indirect', /<SEE_Indirect\b[^>]*>[0-9.]+<\/SEE_Indirect>/],
-    ['Goods.SpecificEmbeddedEmissions.SEE_Total', /<SEE_Total\b[^>]*>[0-9.]+<\/SEE_Total>/],
-    ['Goods.TotalEmissions.TotalEmbeddedEmissions', /<TotalEmbeddedEmissions\b[^>]*>[0-9.]+<\/TotalEmbeddedEmissions>/],
-    ['CarbonPriceAndCertificates.CBAMFactor', /<CBAMFactor>[0-9.]+<\/CBAMFactor>/],
-    ['CarbonPriceAndCertificates.FreeAllocation', /<FreeAllocation\b[^>]*>[0-9.]+<\/FreeAllocation>/],
-    ['CarbonPriceAndCertificates.PayableEmissions', /<PayableEmissions\b[^>]*>[0-9.]+<\/PayableEmissions>/],
-    ['CarbonPriceAndCertificates.CertificatesRequired', /<CertificatesRequired>\d+<\/CertificatesRequired>/],
-    ['CarbonPriceAndCertificates.CarbonPricePaidInOrigin', /<CarbonPricePaidInOrigin\b[^>]*>[0-9.]+<\/CarbonPricePaidInOrigin>/],
-    ['CarbonPriceAndCertificates.PaidQuotaShare', /<PaidQuotaShare>[0-9.]+<\/PaidQuotaShare>/],
-    ['CarbonPriceAndCertificates.EffectiveArt9Deduction', /<EffectiveArt9Deduction\b[^>]*>[0-9.]+<\/EffectiveArt9Deduction>/],
-    ['CarbonPriceAndCertificates.NetPayable', /<NetPayable\b[^>]*>[0-9.]+<\/NetPayable>/],
+    ['EU-XML-01', 'XMLDeclaration', 'HEADER', /^<\?xml version="1\.0" encoding="UTF-8"\?>/, 'XML 1.0 UTF-8 声明头'],
+    ['EU-XML-02', 'CBAMCommunicationReport', 'HEADER', /<CBAMCommunicationReport\b[^>]*xmlns="urn:eu:ec:taxud:cbam:communication:v2"[\s\S]*<\/CBAMCommunicationReport>\s*$/, '根节点与 DG TAXUD 命名空间闭合'],
+    ['EU-XML-03', 'Header.GeneratedAt', 'HEADER', /<GeneratedAt>[^<]+<\/GeneratedAt>/, '报告生成时间戳'],
+    ['EU-XML-04', 'Header.ReportingPeriod', 'HEADER', /<ReportingPeriod>[^<]+<\/ReportingPeriod>/, '报告期标识'],
+    ['EU-XML-05', 'Header.ComplianceYear', 'HEADER', /<ComplianceYear>20\d{2}<\/ComplianceYear>/, '履约年度'],
+    ['EU-XML-06', 'Header.LegalBasis', 'HEADER', /<LegalBasis>[^<]+<\/LegalBasis>/, '法规依据声明'],
+    ['EU-XML-07', 'Header.AllocationMode', 'HEADER', /<AllocationMode>(PRODUCTION_LINE_PRECURSORS|PLANT_AVERAGE_FALLBACK)<\/AllocationMode>/, '分摊模式标识'],
+    ['EU-XML-08', 'Installation.Name', 'INSTALLATION', /<Installation>[\s\S]*?<Name>[^<]+<\/Name>/, '生产装置名称'],
+    ['EU-XML-09', 'Installation.CountryCode', 'INSTALLATION', /<CountryCode>[A-Z]{2,4}<\/CountryCode>/, 'ISO 3166-1 原产国代码'],
+    ['EU-XML-10', 'Installation.UNLOCODE', 'INSTALLATION', /<UNLOCODE>[A-Z0-9]{4,12}<\/UNLOCODE>/, '联合国港口/地点代码 UN/LOCODE'],
+    ['EU-XML-11', 'Goods.CNCode', 'GOODS', /<CNCode>\d{4,8}<\/CNCode>/, '欧盟合并关税目录编码 CN Code'],
+    ['EU-XML-12', 'Goods.ProductCategory', 'GOODS', /<ProductCategory>[A-Z0-9_]+<\/ProductCategory>/, 'CBAM 受覆盖产品大类'],
+    ['EU-XML-13', 'Goods.ExportQuantity', 'GOODS', /<ExportQuantity\b[^>]*>[0-9.]+<\/ExportQuantity>/, '出口申报数量'],
+    ['EU-XML-14', 'Goods.AnnexIIScopeRule', 'GOODS', /<AnnexIIScopeRule>(SCOPE_1_ONLY|SCOPE_1_AND_2)<\/AnnexIIScopeRule>/, 'Annex II 排放边界规则'],
+    ['EU-XML-15', 'Goods.SpecificEmbeddedEmissions.SEE_Direct', 'EMISSIONS', /<SEE_Direct\b[^>]*>[0-9.]+<\/SEE_Direct>/, '单位产品直接隐含排放 SEE_Direct'],
+    ['EU-XML-16', 'Goods.SpecificEmbeddedEmissions.SEE_Indirect', 'EMISSIONS', /<SEE_Indirect\b[^>]*>[0-9.]+<\/SEE_Indirect>/, '单位产品间接隐含排放 SEE_Indirect'],
+    ['EU-XML-17', 'Goods.SpecificEmbeddedEmissions.SEE_Total', 'EMISSIONS', /<SEE_Total\b[^>]*>[0-9.]+<\/SEE_Total>/, '单位产品总隐含排放 SEE_Total'],
+    ['EU-XML-18', 'Goods.TotalEmissions.TotalEmbeddedEmissions', 'EMISSIONS', /<TotalEmbeddedEmissions\b[^>]*>[0-9.]+<\/TotalEmbeddedEmissions>/, '批次总内含排放量'],
+    ['EU-XML-19', 'CarbonPriceAndCertificates.CBAMFactor', 'ART9_CERTIFICATES', /<CBAMFactor>[0-9.]+<\/CBAMFactor>/, 'Art.31 CBAM 免费配额系数'],
+    ['EU-XML-20', 'CarbonPriceAndCertificates.FreeAllocation', 'ART9_CERTIFICATES', /<FreeAllocation\b[^>]*>[0-9.]+<\/FreeAllocation>/, '免费配额扣减量'],
+    ['EU-XML-21', 'CarbonPriceAndCertificates.PayableEmissions', 'ART9_CERTIFICATES', /<PayableEmissions\b[^>]*>[0-9.]+<\/PayableEmissions>/, '应缴排放量'],
+    ['EU-XML-22', 'CarbonPriceAndCertificates.CertificatesRequired', 'ART9_CERTIFICATES', /<CertificatesRequired>\d+<\/CertificatesRequired>/, '需清缴 CBAM 证书张数'],
+    ['EU-XML-23', 'CarbonPriceAndCertificates.CarbonPricePaidInOrigin', 'ART9_CERTIFICATES', /<CarbonPricePaidInOrigin\b[^>]*>[0-9.]+<\/CarbonPricePaidInOrigin>/, 'Art.9 原产国碳价'],
+    ['EU-XML-24', 'CarbonPriceAndCertificates.PaidQuotaShare', 'ART9_CERTIFICATES', /<PaidQuotaShare>[0-9.]+<\/PaidQuotaShare>/, 'Art.9 有偿配额比例'],
+    ['EU-XML-25', 'CarbonPriceAndCertificates.EffectiveArt9Deduction', 'ART9_CERTIFICATES', /<EffectiveArt9Deduction\b[^>]*>[0-9.]+<\/EffectiveArt9Deduction>/, 'Art.9 有效扣减额'],
+    ['EU-XML-26', 'CarbonPriceAndCertificates.NetPayable', 'ART9_CERTIFICATES', /<NetPayable\b[^>]*>[0-9.]+<\/NetPayable>/, '净应付 CBAM 金额'],
   ];
 
-  for (const [field, re] of mustMatch) {
-    if (!re.test(s)) errors.push(`缺少或非法 EU 2023/1773 必填字段：${field}`);
+  const checkedFields = mustMatch.map((x) => x[1]);
+  for (const [ruleId, field, category, re, label] of mustMatch) {
+    const pass = re.test(s);
+    if (!pass) errors.push(`缺少或非法 EU 2023/1773 必填字段：${field}`);
+    checklist.push({
+      ruleId,
+      field,
+      category,
+      pass,
+      severity: 'ERROR',
+      detail: pass ? `${label} 校验通过` : `缺失或格式非法：${label}`,
+    });
   }
+
+  /* DG TAXUD 语义与业务规则逐项体检（5 项） */
+  const extractTag = (tag) => {
+    const m = s.match(new RegExp(`<${tag}\\b[^>]*>([^<]*)</${tag}>`));
+    return m ? m[1].trim() : null;
+  };
+
+  // 1) CN Code 4-8 位且属于 EU 2023/956 Annex I 覆盖品类
+  const cnVal = extractTag('CNCode');
+  const cnProduct = cnVal ? findProduct(cnVal) : null;
+  const cnOk = !!(cnVal && /^\d{4,8}$/.test(cnVal) && cnProduct);
+  if (!cnOk) errors.push(`CN 编码校验未通过：${cnVal || '空'}（须为 4-8 位且在 Annex I 覆盖列表内）`);
+  checklist.push({
+    ruleId: 'TAXUD-CN-01',
+    field: 'Goods.CNCodeAnnexICoverage',
+    category: 'GOODS',
+    pass: cnOk,
+    severity: 'ERROR',
+    detail: cnOk ? `CN ${cnVal} 命中 EU 2023/956 Annex I 受覆盖品类（${cnProduct.cn}）` : `CN 编码「${cnVal || '空'}」非 4-8 位或不在 Annex I 覆盖清单内`,
+  });
+
+  // 2) ReportingPeriod 格式校验（YYYY 或 YYYY-Q1~Q4）
+  const periodVal = extractTag('ReportingPeriod');
+  const periodOk = !!(periodVal && /^20\d{2}(?:-Q[1-4])?$/.test(periodVal));
+  if (!periodOk) errors.push(`ReportingPeriod 格式非法：${periodVal || '空'}（期望 YYYY 或 YYYY-Q1~Q4）`);
+  checklist.push({
+    ruleId: 'TAXUD-PERIOD-01',
+    field: 'Header.ReportingPeriodFormat',
+    category: 'HEADER',
+    pass: periodOk,
+    severity: 'ERROR',
+    detail: periodOk ? `报告期 ${periodVal} 符合 EU 2023/1773 周期格式` : `报告期「${periodVal || '空'}」不符合 YYYY 或 YYYY-Q[1-4] 规范`,
+  });
+
+  // 3) Annex II 行业间接排放规则一致性
+  const scopeRuleVal = extractTag('AnnexIIScopeRule');
+  const seeIndVal = Number(extractTag('SEE_Indirect'));
+  const greenAllowedVal = extractTag('GreenPowerDeductionAllowed');
+  const annex2Ok = scopeRuleVal === 'SCOPE_1_ONLY'
+    ? (Number.isFinite(seeIndVal) && seeIndVal === 0 && greenAllowedVal === 'false')
+    : (scopeRuleVal === 'SCOPE_1_AND_2');
+  if (!annex2Ok) errors.push('Annex II 行业间接排放边界规则不一致（钢铁/铝/氢必须 SEE_Indirect=0 且禁用绿电抵扣）');
+  checklist.push({
+    ruleId: 'TAXUD-ANNEX2-01',
+    field: 'Goods.AnnexIIIndirectRule',
+    category: 'EMISSIONS',
+    pass: annex2Ok,
+    severity: 'ERROR',
+    detail: annex2Ok
+      ? `Annex II 规则一致（${scopeRuleVal}，SEE_Indirect=${Number.isFinite(seeIndVal) ? seeIndVal : 'N/A'}，GreenDeduction=${greenAllowedVal}）`
+      : '钢铁/铝/氢（SCOPE_1_ONLY）必须满足 SEE_Indirect=0 且 GreenPowerDeductionAllowed=false',
+  });
+
+  // 4) Art.9 paidQuotaShare ∈ [0, 1] 且有效扣减不得超过名义碳价
+  const shareVal = Number(extractTag('PaidQuotaShare'));
+  const nomEur = Number(extractTag('NominalCarbonCost'));
+  const effEur = Number(extractTag('EffectiveArt9Deduction'));
+  const art9Ok = Number.isFinite(shareVal) && shareVal >= 0 && shareVal <= 1
+    && (!Number.isFinite(nomEur) || !Number.isFinite(effEur) || effEur <= nomEur + 0.01);
+  if (!art9Ok) errors.push(`Art.9 paidQuotaShare(${shareVal}) 超出 [0,1] 或有效扣减额超过名义碳价`);
+  checklist.push({
+    ruleId: 'TAXUD-ART9-01',
+    field: 'CarbonPriceAndCertificates.Art9ShareValidity',
+    category: 'ART9_CERTIFICATES',
+    pass: art9Ok,
+    severity: 'ERROR',
+    detail: art9Ok
+      ? `Art.9 有偿配额比例 ${(shareVal * 100).toFixed(1)}% 合法，有效扣减 €${Number.isFinite(effEur) ? effEur : 0} ≤ 名义 €${Number.isFinite(nomEur) ? nomEur : 0}`
+      : 'Art.9 paidQuotaShare 必须位于 [0, 1] 且有效扣减额不得超过名义碳价成本',
+  });
+
+  // 5) SEE_Total ≈ SEE_Direct + SEE_Indirect 数学一致性
+  const seeDirVal = Number(extractTag('SEE_Direct'));
+  const seeTotVal = Number(extractTag('SEE_Total'));
+  const seeMathOk = Number.isFinite(seeDirVal) && Number.isFinite(seeIndVal) && Number.isFinite(seeTotVal)
+    && Math.abs((seeDirVal + seeIndVal) - seeTotVal) <= 0.01;
+  if (!seeMathOk) errors.push('SEE_Total 与 SEE_Direct + SEE_Indirect 偏差超出 0.01 容差');
+  checklist.push({
+    ruleId: 'TAXUD-MATH-01',
+    field: 'Goods.SEEMathConsistency',
+    category: 'EMISSIONS',
+    pass: seeMathOk,
+    severity: 'ERROR',
+    detail: seeMathOk
+      ? `SEE_Direct(${seeDirVal}) + SEE_Indirect(${seeIndVal}) = SEE_Total(${seeTotVal}) 复算一致`
+      : 'SEE_Direct + SEE_Indirect 与 SEE_Total 不一致',
+  });
+
+  const passedRules = checklist.filter((c) => c.pass).length;
+  const failedRules = checklist.length - passedRules;
 
   return {
     valid: errors.length === 0,
     checkLevel: errors.length === 0 ? 'STRUCTURAL_PRECHECK_PASS' : 'STRUCTURAL_PRECHECK_FAIL',
     isOfficialEuXsdEngine: false,
-    standard: 'EU 2023/1773 必填结构正则预检（STRUCTURAL_PRECHECK，非欧盟官方 XSD 校验引擎）',
-    disclaimer: '本结果仅代表平台内置必填字段与格式正则结构预检（STRUCTURAL_PRECHECK），不替代欧盟 CBAM Registry 官方 XSD 引擎校验；正式清关前须上传至欧盟官方门户完成 XSD 核验。',
+    standard: 'EU 2023/1773 Annex IV & DG TAXUD 规则逐项预检（STRUCTURAL_PRECHECK，非欧盟官方 XSD 校验引擎）',
+    disclaimer: '本结果仅代表平台内置必填字段与 DG TAXUD 规则逐项结构预检（STRUCTURAL_PRECHECK），不替代欧盟 CBAM Registry 官方 XSD 引擎校验；正式清关前须上传至欧盟官方门户完成 XSD 核验。',
     checkedFieldsCount: checkedFields.length,
     checkedFields,
+    summary: {
+      totalRules: checklist.length,
+      passedRules,
+      failedRules,
+      errorCount: errors.length,
+      warningCount: 0,
+    },
+    checklist,
     errors,
+    meta: meta && Object.keys(meta).length ? meta : undefined,
   };
 }
 
