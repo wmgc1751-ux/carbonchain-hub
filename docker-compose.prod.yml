@@ -71,6 +71,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: "8300"
+      # V3.3.1 一核三发行版：企业内网私有化默认 enterprise（物理关闭交易/监管/重型核查后台，仅留纯净企业端+租户管理+三只读协作协议）
+      EDITION: ${EDITION:-enterprise}
       DEMO_ACCOUNTS: "false"
       INSTANCE_LOCK: "1"
       DEFAULT_UI_MODE: ${DEFAULT_UI_MODE:-commercial}

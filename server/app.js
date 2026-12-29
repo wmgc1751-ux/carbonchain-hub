@@ -8,6 +8,7 @@ const express = require('express');
 const path = require('path');
 const config = require('./config');
 const { ok, fail } = require('./middleware/auth');
+const { editionGuard, getEdition } = require('./middleware/editionGuard');
 const { getChain } = require('./services/anchor');
 
 const app = express();
@@ -173,6 +174,7 @@ app.get('/api/health', async (req, res) => {
       chainHeight: stats.height, node: stats.node, difficulty: stats.difficulty,
       consensus: stats.consensusMode || config.chain.consensusMode,
       runMode: config.isCloud ? 'cloud' : (config.isProd ? 'production' : 'development'),
+      edition: getEdition(),
       defaultUiMode: String(process.env.DEFAULT_UI_MODE || '').toLowerCase() === 'commercial' ? 'commercial' : 'research',
       demoAccounts: config.demoAccounts,
     });
@@ -182,6 +184,8 @@ app.get('/api/health', async (req, res) => {
 });
 
 /* ---------------- 业务路由 ---------------- */
+/* V3.3.1 一核三发行版物理模块门禁（sandbox 全放行；enterprise / gov-park 精确隔离） */
+app.use(editionGuard);
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/enterprise', require('./routes/enterprise'));
 app.use('/api/verifier', require('./routes/verifier'));

@@ -10,11 +10,12 @@ const cu = require('../blockchain/crypto-utils');
 const keystore = require('../blockchain/keystore');
 const { signToken, authRequired, revokeToken, writeLog, ok, fail, wrap } = require('../middleware/auth');
 const { rateLimit } = require('../middleware/rate-limit');
+const { getEdition, isRoleAllowedInEdition } = require('../middleware/editionGuard');
 
 const router = express.Router();
 
-/** 角色中文名 */
-const ROLE_CN = { ENTERPRISE: '企业端', VERIFIER: '核查机构端', REGULATOR: '监管端', TRADER: '交易端', ADMIN: '管理端' };
+/** 角色中文名（V3.3.1 合规降格更名：TRADER 规范为履约清缴仿真沙盘） */
+const ROLE_CN = { ENTERPRISE: '企业端', VERIFIER: '核查机构端', REGULATOR: '监管端', TRADER: '履约清缴仿真沙盘', ADMIN: '管理端' };
 
 /* 岗位中文名解析（单一数据源 = user_post_dict 字典表）
  *
@@ -103,6 +104,14 @@ router.post('/login', loginLimiter, wrap(async (req, res) => {
     return fail(res, '账号注册成功但尚未开通：正在等待管理员审核，审核通过后即可登录', 403);
   }
   if (user.status !== 1) return fail(res, '账号已被停用，请联系管理员', 403);
+
+  /* V3.3.1 一核三发行版登录角色门禁 */
+  const currentEdition = getEdition();
+  if (!isRoleAllowedInEdition(user.role, currentEdition)) {
+    await writeLog({ user: { id: user.id, username, role: user.role }, headers: req.headers, ip: req.ip },
+      '用户管理', '登录', username, `发行版 ${currentEdition} 拒绝角色 ${user.role} 登录`, 'FAIL');
+    return fail(res, `当前发行版（EDITION=${currentEdition}）不支持「${ROLE_CN[user.role] || user.role}」角色登录`, 403);
+  }
 
   const v = cu.verifyPassword(password, user.salt, user.password);
   if (!v.ok) {
@@ -439,12 +448,15 @@ router.get('/demo-accounts', demoLimiter, wrap(async (req, res) => {
   for (const r of rows) {
     if (r.post && !postCn.has(r.post)) postCn.set(r.post, await postLabelOf(r.post));
   }
-  /* 按角色分组与白名单顺序输出，让同一角色的账号相邻，前端分组无需再排序 */
+  /* 按角色分组与白名单顺序输出，让同一角色的账号相邻，前端分组无需再排序；
+   * V3.3.1：按 EDITION 过滤可见角色（enterprise 仅留企业与租户管理账号，gov-park 仅留监管与管理账号） */
+  const currentEdition = getEdition();
   const ROLE_ORDER = { ADMIN: 1, REGULATOR: 2, VERIFIER: 3, ENTERPRISE: 4, TRADER: 5 };
   const byName = new Map(rows.map((r) => [r.username, r]));
   const result = orderedNames
     .filter((u) => byName.has(u))
     .map((u) => byName.get(u))
+    .filter((r) => isRoleAllowedInEdition(r.role, currentEdition))
     .sort((a, b) => (ROLE_ORDER[a.role] || 9) - (ROLE_ORDER[b.role] || 9))
     .map((r) => ({
       username: r.username,

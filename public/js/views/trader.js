@@ -7,6 +7,14 @@
   const { defineComponent, ref, reactive, computed, onMounted, watch } = Vue;
   const h = App.h;
 
+  /** V3.3.1 合规声明条：明确本模块为履约清缴仿真沙盘，非持牌交易场所 */
+  function SandboxComplianceBanner() {
+    return h('div', { class: 'alertbar warn mb-16', style: 'margin-bottom:16px' }, [
+      h('x-icon', { name: 'shield', size: 15 }),
+      '合规声明：本模块为对接全国碳市场（上海环交所/中碳登）与北京绿交所规则的履约清缴仿真沙盘，非持牌交易场所；企业商用发行版（EDITION=enterprise）默认物理关闭本模块。',
+    ]);
+  }
+
   /* =====================================================================
      代理企业（TRADER 专用）
      ---------------------------------------------------------------------
@@ -207,9 +215,10 @@
         const hasChange = m && m.change !== null && m.change !== undefined;
         const up = hasChange ? m.change >= 0 : true;
         const b = book.value || { buys: [], sells: [] };
-        return h('x-page', { title: '市场行情', desc: '碳配额二级市场 · 价格优先、时间优先连续竞价撮合 · 涨红跌绿' }, {
+        return h('x-page', { title: '履约清缴仿真沙盘 · 行情视图', desc: '模拟全国碳市场（上海环交所/中碳登）规则的履约清缴仿真演练 · 涨红跌绿' }, {
           actions: () => h('button', { class: 'btn sm', onClick: load }, [h('x-icon', { name: 'refresh', size: 14 }), '刷新']),
           default: () => !m ? h('div', { class: 'skel', style: 'height:260px' }) : [
+            SandboxComplianceBanner(),
             h('div', { class: 'grid g4 mb-16' }, [
               h('x-kpi', {
                 label: '最新成交价', value: App.fmt.usd(m.lastPrice, 2), unit: '元/吨', icon: 'coin',
@@ -332,11 +341,12 @@
       }, [label, count !== undefined ? h('span', { class: 'tiny', style: 'margin-left:6px;opacity:.75' }, String(count)) : null]);
 
       return () => h('x-page', {
-        title: '配额挂牌与成交',
-        desc: '代理企业限价委托 · 成交后配额即时划转并上链存证（每笔成交一笔 TRADE_DEAL 存证）',
+        title: '履约清缴仿真沙盘 · 委托与清缴仿真',
+        desc: '履约缺口补足与限价委托仿真演练 · 每笔仿真记录上链存证（非持牌交易场所）',
       }, {
         actions: () => h('button', { class: 'btn sm', onClick: load }, [h('x-icon', { name: 'refresh', size: 14 }), '刷新']),
         default: () => [
+          SandboxComplianceBanner(),
           ProxyBar(),
           h('div', { class: 'flex gap-8 mb-16' }, [
             tabBtn('orders', '我的委托单', orders.value.length),
@@ -446,9 +456,9 @@
       return () => {
         const a = acc.value;
         const ent = proxyEnt();
-        return h('x-page', { title: isTrader() ? '代理交易账户' : '我的交易账户', desc: '配额 / 碳信用持仓 · 冻结与可用 · 每笔划转含链上 txid' }, {
+        return h('x-page', { title: '履约清缴仿真沙盘 · 持仓账户', desc: '沙盘配额 / 碳信用持仓演练 · 冻结与可用 · 每笔划转含链上 txid' }, {
           actions: () => h('button', { class: 'btn sm', onClick: load }, [h('x-icon', { name: 'refresh', size: 14 }), '刷新']),
-          default: () => [ProxyBar(), loadErr.value
+          default: () => [SandboxComplianceBanner(), ProxyBar(), loadErr.value
             ? h('x-empty', { title: '账户数据加载失败', sub: loadErr.value, tone: 'danger', retry: true, onRetry: () => load() })
             : !a ? h('div', { class: 'skel', style: 'height:220px' }) : [
             isTrader() && ent && h('div', { class: 'alertbar info' }, [
@@ -575,9 +585,10 @@
         finally { busy.value = false; }
       }
 
-      return () => h('x-page', { title: isTrader() ? '代理抵销清缴' : '抵销清缴', desc: '选择 CCER 等碳信用抵销履约缺口 · 自动校验 5% 上限 · 注销记录上链存证' }, {
+      return () => h('x-page', { title: '履约清缴仿真沙盘 · CCER 抵销仿真', desc: '选择 CCER 等碳信用抵销履约缺口仿真 · 自动校验 5% 上限 · 记录上链存证' }, {
         actions: () => h('button', { class: 'btn sm', onClick: load }, [h('x-icon', { name: 'refresh', size: 14 }), '刷新']),
         default: () => [
+          SandboxComplianceBanner(),
           ProxyBar(),
           loadErr.value && h('x-empty', {
             title: '抵销数据加载失败', sub: loadErr.value, tone: 'danger', retry: true, onRetry: () => load(),

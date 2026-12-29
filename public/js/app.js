@@ -319,15 +319,15 @@
       ] },
     ],
     TRADER: [
-      { group: '配额履约流转', items: [
-        { path: '/trade/market', icon: 'chart', label: '市场行情' },
+      { group: '履约清缴仿真沙盘', items: [
+        { path: '/trade/market', icon: 'chart', label: '行情仿真视图' },
         /* 「成交记录」已并入本页的标签（同一批 trade_deal 不该有两个入口）。
          * /trade/deals 路由保留可达，但侧栏不再占一格。 */
-        { path: '/trade/orders', icon: 'coin', label: '挂牌与成交' },
+        { path: '/trade/orders', icon: 'coin', label: '委托与清缴仿真' },
       ] },
-      { group: '我的资产', items: [
-        { path: '/trade/account', icon: 'wallet', label: '我的账户' },
-        { path: '/trade/offset', icon: 'leaf', label: '抵销清缴' },
+      { group: '沙盘账户与抵销', items: [
+        { path: '/trade/account', icon: 'wallet', label: '沙盘持仓账户' },
+        { path: '/trade/offset', icon: 'leaf', label: 'CCER 抵销仿真' },
       ] },
       { group: '信息服务', items: [
         { path: '/explorer', icon: 'block', label: '区块链浏览器' },
@@ -408,6 +408,35 @@
     ] },
   ];
 
+  /* V3.3.1 一核三发行版（EDITION = enterprise | sandbox | gov-park）：
+   * 企业商用版（enterprise）下 ADMIN 仅保留租户 IT 运维、成员 RBAC、因子库、审计日志与密钥治理，
+   * 彻底剔除全部 /reg/* 监管跨权菜单。 */
+  const MENUS_ADMIN_ENTERPRISE = [
+    { group: '租户管理与安全', items: [
+      { path: '/admin/overview', icon: 'dash', label: '租户运维总览' },
+      { path: '/admin/users', icon: 'shield', label: '成员与 RBAC 权限' },
+      { path: '/keys', icon: 'key', label: '国密密钥治理' },
+      { path: '/admin/factors', icon: 'coin', label: '排放因子库维护' },
+      { path: '/gov/audit-chain', icon: 'lock', label: '操作与审计链' },
+      { path: '/ops', icon: 'chart', label: '节点运维监控' },
+    ] },
+  ];
+
+  function getUrlEdition() {
+    try {
+      const qs = new URLSearchParams(location.search || '');
+      const hashQs = (location.hash && location.hash.includes('?'))
+        ? new URLSearchParams(location.hash.split('?')[1])
+        : null;
+      const e = (qs.get('edition') || (hashQs && hashQs.get('edition')) || '').toLowerCase();
+      return ['enterprise', 'sandbox', 'gov-park'].includes(e) ? e : '';
+    } catch (err) {
+      return '';
+    }
+  }
+  const editionState = reactive({ value: getUrlEdition() || 'sandbox' });
+  App.edition = editionState;
+
   const ENT_MODE_KEY = 'cch_ent_mode';
   function getUrlEntMode() {
     try {
@@ -432,9 +461,10 @@
         return 'research';
       }
       const saved = localStorage.getItem(ENT_MODE_KEY);
-      return saved === 'commercial' ? 'commercial' : 'research';
+      if (saved === 'commercial' || saved === 'research') return saved;
+      return editionState.value === 'enterprise' ? 'commercial' : 'research';
     } catch (e) {
-      return 'research';
+      return editionState.value === 'enterprise' ? 'commercial' : 'research';
     }
   }
   const entModeState = reactive({ mode: detectInitialEntMode() });
@@ -446,22 +476,27 @@
     document.body.classList.toggle('ent-commercial', App.isCommercialMode());
   };
 
-  /** 当 URL 未携带 ?mode= 且 localStorage 尚未保存用户偏好时，
-   *  读取 /api/health 顶层 defaultUiMode（commercial | research），
-   *  不覆盖用户手动切换过的 localStorage 偏好。 */
+  /** 启动同步 /api/health 的 edition 与 defaultUiMode：
+   *  · 支持 URL ?edition=enterprise|sandbox|gov-park 预览覆盖；
+   *  · 当 edition === 'enterprise' 或 defaultUiMode === 'commercial' 且用户未手动覆写 localStorage 时，
+   *    企业角色自动切换至纯净版 7 菜单。 */
   async function syncDefaultUiModeFromHealth() {
-    if (getUrlEntMode()) return;
-    try {
-      if (localStorage.getItem(ENT_MODE_KEY)) return;
-    } catch (e) { /* 隐私模式继续按服务端默认判断 */ }
     try {
       const base = (App.API && App.API.BASE) ? String(App.API.BASE).replace(/\/$/, '') : '/api';
       const resp = await fetch(base + '/health', { cache: 'no-store' });
       if (!resp || !resp.ok) return;
       const json = await resp.json();
+      const urlEd = getUrlEdition();
+      const srvEd = String((json && (json.edition || (json.data && json.data.edition))) || '').toLowerCase();
+      if (!urlEd && ['enterprise', 'sandbox', 'gov-park'].includes(srvEd)) {
+        editionState.value = srvEd;
+      }
+      if (getUrlEntMode()) return;
+      let hasManual = false;
+      try { hasManual = !!localStorage.getItem(ENT_MODE_KEY); } catch (e) { /* ignore */ }
+      if (hasManual) return;
       const dm = String((json && (json.defaultUiMode || (json.data && json.data.defaultUiMode))) || '').toLowerCase();
-      try { if (localStorage.getItem(ENT_MODE_KEY)) return; } catch (e) { /* ignore */ }
-      if (dm === 'commercial') {
+      if (dm === 'commercial' || editionState.value === 'enterprise') {
         entModeState.mode = 'commercial';
         document.body.classList.toggle('ent-commercial', App.isCommercialMode());
       }
@@ -503,9 +538,9 @@
     '/reg/consortium': ['监管端', '联盟链治理'], '/reg/dynamic': ['监管端', '动态核算监管'],
     '/reg/credit': ['监管端', '碳资产总览'],
     '/reg/notices': ['监管端', '通知公告管理'],
-    '/trade/market': ['交易端', '市场行情'], '/trade/orders': ['交易端', '挂牌与成交'],
-    '/trade/account': ['交易端', '我的账户'], '/trade/deals': ['交易端', '成交记录'],
-    '/trade/offset': ['交易端', '抵销清缴'],
+    '/trade/market': ['履约清缴仿真沙盘', '行情仿真视图'], '/trade/orders': ['履约清缴仿真沙盘', '委托与清缴仿真'],
+    '/trade/account': ['履约清缴仿真沙盘', '沙盘持仓账户'], '/trade/deals': ['履约清缴仿真沙盘', '成交仿真记录'],
+    '/trade/offset': ['履约清缴仿真沙盘', 'CCER 抵销仿真'],
     '/admin/overview': ['管理端', '管理总览'], '/admin/factors': ['管理端', '因子库维护'],
     '/admin/users': ['管理端', '用户与权限'], '/admin/reconcile': ['管理端', '对账中心'],
     '/keys': ['治理', '国密密钥治理'],
@@ -769,6 +804,7 @@
       const menus = computed(() => {
         if (!App.Store.user) return [];
         if (isCommercial.value) return MENUS_ENTERPRISE_COMMERCIAL;
+        if (App.Store.user.role === 'ADMIN' && editionState.value === 'enterprise') return MENUS_ADMIN_ENTERPRISE;
         return MENUS[App.Store.user.role] || [];
       });
       const crumb = computed(() => {

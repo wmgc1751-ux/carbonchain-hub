@@ -38,7 +38,7 @@
     REGULATOR: { icon: 'bank', d: '存证核验与行业对标' },
     ENTERPRISE: { icon: 'factory', d: '碳账本与履约清缴' },
     VERIFIER: { icon: 'verify', d: '核查任务与出证' },
-    TRADER: { icon: 'trade', d: '配额交易与履约策略' },
+    TRADER: { icon: 'trade', d: '履约清缴仿真沙盘（非持牌交易场所）' },
   };
 
   /* 下拉里的角色分组顺序：按业务主线排列（企业 → 核查 → 监管 → 管理 → 交易）。
