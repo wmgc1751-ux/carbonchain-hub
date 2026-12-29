@@ -211,41 +211,43 @@ router.get('/data-truth', wrap(async (req, res) => {
 router.get('/protocol', wrap(async (req, res) => {
   ok(res, {
     version: ZK.PROTOCOL_VERSION,
-    name: '零知识碳核算协议（ZK-Carbon）',
+    name: '零知识碳核算协议（ZK-Carbon V3.2）',
     problem: '企业不愿公开活动数据（产量/能耗/工艺属商业机密），监管必须验证。'
       + '明文上链企业不会用，只报汇总监管无法验证 —— 本协议解这个矛盾。',
     approach: {
       step1: '企业本地正向核算得到排放量 v（不上传明细）',
-      step2: '对 v 生成 Pedersen 承诺 Com(v,r) = v·G + r·H（65 字节）',
-      step3: '对 v 生成范围证明（证明 0 ≤ v < 2^64，不透露 v）',
-      step4: '上链只放承诺 + 证明 + 元数据摘要',
-      step5: '监管验证承诺与证明，获得"数据可信"结论，看不到任何数值',
+      step2: '对 v 与分项活动数据生成 Pedersen 承诺 Com(v,r) = v·G + r·H（65 字节）',
+      step3: '生成完整 Bulletproofs v2 IPA (O(log n)) 范围证明（含公式证明分项 adRangeProofs 堵死 mod N 负数抵消）',
+      step4: '可选绑定源头签名锚定（sourceAttestation）与核查员授权解盲陷门（Audit Trapdoor）',
+      step5: '监管/欧盟买方无状态验证承诺、范围证明与 Pedersen 多级前体同态聚合，全程零明文单耗泄露',
     },
     cryptography: {
       curve: 'SM2（GB/T 32918.5-2017）',
-      commitment: 'Pedersen 承诺（信息论隐藏 + 计算绑定）',
-      rangeProof: 'Bulletproofs 风格内积论证（O(n) 通信量版本）',
-      challenge: 'Fiat–Shamir（SHA-256 派生，域分隔含全部公共输入）',
-      generators: 'H = hashToCurve(domain)，nothing-up-my-sleeve，无人知道离散对数',
+      commitment: 'Pedersen 承诺（信息论隐藏 + 计算绑定）+ 多级前体同态聚合（Tier-N Roll-up）',
+      rangeProof: 'Bulletproofs v2 IPA（O(log n) 对数级递归内积论证，强制分项 adRangeProofs 堵死有限域负数抵消）',
+      challenge: 'Fiat–Shamir（全链路国密 SM3 GB/T 32905-2016 派生，长度前缀域分隔含全部公共输入）',
+      auditTrapdoor: '可审计零知识陷门（SM2-ECDH + SM3 KDF + AES-256-GCM + AAD 绑定，支持核查员授权解盲，买方 100% 不可见）',
+      generators: 'H = hashToCurve_SM3(domain)，nothing-up-my-sleeve，无人知道离散对数',
     },
     properties: [
       { name: '绑定 binding', meaning: '改数值或盲化因子必被检出（离散对数困难性）' },
       { name: '隐藏 hiding', meaning: '给定承诺无法区分底层数值（信息论级）' },
-      { name: '范围 range', meaning: '数值超范围时无法生成有效证明（防虚报）' },
-      { name: '聚合 aggregate', meaning: 'ΣCom(vᵢ)=Com(Σvᵢ)，可做区域总量核算' },
+      { name: '范围 range', meaning: 'Bulletproofs v2 IPA + 分项 adRangeProofs 堵死越界与有限域负数抵消攻击' },
+      { name: '聚合 aggregate', meaning: 'Σ(wᵢ·Com(vᵢ)) + w_self·Com(v_self) = Com(Total)，支持多级前体同态聚合与区域总量核算' },
+      { name: '可审计 auditable', meaning: 'Audit Trapdoor 允许授权核查员一键解盲复核并与链上承诺逐字节比对' },
     ],
     performance: {
-      proveMs: '约 600~800 ms（64 位）',
-      verifyMs: '约 10~15 ms',
-      publicBytes: '约 1.5 KB（承诺 65B + 证明 ~1.1KB）',
+      proveMs: '约 600~800 ms（64 位 IPA）/ ~350 ms（32 位 IPA）',
+      verifyMs: '约 140~160 ms（64 位 IPA）/ ~75 ms（32 位 IPA）',
+      publicBytes: '约 2.6 KB（64 位 IPA 对数级证明）',
       aggregate: '10000 家约 2 秒',
     },
     limitations: [
       '保护数值不被未授权方获知，不保护元数据（时间、企业标识、申报频次仍公开）',
       '绑定性的基础是离散对数困难性；后量子时代需迁移',
-      '范围证明为 O(n) 通信量版本，非完整 Bulletproofs 的对数版本',
-      '不替代法定核查，只让核查更高效',
-      '平台不持有任何私密见证，因此平台自身无法打开承诺（设计如此）',
+      '范围证明已升级为完整 Bulletproofs v2 IPA（O(log n)）与全链路国密 SM3，拒绝旧版 v1 降级证明',
+      '不替代法定核查，通过 Audit Trapdoor 与核查员沙箱让法定核查更高效',
+      '平台不持有任何私密见证与核查员私钥，平台自身无法自行打开承诺（设计如此）',
     ],
   });
 }));
@@ -772,26 +774,28 @@ router.post('/dpp/decrypt-trapdoor', authOptional, wrap(async (req, res) => {
   const sandboxCode = String(body.sandboxCode || req.headers['x-sandbox-code'] || '').trim();
 
   let authorized = isPrivilegedRole;
-  if (!authorized && verifierKey) {
-    if (sandboxCode) {
-      try {
+  if (!authorized && sandboxCode && verifierKey) {
+    try {
+      const vsSvc = require('../services/verifierSandbox');
+      if (typeof vsSvc.verifyVerifierKey === 'function') {
+        const resKey = await vsSvc.verifyVerifierKey(sandboxCode, verifierKey);
+        authorized = resKey === true || Boolean(resKey && resKey.valid);
+      } else {
         const row = await db.one(
-          'SELECT verifier_key, expires_at FROM verifier_sandbox_token WHERE code = ? LIMIT 1',
+          'SELECT verifier_key, status, expires_at FROM verifier_sandbox_token WHERE access_code = ? LIMIT 1',
           [sandboxCode]
         );
-        if (row && row.verifier_key && safeEqualKey(verifierKey, row.verifier_key)) {
+        if (row && row.verifier_key && String(row.status || 'ACTIVE') === 'ACTIVE' && safeEqualKey(verifierKey, row.verifier_key)) {
           const notExpired = !row.expires_at || new Date(row.expires_at).getTime() > Date.now();
           if (notExpired) authorized = true;
         }
-      } catch {
-        // 若沙箱表尚未建表，不静默放行带 sandboxCode 的未知 key
       }
-    } else if (/^VK-[A-Za-z0-9_-]{8,128}$/.test(verifierKey)) {
-      authorized = true;
+    } catch {
+      authorized = false;
     }
   }
   if (!authorized) {
-    return fail(res, '仅授权核查员/管理员或持有有效 verifierKey 的外部核查机构可调用解盲陷门', 403);
+    return fail(res, '仅授权核查员/管理员，或同时提供有效 sandboxCode 与 verifierKey 的外部核查机构可调用解盲陷门', 403);
   }
 
   let targetProof = body.dppProof || null;

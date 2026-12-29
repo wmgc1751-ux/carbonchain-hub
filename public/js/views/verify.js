@@ -1449,7 +1449,7 @@
             type: findingForm.type,
             severity: findingForm.severity,
             title: findingForm.title.trim(),
-            detail: findingForm.detail.trim(),
+            description: findingForm.detail.trim() || findingForm.title.trim(),
           }, { noAuth: true });
           App.notify.ok(`已记录 ${findingForm.type} 发现项并写入 ISO 14064-3 审计轨迹`);
           findingForm.title = ''; findingForm.detail = '';
@@ -1518,8 +1518,15 @@
         const d = dossier.value;
         const mat = (d && d.materiality) || {};
         const unc = (d && d.uncertainty) || {};
+        const entObj = (d && d.enterprise) || {};
+        const batchObj = (d && d.batch) || {};
+        const tokObj = (d && d.token) || {};
         const findings = (d && d.findings) || [];
         const sources = (d && (d.sources || d.breakdown || d.activitySources)) || [];
+        const matAllow = mat.allowanceTco2 !== undefined ? mat.allowanceTco2 : mat.thresholdTco2;
+        const u95Val = mat.u95RelPct !== undefined && mat.u95RelPct !== null
+          ? Number(mat.u95RelPct)
+          : (unc.u95Rel !== undefined && unc.u95Rel !== null ? Number(unc.u95Rel) * 100 : null);
 
         return h('x-page', {
           title: '第三方核查员只读沙箱（Verifier Sandbox）',
@@ -1553,23 +1560,27 @@
 
             d ? h('div', { class: 'col gap-16' }, [
               h('div', { class: 'grid g4' }, [
-                kpi({ label: '受核查主体', value: d.entName || ('企业 #' + (d.entId || '—')), sub: `批次 ${d.batchNo || '最新'}`, tone: 'sky' }),
-                kpi({ label: '5% 实质性阈值', value: mat.thresholdTco2 !== undefined ? App.fmt.num(mat.thresholdTco2, 2) : '5%', unit: mat.thresholdTco2 !== undefined ? 'tCO₂e' : '', sub: mat.status || 'ISO 14064-3 判定基线', tone: 'carbon' }),
-                kpi({ label: '不确定度 U95', value: unc.u95Rel !== undefined && unc.u95Rel !== null ? (Number(unc.u95Rel) * 100).toFixed(2) + '%' : '—', sub: unc.grade || 'GUM/MC 门控', tone: 'chain' }),
-                kpi({ label: '发现项（CAR/CL）', value: String(findings.length), sub: `有效期至 ${String(d.expiresAt || '—').slice(0, 16)}`, tone: findings.length ? 'rose' : 'ok' }),
+                kpi({ label: '受核查主体', value: entObj.entName || d.entName || ('企业 #' + (entObj.entId || d.entId || '—')), sub: `批次 ${batchObj.batchNo || d.batchNo || '最新'}`, tone: 'sky' }),
+                kpi({ label: '5% 实质性阈值', value: matAllow !== undefined ? App.fmt.num(matAllow, 2) : '5%', unit: matAllow !== undefined ? 'tCO₂e' : '', sub: mat.status || 'ISO 14064-3 判定基线', tone: 'carbon' }),
+                kpi({ label: '不确定度 U95', value: u95Val !== null ? `${u95Val.toFixed(2)}%` : '—', sub: unc.grade || 'GUM/MC 门控', tone: 'chain' }),
+                kpi({ label: '发现项（CAR/CL）', value: String(findings.length), sub: `有效期至 ${String(tokObj.expiresAt || d.expiresAt || '—').slice(0, 16)}`, tone: findings.length ? 'rose' : 'ok' }),
               ]),
 
               sources.length ? h('x-card', { title: '分源核算底稿快照（只读）' }, {
                 default: () => h('x-table', {
                   columns: [
-                    { key: 'sourceCode', title: '排放源', width: '140px' },
-                    { key: 'quantity', title: '活动量', align: 'right' },
+                    { key: 'code', title: '排放源', width: '140px' },
+                    { key: 'activity', title: '活动量', align: 'right' },
                     { key: 'unit', title: '单位', width: '80px' },
                     { key: 'emission', title: '排放量(tCO₂e)', align: 'right' },
                     { key: 'dataOrigin', title: '数据层级', width: '90px' },
                   ],
                   rows: sources,
                   rowKey: (r, idx) => String(idx),
+                }, {
+                  'col-code': ({ row }) => h('span', { class: 'mono' }, row.code || row.sourceCode || '—'),
+                  'col-activity': ({ row }) => App.fmt.num(row.activity ?? row.quantity ?? 0, 3),
+                  'col-emission': ({ row }) => App.fmt.num(row.emission ?? row.emissionTco2 ?? 0, 3),
                 }),
               }) : null,
 
@@ -1596,28 +1607,29 @@
                   ]),
                   h('x-table', {
                     columns: [
-                      { key: 'id', title: '#', width: '60px' },
+                      { key: 'findingNo', title: '编号', width: '110px' },
                       { key: 'type', title: '类型', width: '90px' },
                       { key: 'title', title: '标题与详情' },
                       { key: 'status', title: '状态', width: '160px' },
                       { key: 'ops', title: '操作', width: '210px' },
                     ],
                     rows: findings,
-                    rowKey: 'id',
+                    rowKey: (r, idx) => String(r.findingNo || r.id || idx),
                     empty: '暂无核查发现项',
                   }, {
+                    'col-findingNo': ({ row }) => h('span', { class: 'mono tiny' }, row.findingNo || row.id || '—'),
                     'col-type': ({ row }) => h('span', { class: ['tag plain', row.type === 'CAR' ? 't-alert' : 't-chain'] }, row.type),
                     'col-title': ({ row }) => h('div', {}, [
-                      h('b', {}, row.title || '—'),
-                      row.detail ? h('div', { class: 'tiny dim' }, row.detail) : null,
+                      h('b', {}, row.title || row.findingNo || '—'),
+                      (row.description || row.detail) ? h('div', { class: 'tiny dim' }, row.description || row.detail) : null,
                       row.resolutionNote ? h('div', { class: 'tiny', style: 'color:#00ffb9' }, `企业整改：${row.resolutionNote}`) : null,
                     ]),
                     'col-ops': ({ row }) => row.status === 'CLOSED'
                       ? h('span', { class: 'tiny dim' }, '已销项')
                       : h('div', { class: 'flex gap-6 wrap' }, [
-                        h('button', { class: 'btn xs primary', disabled: actBusy.value, onClick: () => closeFinding(row.id) }, '核查员销项'),
+                        h('button', { class: 'btn xs primary', disabled: actBusy.value, onClick: () => closeFinding(row.findingNo || row.id) }, '核查员销项'),
                         App.Store.user && App.Store.user.role === 'ENTERPRISE'
-                          ? h('button', { class: 'btn xs', disabled: actBusy.value, onClick: () => submitRemediation(row.id) }, '企业提交整改')
+                          ? h('button', { class: 'btn xs', disabled: actBusy.value, onClick: () => submitRemediation(row.findingNo || row.id) }, '企业提交整改')
                           : null,
                       ]),
                   }),

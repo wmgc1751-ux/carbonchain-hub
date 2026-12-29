@@ -1566,12 +1566,17 @@ async function exportCommunicationTemplate(p = {}) {
     }
   } else if (p.entId) {
     try {
+      const yearPrefixLike = `%"period":"${year}-%`;
+      const yearStart = `${year}-01-01 00:00:00`;
+      const nextYearStart = `${year + 1}-01-01 00:00:00`;
       const anchorRows = await db.ledgerQuery(
         `SELECT tx_id, block_index, biz_no, payload_json
            FROM chain_tx
-          WHERE tx_type = 'FILE_ANCHOR' AND from_label = ?
-          ORDER BY block_index DESC, id DESC LIMIT 20`,
-        [`ent:${Number(p.entId)}`]
+          WHERE tx_type = 'FILE_ANCHOR'
+            AND from_label = ?
+            AND (payload_json LIKE ? OR (created_at >= ? AND created_at < ?))
+          ORDER BY block_index DESC, id DESC LIMIT 50`,
+        [`ent:${Number(p.entId)}`, yearPrefixLike, yearStart, nextYearStart]
       );
       for (const r of (anchorRows || [])) {
         let plObj = {};

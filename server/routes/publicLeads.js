@@ -13,8 +13,18 @@ const crypto = require('crypto');
 const express = require('express');
 const db = require('../db');
 const { authRequired, requireRole, ok, fail, wrap } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rate-limit');
 
 const router = express.Router();
+
+const leadsRateLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  message: '留资提交过于频繁（单 IP 10 分钟最多 10 次），请稍后再试',
+});
+
+const PHONE_RE = /^(?:\+?\d{1,4}[-\s]?)?(?:1[3-9]\d{9}|0\d{2,3}[-\s]?\d{7,8}|\d{7,15})$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 const memLeads = [];
 let schemaReady = false;
@@ -63,8 +73,10 @@ async function createLead(b = {}) {
   if (!companyName) { const e = new Error('companyName（企业名称）必填'); e.status = 400; throw e; }
   if (!contactName) { const e = new Error('contactName（联系人）必填'); e.status = 400; throw e; }
   if (!phone) { const e = new Error('phone（联系电话）必填'); e.status = 400; throw e; }
+  if (!PHONE_RE.test(phone)) { const e = new Error('phone 格式不正确，请填写有效的手机号或固定电话'); e.status = 400; throw e; }
 
   const email = b.email ? String(b.email).trim().slice(0, 120) : null;
+  if (email && !EMAIL_RE.test(email)) { const e = new Error('email 格式不正确，请填写有效的电子邮箱'); e.status = 400; throw e; }
   const skuCode = String(b.skuCode || 'HH-CBAM-PASSPORT').trim().slice(0, 64);
   const skuName = String(b.skuName || skuCode).trim().slice(0, 120);
   const quantity = Math.max(1, Math.min(9999, Number(b.quantity) || 1));
@@ -115,8 +127,8 @@ async function createLead(b = {}) {
   return record;
 }
 
-/** 免登录 B2B 留资提交 */
-router.post('/leads', wrap(async (req, res) => {
+/** 免登录 B2B 留资提交（单 IP 10 分钟最多 10 次防刷） */
+router.post('/leads', leadsRateLimiter, wrap(async (req, res) => {
   try {
     const r = await createLead(req.body || {});
     ok(res, {

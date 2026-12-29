@@ -1249,29 +1249,262 @@
         }
       }
 
-      /** 纯前端确定性 SVG 二维码（21×21 模块 + 标准 3 定位符，零外链库，用于 1 页英文 PDF 背书） */
-      function renderInlineQrSvg(text) {
-        const s = String(text || 'HANHAI-ZK-DPP');
-        let seed = 2166136261;
-        for (let i = 0; i < s.length; i++) { seed ^= s.charCodeAt(i); seed = Math.imul(seed, 16777619) >>> 0; }
-        const n = 21;
-        const rects = [];
-        const isFinder = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
-        for (let r = 0; r < n; r++) {
-          for (let c = 0; c < n; c++) {
-            let on = false;
-            if (isFinder(r, c)) {
-              const lr = r < 7 ? r : r - (n - 7);
-              const lc = c < 7 ? c : c - (n - 7);
-              on = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
-            } else {
-              seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-              on = ((seed >>> 24) & 1) === 1;
-            }
-            if (on) rects.push(h('rect', { x: c * 4 + 4, y: r * 4 + 4, width: 4, height: 4, fill: '#000028' }));
+      /** 真正的纯 JS ISO/IEC 18004 QR Code 编码器（UTF-8 Byte 模式，Version 1–10，EC Level L，
+       *  含完整 GF(256) Reed-Solomon 纠错码、对齐图案、8 掩码评估与 BCH 格式信息，手机相机 1 秒可扫） */
+      function encodeQrMatrix(text) {
+        const bytes = Array.from(new TextEncoder().encode(String(text || 'https://carbonchain.dpdns.org/')));
+        /* Version 1..10 EC Level L: [totalCodewords, ecPerBlock, blocks, alignCenters] */
+        const VMETA = [
+          null,
+          [26, 7, 1, []],
+          [44, 10, 1, [6, 18]],
+          [70, 15, 1, [6, 22]],
+          [100, 20, 1, [6, 26]],
+          [134, 26, 1, [6, 30]],
+          [172, 18, 2, [6, 34]],
+          [196, 20, 2, [6, 22, 38]],
+          [242, 24, 2, [6, 24, 42]],
+          [292, 30, 2, [6, 26, 46]],
+          [346, 18, 4, [6, 28, 50]],
+        ];
+        let ver = 1;
+        while (ver <= 10) {
+          const dataCap = VMETA[ver][0] - VMETA[ver][1] * VMETA[ver][2];
+          const hdrBits = 4 + (ver < 10 ? 8 : 16);
+          if (Math.ceil((hdrBits + bytes.length * 8) / 8) <= dataCap) break;
+          ver++;
+        }
+        if (ver > 10) ver = 10;
+        const [totalCW, ecPerBlk, numBlks, alignPos] = VMETA[ver];
+        const dataCW = totalCW - ecPerBlk * numBlks;
+        const size = ver * 4 + 17;
+
+        /* 1. Bit stream (Byte mode 0100 + length + UTF-8 bytes + terminator + pad) */
+        const bits = [];
+        const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+        pushBits(0b0100, 4);
+        const maxBytes = dataCW - (ver < 10 ? 2 : 3);
+        const payload = bytes.slice(0, Math.max(1, maxBytes));
+        pushBits(payload.length, ver < 10 ? 8 : 16);
+        payload.forEach((b) => pushBits(b, 8));
+        pushBits(0, Math.min(4, dataCW * 8 - bits.length));
+        while (bits.length % 8 !== 0) bits.push(0);
+        const codewords = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let v = 0;
+          for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
+          codewords.push(v);
+        }
+        const PADS = [0xec, 0x11];
+        for (let p = 0; codewords.length < dataCW; p++) codewords.push(PADS[p & 1]);
+
+        /* 2. GF(256) Reed-Solomon ECC */
+        const gfMul = (a, b) => {
+          let r = 0;
+          for (let i = 0; i < 8; i++) {
+            if (b & 1) r ^= a;
+            const hi = a & 0x80;
+            a = (a << 1) & 0xff;
+            if (hi) a ^= 0x1d;
+            b >>>= 1;
+          }
+          return r;
+        };
+        let gen = [1];
+        let root = 1;
+        for (let i = 0; i < ecPerBlk; i++) {
+          const next = new Array(gen.length + 1).fill(0);
+          for (let j = 0; j < gen.length; j++) {
+            next[j] ^= gen[j];
+            next[j + 1] ^= gfMul(gen[j], root);
+          }
+          gen = next;
+          root = gfMul(root, 2);
+        }
+        const rsRemainder = (data) => {
+          const rem = new Array(ecPerBlk).fill(0);
+          for (const b of data) {
+            const factor = b ^ rem.shift();
+            rem.push(0);
+            for (let i = 0; i < ecPerBlk; i++) rem[i] ^= gfMul(gen[i + 1], factor);
+          }
+          return rem;
+        };
+
+        /* Split into blocks & interleave */
+        const shortBlks = numBlks - (dataCW % numBlks);
+        const shortLen = Math.floor(dataCW / numBlks);
+        const dataBlks = [], ecBlks = [];
+        let off = 0;
+        for (let b = 0; b < numBlks; b++) {
+          const len = shortLen + (b >= shortBlks ? 1 : 0);
+          const slice = codewords.slice(off, off + len);
+          off += len;
+          dataBlks.push(slice);
+          ecBlks.push(rsRemainder(slice));
+        }
+        const finalCW = [];
+        const maxDataLen = shortLen + (shortBlks < numBlks ? 1 : 0);
+        for (let i = 0; i < maxDataLen; i++) for (const b of dataBlks) if (i < b.length) finalCW.push(b[i]);
+        for (let i = 0; i < ecPerBlk; i++) for (const b of ecBlks) finalCW.push(b[i]);
+
+        /* 3. Matrix setup + function patterns */
+        const mod = Array.from({ length: size }, () => new Uint8Array(size));
+        const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+        const setFunc = (r, c, v) => { if (r >= 0 && r < size && c >= 0 && c < size) { mod[r][c] = v ? 1 : 0; isFunc[r][c] = 1; } };
+        const drawFinder = (cr, cc) => {
+          for (let dr = -4; dr <= 4; dr++) for (let dc = -4; dc <= 4; dc++) {
+            const d = Math.max(Math.abs(dr), Math.abs(dc));
+            setFunc(cr + dr, cc + dc, d !== 2 && d !== 4);
+          }
+        };
+        drawFinder(3, 3);
+        drawFinder(3, size - 4);
+        drawFinder(size - 4, 3);
+        for (let i = 0; i < size; i++) {
+          if (!isFunc[6][i]) setFunc(6, i, i % 2 === 0);
+          if (!isFunc[i][6]) setFunc(i, 6, i % 2 === 0);
+        }
+        for (const r of alignPos) for (const c of alignPos) {
+          if (isFunc[r][c]) continue;
+          for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+            const d = Math.max(Math.abs(dr), Math.abs(dc));
+            setFunc(r + dr, c + dc, d !== 1);
           }
         }
-        return h('svg', { viewBox: '0 0 92 92', width: 92, height: 92, style: 'display:block;border:1px solid #cbd5e1;background:#ffffff;flex:none' }, rects);
+        /* Reserve format info & dark module */
+        for (let i = 0; i <= 8; i++) {
+          if (!isFunc[8][i]) setFunc(8, i, 0);
+          if (!isFunc[i][8]) setFunc(i, 8, 0);
+        }
+        for (let i = size - 8; i < size; i++) {
+          setFunc(8, i, 0);
+          setFunc(i, 8, 0);
+        }
+        setFunc(size - 8, 8, 1);
+        /* Version info (ver >= 7) */
+        if (ver >= 7) {
+          let rem = ver;
+          for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+          const vbits = (ver << 12) | rem;
+          for (let i = 0; i < 18; i++) {
+            const bit = (vbits >>> i) & 1;
+            const a = size - 11 + (i % 3), b = Math.floor(i / 3);
+            setFunc(a, b, bit);
+            setFunc(b, a, bit);
+          }
+        }
+
+        /* 4. Place data bits in zigzag */
+        let bitIdx = 0;
+        const totalBits = finalCW.length * 8;
+        for (let right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          for (let vert = 0; vert < size; vert++) {
+            const upward = ((right + 1) & 2) === 0;
+            const r = upward ? (size - 1 - vert) : vert;
+            for (let j = 0; j < 2; j++) {
+              const c = right - j;
+              if (!isFunc[r][c]) {
+                const bit = bitIdx < totalBits ? ((finalCW[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) : 0;
+                mod[r][c] = bit;
+                bitIdx++;
+              }
+            }
+          }
+        }
+
+        /* 5. Apply mask (evaluate 8 masks, pick lowest penalty) + write BCH format bits (EC L = 01) */
+        const maskFn = (m, r, c) => {
+          switch (m) {
+            case 0: return (r + c) % 2 === 0;
+            case 1: return r % 2 === 0;
+            case 2: return c % 3 === 0;
+            case 3: return (r + c) % 3 === 0;
+            case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+            case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+            case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+            default: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+          }
+        };
+        const writeFormat = (grid, m) => {
+          const data = (0b01 << 3) | m;
+          let rem = data;
+          for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+          const fbits = ((data << 10) | rem) ^ 0x5412;
+          for (let i = 0; i <= 5; i++) grid[i][8] = (fbits >>> i) & 1;
+          grid[7][8] = (fbits >>> 6) & 1;
+          grid[8][8] = (fbits >>> 7) & 1;
+          grid[8][7] = (fbits >>> 8) & 1;
+          for (let i = 9; i < 15; i++) grid[8][14 - i] = (fbits >>> i) & 1;
+          for (let i = 0; i < 8; i++) grid[8][size - 1 - i] = (fbits >>> i) & 1;
+          for (let i = 8; i < 15; i++) grid[size - 15 + i][8] = (fbits >>> i) & 1;
+        };
+        let bestMask = 0, bestPenalty = Infinity, bestGrid = null;
+        for (let m = 0; m < 8; m++) {
+          const g = mod.map((row, r) => row.map((v, c) => (!isFunc[r][c] && maskFn(m, r, c)) ? (v ^ 1) : v));
+          writeFormat(g, m);
+          let pen = 0, dark = 0;
+          for (let r = 0; r < size; r++) {
+            let run = 1;
+            for (let c = 0; c < size; c++) {
+              dark += g[r][c];
+              if (c > 0 && g[r][c] === g[r][c - 1]) { run++; if (run === 5) pen += 3; else if (run > 5) pen += 1; }
+              else run = 1;
+              if (r > 0 && c > 0 && g[r][c] === g[r - 1][c] && g[r][c] === g[r][c - 1] && g[r][c] === g[r - 1][c - 1]) pen += 3;
+            }
+          }
+          pen += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+          if (pen < bestPenalty) { bestPenalty = pen; bestMask = m; bestGrid = g; }
+        }
+        return bestGrid;
+      }
+
+      function renderInlineQrSvg(text) {
+        const grid = encodeQrMatrix(text);
+        const n = grid.length;
+        const quiet = 3;
+        const total = n + quiet * 2;
+        const rects = [h('rect', { x: 0, y: 0, width: total, height: total, fill: '#ffffff' })];
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (grid[r][c]) rects.push(h('rect', { x: c + quiet, y: r + quiet, width: 1, height: 1, fill: '#000028' }));
+          }
+        }
+        return h('svg', {
+          viewBox: `0 0 ${total} ${total}`,
+          width: 112,
+          height: 112,
+          'shape-rendering': 'crispEdges',
+          style: 'display:block;border:1px solid #cbd5e1;background:#ffffff;flex:none',
+          role: 'img',
+          'aria-label': 'Scannable QR Code for ZK-DPP Verification URL',
+        }, rects);
+      }
+
+      const EN_PRODUCT_MAP = {
+        '7208': 'Hot-Rolled Steel Coil',
+        '7214': 'Steel Bars & Rods',
+        '7216': 'Steel Angles & Sections',
+        '7601': 'Unwrought Primary Aluminum',
+        '7606': 'Aluminum Plates & Strips',
+        '2523': 'Portland Cement Clinker',
+        '3102': 'Nitrogenous Fertilizer (Urea)',
+        '2804': 'Industrial Hydrogen',
+        '2716': 'Electrical Energy',
+      };
+      function enProductLabel(r) {
+        const raw = String((r && r.productName) || '').trim();
+        const cn = String((r && r.cnCode) || '').slice(0, 4);
+        const hasCjk = /[\u4e00-\u9fff]/.test(raw);
+        if (raw && !hasCjk) return `${raw} · CN ${r.cnCode || '—'}`;
+        const mapped = EN_PRODUCT_MAP[cn] || 'Industrial CBAM Product';
+        return `${mapped} · CN ${(r && r.cnCode) || '—'}`;
+      }
+      function enProducerLabel(r) {
+        const raw = String((r && r.entName) || '').trim();
+        if (raw && !/[\u4e00-\u9fff]/.test(raw)) return raw;
+        return raw ? `Verified Industrial Producer (CN · #${r.entId || '1'})` : 'Verified Industrial Producer';
       }
 
       async function runVerify(target) {
@@ -1396,7 +1629,7 @@
               h('div', { class: 'dpp-en-grid' }, [
                 h('div', { class: 'dpp-en-cell' }, [
                   h('div', { class: 'dpp-en-lbl' }, 'Product & CN Code'),
-                  h('div', { class: 'dpp-en-val' }, `${r.productName || 'Industrial Product'} · CN ${r.cnCode || '—'}`),
+                  h('div', { class: 'dpp-en-val' }, enProductLabel(r)),
                 ]),
                 h('div', { class: 'dpp-en-cell' }, [
                   h('div', { class: 'dpp-en-lbl' }, 'Export Batch & Net Mass'),
@@ -1404,7 +1637,7 @@
                 ]),
                 h('div', { class: 'dpp-en-cell' }, [
                   h('div', { class: 'dpp-en-lbl' }, 'Producer / Issuer'),
-                  h('div', { class: 'dpp-en-val' }, r.entName || 'Verified Industrial Producer'),
+                  h('div', { class: 'dpp-en-val' }, enProducerLabel(r)),
                 ]),
                 h('div', { class: 'dpp-en-cell' }, [
                   h('div', { class: 'dpp-en-lbl' }, 'Reporting Period'),
@@ -1428,7 +1661,7 @@
                 h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' }, [
                   h('div', {}, [
                     h('div', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Cryptographic Proof Verification'),
-                    h('div', { class: 'dpp-en-mono', style: 'font-size:12px;color:#334155;margin-top:3px' },
+                    h('div', { class: 'dpp-en-mono', style: 'font-size:12px;color:#ccccd4;margin-top:3px' },
                       `Pedersen Commitment: ${r.commitment ? String(r.commitment).slice(0, 32) + '…' : '—'}`),
                   ]),
                   h('button', {
@@ -1489,7 +1722,7 @@
                 renderInlineQrSvg(`${location.origin}${location.pathname}#/zk/dpp/en/${encodeURIComponent((r && r.dppId) || inputId.value || '')}`),
                 h('div', { style: 'flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:11.5px' }, [
                   h('div', {}, [h('b', {}, 'Passport ID: '), h('span', { class: 'dpp-en-mono' }, (r && (r.verifyCode || r.dppId)) || inputId.value || '—')]),
-                  h('div', {}, [h('b', {}, 'Product / CN Code: '), h('span', {}, r ? `${r.productName || '—'} (CN ${r.cnCode || '—'})` : '—')]),
+                  h('div', {}, [h('b', {}, 'Product / CN Code: '), h('span', {}, r ? enProductLabel(r) : '—')]),
                   h('div', {}, [h('b', {}, 'Export Batch & Mass: '), h('span', { class: 'dpp-en-mono' }, r ? `${r.batchNo || '—'} · ${fmtNum(r.quantityTon, 2)} t` : '—')]),
                   h('div', {}, [h('b', {}, 'Compliance Band: '), h('span', { class: 'dpp-en-mono' }, r ? (r.thresholdOk ? `PASS (≤ ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t)` : `EXCEEDS (> ${fmtNum(r.thresholdIntensity, 3)})`) : 'Pending Verification')]),
                   h('div', { style: 'grid-column:1 / -1;word-break:break-all' }, [h('b', {}, 'Verification URL: '), h('span', { class: 'dpp-en-mono' }, `${location.origin}${location.pathname}#/zk/dpp/en/${encodeURIComponent((r && r.dppId) || inputId.value || '')}`)]),

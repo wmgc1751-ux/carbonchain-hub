@@ -4,7 +4,7 @@
  */
 export const BUILD_INFO = {
   version: '2.0.0-worker',
-  builtAt: '2026-12-29 04:33:40 UTC',
-  gitSha: '7a5129408',
+  builtAt: '2026-12-29 04:54:28 UTC',
+  gitSha: '2f514da62',
   gitBranch: 'main',
 };

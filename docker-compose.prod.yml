@@ -14,18 +14,19 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?请设置独立强随机 DB_ROOT_PASSWORD}
       MYSQL_DATABASE: ${DB_NAME:-carbon_chain}
-      MYSQL_USER: ${DB_USER:-cch_biz_rw}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?请设置业务最小权限账号 DB_PASSWORD}
+      DB_USER: ${DB_USER:-cch_biz_rw}
+      DB_PASSWORD: ${DB_PASSWORD:?请设置业务最小权限账号 DB_PASSWORD}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-authentication-plugin=mysql_native_password
     volumes:
       - biz-db-data:/var/lib/mysql
+      - ./db/docker-init/01-biz-least-priv.sh:/docker-entrypoint-initdb.d/01-biz-least-priv.sh:ro
     networks:
       - cch-internal
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$DB_USER -p$$DB_PASSWORD --silent"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -37,13 +38,15 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${LEDGER_DB_ROOT_PASSWORD:?请设置独立强随机 LEDGER_DB_ROOT_PASSWORD}
       MYSQL_DATABASE: ${LEDGER_DB_NAME:-carbon_chain_ledger}
+      LEDGER_DB_USER: ${LEDGER_DB_USER:-cch_ledger_append}
+      LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:?请设置账本只追加账号 LEDGER_DB_PASSWORD}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-authentication-plugin=mysql_native_password
     volumes:
       - ledger-db-data:/var/lib/mysql
-      - ./db/docker-init/02-ledger-append-only.sql:/docker-entrypoint-initdb.d/02-ledger-append-only.sql:ro
+      - ./db/docker-init/02-ledger-append-only.sh:/docker-entrypoint-initdb.d/02-ledger-append-only.sh:ro
     networks:
       - cch-internal
     healthcheck:

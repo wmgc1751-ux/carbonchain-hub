@@ -915,13 +915,21 @@
 
       return () => {
         const o = oracle.value;
-        const bpsMid = o && o.sllBenefit ? Number(o.sllBenefit.suggestedBps || o.sllBenefit.bpsMid || o.sllBenefit.maxBps || 30) : 30;
-        const ltvPct = o && o.quotaPledge ? Number(o.quotaPledge.suggestedLtvPct || o.quotaPledge.ltvPct || 65) : 65;
+        const gateLevel = (o && (o.gateLevel || o.grade || o.tier)) || 'L3';
+        const creditRating = (o && o.creditRating) || gateLevel;
+        const confScore = o && o.confidenceScore !== undefined ? `${o.confidenceScore} / 100` : '数据质量置信等级';
+        const sll = (o && (o.sllInterestDiscount || o.sllBenefit)) || {};
+        const pledge = (o && (o.quotaPledgeRatio || o.quotaPledge)) || {};
+        const inp = (o && o.inputs) || {};
+        const entObj = (o && o.enterprise) || {};
+        const bpsMid = Number(sll.recommendedBps ?? sll.suggestedBps ?? sll.bpsMid ?? 30);
+        const ltvPct = Number(pledge.recommendedPct ?? pledge.suggestedLtvPct ?? pledge.ltvPct ?? 65);
+        const u95Pct = inp.u95RelPct !== undefined && inp.u95RelPct !== null ? Number(inp.u95RelPct) : null;
         const annualInterestSaveWan = Number(loanWan.value || 0) * (bpsMid / 10000);
         const pledgeCreditWan = (Number(quotaTon.value || 0) * Number(ceaPrice.value || 0) * (ltvPct / 100)) / 10000;
 
         return h('x-page', {
-          title: '绿色金融碳数据置信评级（Carbon-Credit-Oracle）',
+          title: `绿色金融碳数据置信评级${entObj.entName ? ' · ' + entObj.entName : ''}`,
           desc: '基于五级不确定度门控（L1–L5）与 L3 账本完整性，为银行转型金融 SLL 利率优惠与配额质押融资提供可验证技术评级。',
         }, {
           actions: () => [
@@ -935,10 +943,10 @@
             err.value ? h('div', { class: 'alertbar err' }, err.value) : null,
             o ? [
               kpiGrid([
-                { label: '置信评级（L1–L5）', value: o.grade || o.tier || 'L3', tone: ['L1', 'L2'].includes(o.grade || o.tier) ? 'carbon' : 'sky', icon: 'shield', foot: o.gradeLabel || '数据质量置信等级' },
-                { label: 'SLL 建议降息', value: `${bpsMid} bps`, tone: 'carbon', icon: 'coin', foot: (o.sllBenefit && o.sllBenefit.rangeText) || '可持续发展挂钩贷款参考区间' },
-                { label: '建议配额质押率', value: `${ltvPct}%`, tone: 'chain', icon: 'target', foot: '碳配额质押融资折率参考' },
-                { label: '不确定度 U95', value: (o.u95Rel !== null && o.u95Rel !== undefined) ? (Number(o.u95Rel) * 100).toFixed(2) + '%' : '未实测（上限 L3）', tone: 'sky', icon: 'chart', foot: o.u95Rel === null ? '缺实测不确定度时强制封顶 L3' : 'GUM + JCGM 101 蒙特卡洛' },
+                { label: '置信评级（L1–L5）', value: `${gateLevel} · ${creditRating}`, tone: ['L1', 'L2'].includes(gateLevel) ? 'carbon' : 'sky', icon: 'shield', foot: `置信评分 ${confScore}` },
+                { label: 'SLL 建议降息', value: `${bpsMid} bps`, tone: 'carbon', icon: 'coin', foot: Array.isArray(sll.rangeBps) ? `参考区间 ${sll.rangeBps[0]}–${sll.rangeBps[1]} bps` : '可持续发展挂钩贷款参考区间' },
+                { label: '建议配额质押率', value: `${ltvPct}%`, tone: 'chain', icon: 'target', foot: Array.isArray(pledge.rangePct) ? `参考区间 ${pledge.rangePct[0]}%–${pledge.rangePct[1]}%` : '碳配额质押融资折率参考' },
+                { label: '不确定度 U95', value: u95Pct !== null ? `${u95Pct.toFixed(2)}%` : '未实测（封顶 L3）', tone: inp.u95CapApplied ? 'amber' : 'sky', icon: 'chart', foot: inp.u95CapApplied ? 'u95Rel 为空已触发封顶 L3 门控' : 'GUM + JCGM 101 蒙特卡洛' },
               ]),
 
               h('x-card', { title: '交互式转型金融效益算账器（SLL 省息 + 配额质押额度）' }, {
@@ -960,7 +968,7 @@
                   h('div', { class: 'hh-cbam-delta' },
                     `预计 SLL 年省息 ¥${num(annualInterestSaveWan, 2)} 万元 · 预计可获配额质押授信额度 ¥${num(pledgeCreditWan, 2)} 万元`),
                   h('div', { class: 'tiny dim mt-8' },
-                    (o.disclaimer || '合规声明：本评级纯属第三方碳数据质量与完整性技术指标服务，不构成授信承诺，不涉及任何资金清算或类金融牌照业务。')),
+                    (o.complianceDisclaimer || o.disclaimer || '合规声明：本评级纯属第三方碳数据质量与完整性技术指标服务，不构成授信承诺，不涉及任何资金清算或类金融牌照业务。')),
                 ]),
               }),
 
@@ -1010,33 +1018,55 @@
 
       onMounted(() => { if (codeInput.value) loadView(codeInput.value); });
 
-      return () => h('x-page', {
-        title: '银行转型金融 · 碳数据置信评级只读尽调（免登录）',
-        desc: '由企业签发 7 天有效只读尽调码，供商业银行风控部免注册核验 L1–L5 置信评级、SLL 降息与质押率参考。',
-      }, {
-        default: () => h('div', { class: 'col gap-16' }, [
-          h('x-card', { title: '输入银行尽调码（BNK-...）' }, {
-            default: () => h('div', { class: 'card-body flex gap-10 wrap' }, [
-              h('input', {
-                class: 'input', style: 'flex:1;min-width:240px', placeholder: 'BNK-...',
-                value: codeInput.value, onInput: (e) => { codeInput.value = e.target.value; },
-              }),
-              h('button', { class: 'btn sm primary', disabled: loading.value, onClick: () => loadView() }, loading.value ? '查询中…' : '查询评级'),
-            ]),
-          }),
-          err.value ? h('div', { class: 'alertbar err' }, err.value) : null,
-          data.value ? h('x-card', { title: `脱敏尽调回执 · ${data.value.entName || '受评企业'}` }, {
-            default: () => h('div', { class: 'card-body' }, [
-              kpiGrid([
-                { label: '置信评级', value: data.value.grade || data.value.tier || 'L3', tone: 'carbon', icon: 'shield' },
-                { label: 'SLL 建议降息', value: `${(data.value.sllBenefit && (data.value.sllBenefit.suggestedBps || data.value.sllBenefit.maxBps)) || 30} bps`, tone: 'sky', icon: 'coin' },
-                { label: '配额质押率', value: `${(data.value.quotaPledge && (data.value.quotaPledge.suggestedLtvPct || data.value.quotaPledge.ltvPct)) || 65}%`, tone: 'chain', icon: 'target' },
+      return () => {
+        const d = data.value;
+        const entName = (d && ((d.enterprise && d.enterprise.entName) || d.entName)) || '受评企业';
+        const gateLevel = (d && (d.gateLevel || d.grade || d.tier)) || 'L3';
+        const creditRating = (d && d.creditRating) || gateLevel;
+        const sll = (d && (d.sllInterestDiscount || d.sllBenefit)) || {};
+        const pledge = (d && (d.quotaPledgeRatio || d.quotaPledge)) || {};
+        const inp = (d && d.inputs) || {};
+        const ev = (d && d.evidenceBasis) || {};
+
+        return h('x-page', {
+          title: '银行转型金融 · 碳数据置信评级只读尽调（免登录）',
+          desc: '由企业签发 7 天有效只读尽调码，供商业银行风控部免注册核验 L1–L5 置信评级、SLL 降息与质押率参考。',
+        }, {
+          actions: () => [
+            d ? h('button', { class: 'btn sm primary no-print', onClick: () => window.print() }, 'A4 打印尽调报告') : null,
+          ],
+          default: () => h('div', { class: 'col gap-16 hh-cbam-print' }, [
+            h('x-card', { title: '输入银行尽调码（BNK-...）', class: 'no-print' }, {
+              default: () => h('div', { class: 'card-body flex gap-10 wrap' }, [
+                h('input', {
+                  class: 'input', style: 'flex:1;min-width:240px', placeholder: 'BNK-...',
+                  value: codeInput.value, onInput: (e) => { codeInput.value = e.target.value; },
+                  onKeydown: (e) => { if (e.key === 'Enter') loadView(); },
+                }),
+                h('button', { class: 'btn sm primary', disabled: loading.value, onClick: () => loadView() }, loading.value ? '查询中…' : '查询评级'),
               ]),
-              h('div', { class: 'tiny dim mt-12' }, data.value.disclaimer || '纯技术数据评级参考，不涉及资金清算，最终授信以银行风控审批为准。'),
-            ]),
-          }) : null,
-        ]),
-      });
+            }),
+            err.value ? h('div', { class: 'alertbar err' }, err.value) : null,
+            d ? h('x-card', { title: `脱敏尽调回执 · ${entName}` }, {
+              default: () => h('div', { class: 'card-body col gap-14' }, [
+                kpiGrid([
+                  { label: '置信评级', value: `${gateLevel} · ${creditRating}`, tone: ['L1', 'L2'].includes(gateLevel) ? 'carbon' : 'sky', icon: 'shield', foot: d.confidenceScore !== undefined ? `综合评分 ${d.confidenceScore}/100` : '' },
+                  { label: 'SLL 建议降息', value: `${sll.recommendedBps ?? sll.suggestedBps ?? 30} bps`, tone: 'carbon', icon: 'coin', foot: Array.isArray(sll.rangeBps) ? `区间 ${sll.rangeBps[0]}–${sll.rangeBps[1]} bps` : '' },
+                  { label: '配额质押率', value: `${pledge.recommendedPct ?? pledge.suggestedLtvPct ?? 65}%`, tone: 'chain', icon: 'target', foot: Array.isArray(pledge.rangePct) ? `区间 ${pledge.rangePct[0]}%–${pledge.rangePct[1]}%` : '' },
+                  { label: '不确定度 U95', value: (inp.u95RelPct !== undefined && inp.u95RelPct !== null) ? `${Number(inp.u95RelPct).toFixed(2)}%` : '未实测（封顶 L3）', tone: 'sky', icon: 'chart' },
+                ]),
+                h('dl', { class: 'intl-kv' }, [
+                  h('dt', {}, '核算批次号'), h('dd', {}, ev.batchNo || ev.calcBatchNo || '—'),
+                  h('dt', {}, '核查与复核状态'), h('dd', {}, ev.verificationStatus || ev.reviewStatus || (ev.reviewedCount !== undefined ? `已复核 ${ev.reviewedCount} 条` : '—')),
+                  h('dt', {}, 'L3 权威链锚定高度'), h('dd', {}, ev.chainBlockIndex !== undefined && ev.chainBlockIndex !== null ? `区块 #${ev.chainBlockIndex}` : (ev.l3BlockHeight !== undefined ? `区块 #${ev.l3BlockHeight}` : '—')),
+                  h('dt', {}, '尽调码有效期'), h('dd', {}, String((d.token && d.token.expiresAt) || d.expiresAt || '—').slice(0, 19)),
+                ]),
+                h('div', { class: 'intl-warn' }, d.complianceDisclaimer || d.disclaimer || '纯技术数据评级参考，不涉及资金清算，最终授信以银行风控审批为准。'),
+              ]),
+            }) : null,
+          ]),
+        });
+      };
     },
   });
 

@@ -582,10 +582,88 @@ async function remediateFinding(rawCode, p = {}) {
   throw makeErr(`发现项 ${findingNo} 不存在`, 404);
 }
 
+/**
+ * V3.2.1 复用辅助函数：校验核查员 verifierKey（兼容数据库 access_code 与内存态常时间比对，且校验未过期）。
+ * 供 routes/zk.js（如 /api/zk/dpp/decrypt-trapdoor）等跨模块安全复用。
+ *
+ * @param {string|null} rawCode 核查访问码 VSB-...（可选；未传时按 verifierKey 在库/内存中检索）
+ * @param {string} verifierKey 核查员专属密钥 VK-...
+ * @returns {Promise<{valid:boolean, status:number, reason?:string, code?:string, entId?:number, verifierOrg?:string, expiresAt?:string}>}
+ */
+async function verifyVerifierKey(rawCode, verifierKey) {
+  const key = String(verifierKey || '').trim();
+  if (!key) {
+    return { valid: false, status: 403, reason: '缺少核查员专属密钥 verifierKey' };
+  }
+  const code = String(rawCode || '').trim();
+  if (code) {
+    try {
+      const tok = await loadToken(code);
+      assertVerifierKey(tok, key);
+      return {
+        valid: true,
+        status: 200,
+        code: tok.code,
+        entId: tok.entId,
+        verifierOrg: tok.verifierOrg,
+        expiresAt: tok.expiresAt,
+      };
+    } catch (e) {
+      return { valid: false, status: e.status || 403, reason: e.message };
+    }
+  }
+
+  /* 兼容仅传 verifierKey（未传 code）的调用场景：常时间比对内存态，再查数据库 */
+  const bGot = Buffer.from(key, 'utf8');
+  for (const tok of memTokens.values()) {
+    if (tok.status !== 'ACTIVE' || Date.now() > Date.parse(tok.expiresAt)) continue;
+    const exp = String(tok.verifierKey || '');
+    const bExp = Buffer.from(exp, 'utf8');
+    if (bExp.length === bGot.length && crypto.timingSafeEqual(bExp, bGot)) {
+      return {
+        valid: true,
+        status: 200,
+        code: tok.code,
+        entId: tok.entId,
+        verifierOrg: tok.verifierOrg,
+        expiresAt: tok.expiresAt,
+      };
+    }
+  }
+
+  if (await ensureSchema()) {
+    try {
+      const row = await db.one(
+        "SELECT access_code, verifier_key, ent_id, verifier_org, status, expires_at FROM verifier_sandbox_token WHERE verifier_key = ? AND status = 'ACTIVE' LIMIT 1",
+        [key]
+      );
+      if (row) {
+        const expMs = new Date(row.expires_at).getTime();
+        if (Date.now() > expMs) {
+          return { valid: false, status: 410, reason: '该核查员密钥已过期' };
+        }
+        const bExp = Buffer.from(String(row.verifier_key || ''), 'utf8');
+        if (bExp.length === bGot.length && crypto.timingSafeEqual(bExp, bGot)) {
+          return {
+            valid: true,
+            status: 200,
+            code: row.access_code,
+            entId: Number(row.ent_id),
+            verifierOrg: row.verifier_org,
+            expiresAt: new Date(row.expires_at).toISOString(),
+          };
+        }
+      }
+    } catch (e) { /* ignore db error */ }
+  }
+  return { valid: false, status: 403, reason: '核查员专属密钥 verifierKey 无效或已过期' };
+}
+
 module.exports = {
   MATERIALITY_THRESHOLD_PCT,
   createToken,
   getDossier,
   submitOrCloseFinding,
   remediateFinding,
+  verifyVerifierKey,
 };
