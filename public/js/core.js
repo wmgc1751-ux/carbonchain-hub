@@ -488,7 +488,7 @@
 
   function resolve() {
     let raw = location.hash.replace(/^#/, '');
-    if (!raw) raw = '/screen';
+    if (!raw) raw = '/';
     const [p, qs] = raw.split('?');
     const path = p || '/';
     const query = {};

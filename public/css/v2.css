@@ -1487,35 +1487,129 @@ html, body {
   color: #ffffff;
 }
 
-/* 60px 吸顶毛玻璃顶栏 */
+/* 60px 吸顶毛玻璃顶栏（Siemens Xcelerator 像素级 1:1） */
 .topbar, .topbar-public, .hh-xcel-topbar {
   height: 60px !important;
   min-height: 60px;
-  background: rgba(0, 0, 40, .72) !important;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(0, 0, 40, .64) !important;
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   border-bottom: 1px solid hsla(0, 0%, 100%, .16) !important;
-  padding: 0 0 0 24px !important;
+  box-shadow: 0 4px 4px rgba(0, 0, 40, .24);
+  padding: 0 !important;
+  transition: background .18s ease;
+}
+.hh-xcel-topbar:hover {
+  background: #000028 !important;
 }
 .topbar:not(.hh-xcel-topbar) {
   padding: 0 20px !important;
 }
-.hh-xcel-topbar-right {
+.hh-xcel-top-inner {
+  max-width: 1440px;
+  width: 100%;
+  height: 60px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+}
+.hh-xcel-top-brand {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  text-decoration: none;
+}
+.hh-xcel-top-nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-left: 24px;
+  overflow: hidden;
+}
+.hh-xcel-nav-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 60px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition: color .14s ease;
+}
+.hh-xcel-nav-link:hover, .hh-xcel-nav-link.is-on {
+  color: #00ffb9;
+}
+.hh-xcel-top-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 60px;
+  flex: none;
+}
+.hh-xcel-top-search {
+  width: 210px;
   height: 60px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  background: rgba(42, 47, 70, .502);
+  border-bottom: 1px solid hsla(0, 0%, 100%, .2);
+  padding: 0 12px;
 }
+.hh-xcel-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent !important;
+  border: 0 !important;
+  outline: none !important;
+  color: #ffffff !important;
+  font-size: 14px !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+.hh-xcel-search-input::placeholder {
+  color: rgba(255, 255, 255, .52);
+}
+.hh-xcel-search-btn {
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, .75);
+  cursor: pointer;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.hh-xcel-search-btn:hover { color: #00ffb9; }
+.hh-xcel-top-icon {
+  width: 44px;
+  height: 60px;
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, .86);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color .14s ease;
+}
+.hh-xcel-top-icon:hover { color: #00ffb9; }
 .hh-xcel-top-cta {
   height: 60px;
-  padding: 0 24px;
+  padding: 0 18px;
   border: 0;
   border-radius: 0 !important;
-  background: #00e6dc;
+  background: #00cccc;
   color: #000028;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: .02em;
+  letter-spacing: .01em;
   cursor: pointer;
   white-space: nowrap;
   transition: background .15s ease;
@@ -1529,7 +1623,7 @@ html, body {
   padding: 0;
 }
 .hh-xcel-pub-host {
-  max-width: 1680px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 20px 24px 48px;
 }
@@ -1554,9 +1648,9 @@ html, body {
   border-bottom: 1px solid hsla(0, 0%, 100%, .12) !important;
 }
 .btn.primary {
-  background: #00e6dc !important;
+  background: #00cccc !important;
   color: #000028 !important;
-  border: 1px solid #00e6dc !important;
+  border: 1px solid #00cccc !important;
   font-weight: 700;
 }
 .btn.primary:hover {
@@ -1564,7 +1658,7 @@ html, body {
   border-color: #00ffb9 !important;
 }
 .nav-item.active {
-  background: rgba(0, 230, 220, .14) !important;
+  background: rgba(0, 204, 204, .14) !important;
   color: #00ffb9 !important;
   border-left: 3px solid #00ffb9;
 }
@@ -1580,7 +1674,7 @@ html, body {
 }
 
 /* =====================================================================
-   Siemens Xcelerator Marketplace (/offering/1) 门户首页样式
+   Siemens Xcelerator Marketplace (/offering/1) V3.1 像素级 1:1 样式
    ===================================================================== */
 .xcel-page {
   background: #000028;
@@ -1588,172 +1682,216 @@ html, body {
   min-height: calc(100vh - 60px);
 }
 .xcel-container {
-  max-width: 1360px;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 0 32px;
+  padding: 0;
+}
+
+/* Gap #4: 50px 无底边面包屑栏 */
+.xcel-crumb-bar {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 12px 0;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .xcel-crumb {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, .64);
-  padding: 20px 0 12px;
-  border-bottom: 1px solid hsla(0, 0%, 100%, .10);
+  gap: 10px;
+  font-size: 14px;
+  line-height: 24px;
+  color: rgba(255, 255, 255, .8);
+  padding: 0;
+  border: 0;
 }
-.xcel-crumb b { color: #00ffb9; font-weight: 600; }
-
-/* 非对称 2 列 Hero */
-.xcel-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
-  gap: 40px;
-  padding: 40px 0 48px;
-  border-bottom: 1px solid hsla(0, 0%, 100%, .16);
-  align-items: stretch;
+.xcel-crumb .sep { color: rgba(255, 255, 255, .45); }
+.xcel-crumb b { color: #ffffff; font-weight: 600; }
+.xcel-crumb-acts {
+  display: flex;
+  align-items: center;
+  gap: 24px;
 }
-.xcel-kicker {
+.xcel-icon-btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, .8);
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  font-size: 16px;
+}
+.xcel-icon-btn:hover, .xcel-icon-btn.is-fav { color: #00ffb9; }
+
+/* Gap #5: Hero 区块（左 770px + margin-right 40px + 右 630×472.5px 无边框透明底） */
+.xcel-hero {
+  max-width: 1440px;
+  min-height: 472.5px;
+  display: flex;
+  align-items: center;
+  margin-top: 20px;
+  padding: 0;
+  border: 0;
+}
+.xcel-hero-left {
+  width: 770px;
+  max-width: 100%;
+  margin-right: 40px;
+  flex: none;
+}
+.xcel-hero-kicker {
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: #00ffb9;
-  margin-bottom: 14px;
+  line-height: 20px;
+  color: #ccccd4;
+  font-weight: 400;
 }
 .xcel-hero h1 {
-  margin: 0 0 16px;
-  font-size: clamp(28px, 3.4vw, 44px);
-  line-height: 1.16;
-  font-weight: 800;
-  letter-spacing: -.01em;
+  margin: 16px 0 0;
+  font-size: 40px;
+  line-height: 48px;
+  font-weight: 700;
   color: #ffffff;
+  letter-spacing: 0;
 }
-.xcel-hero-sub {
-  font-size: 15px;
-  line-height: 1.75;
-  color: rgba(255, 255, 255, .82);
-  margin: 0 0 20px;
-  max-width: 680px;
+.xcel-hero-tagline {
+  margin: 8px 0 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 400;
+  color: rgba(255, 255, 255, .6);
 }
-.xcel-pills {
+.xcel-hero-desc {
+  margin: 20px 0 0;
+  font-size: 16px;
+  line-height: 26px;
+  color: rgba(255, 255, 255, .8);
+}
+.xcel-hero-ctas {
+  margin-top: 60px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 26px;
+  gap: 24px;
 }
-.xcel-pill {
-  font-size: 11.5px;
+.xcel-hero-btn {
+  height: 45.6px;
+  padding: 8px 28px;
+  font-size: 18px;
+  line-height: 28px;
   font-weight: 600;
-  padding: 4px 12px;
-  border: 1px solid hsla(0, 0%, 100%, .26);
-  color: rgba(255, 255, 255, .88);
-  background: rgba(255, 255, 255, .04);
-}
-.xcel-pill.accent {
-  border-color: #00ffb9;
-  color: #00ffb9;
-  background: rgba(0, 255, 185, .08);
-}
-
-/* 4 态直角 CTA 组 */
-.xcel-cta-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  max-width: 560px;
-}
-.xcel-cta {
+  border-radius: 0;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 44px;
-  padding: 0 16px;
-  border-radius: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  cursor: pointer;
+  justify-content: center;
   text-decoration: none;
-  transition: background .15s ease, border-color .15s ease, color .15s ease;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
 }
-.xcel-cta.primary {
-  background: #00e6dc;
+.xcel-hero-btn.primary {
+  background: #00cccc;
   color: #000028;
-  border: 1px solid #00e6dc;
+  border: 1px solid #00cccc;
 }
-.xcel-cta.primary:hover { background: #00ffb9; border-color: #00ffb9; }
-.xcel-cta.petrol {
-  background: #00af8e;
-  color: #000028;
-  border: 1px solid #00af8e;
+.xcel-hero-btn.primary:hover {
+  background: #00ffb9;
+  border-color: #00ffb9;
 }
-.xcel-cta.petrol:hover { background: #00c9a3; border-color: #00c9a3; }
-.xcel-cta.outline {
+.xcel-hero-btn.outline {
   background: transparent;
-  color: #ffffff;
-  border: 1px solid hsla(0, 0%, 100%, .36);
+  color: #00cccc;
+  border: 1px solid #00cccc;
 }
-.xcel-cta.outline:hover { border-color: #00ffb9; color: #00ffb9; }
+.xcel-hero-btn.outline:hover {
+  color: #00ffb9;
+  border-color: #00ffb9;
+  background: rgba(0, 255, 185, .06);
+}
+.xcel-hero-visual {
+  width: 630px;
+  height: 472.5px;
+  flex: none;
+  background: transparent;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 
-/* Hero 右侧实时可信遥测面板 */
-.xcel-hero-panel {
-  background: #23233c;
-  border: 1px solid hsla(0, 0%, 100%, .18);
-  padding: 24px;
+/* Gap #5 下半部分：概览下方独立 border-y 主题/行业胶囊区 */
+.xcel-taxonomy {
+  border-top: 1px solid #262648;
+  border-bottom: 1px solid #262648;
+  padding: 24px 0;
+  margin: 48px 0 100px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
 }
-.xcel-metrics-2x2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  background: hsla(0, 0%, 100%, .14);
-  border: 1px solid hsla(0, 0%, 100%, .14);
+.xcel-tax-row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
 }
-.xcel-metric-cell {
-  background: #171734;
-  padding: 16px;
+.xcel-tax-lbl {
+  width: 32px;
+  flex: none;
+  font-size: 12px;
+  color: #ccccd4;
 }
-.xcel-metric-num {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 24px;
-  font-weight: 800;
-  color: #00ffb9;
-  line-height: 1.2;
+.xcel-tax-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
 }
-.xcel-metric-lbl {
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, .72);
-  margin-top: 4px;
+.xcel-tax-chip {
+  height: 28px;
+  padding: 0 16px;
+  border: 1px solid #007082;
+  border-radius: 30px !important;
+  color: #00a3ab;
+  font-size: 12px;
+  line-height: 26px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  cursor: default;
+  transition: color .14s ease, border-color .14s ease;
+}
+.xcel-tax-chip:hover {
+  color: #00cccc;
+  border-color: #00cccc;
 }
 
-/* 主体布局：左内容 + 右侧吸顶目录锚点轨 */
+/* Gap #2 & #6: 双栏主体（1260px 主列 + 45px gap + 135px 右侧吸顶目录轨） */
 .xcel-body-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 230px;
-  gap: 40px;
-  padding: 40px 0 64px;
-  align-items: start;
+  display: flex;
+  align-items: flex-start;
+  gap: 45px;
+  padding: 0 0 80px;
+}
+.xcel-main-col {
+  width: 1260px;
+  flex: 1;
+  min-width: 0;
 }
 .xcel-rail {
+  width: 135px;
+  max-width: 160px;
+  flex: none;
   position: sticky;
-  top: 84px;
-  border-left: 1px solid hsla(0, 0%, 100%, .16);
-  padding-left: 18px;
-}
-.xcel-rail-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .12em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, .52);
-  margin-bottom: 12px;
+  top: 80px;
+  align-self: flex-start;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-left: 4px solid #262648;
+  padding-left: 0;
 }
 .xcel-rail-btn {
   display: block;
@@ -1761,209 +1899,462 @@ html, body {
   text-align: left;
   background: transparent;
   border: 0;
-  border-left: 2px solid transparent;
-  margin-left: -19px;
-  padding: 8px 0 8px 17px;
-  color: rgba(255, 255, 255, .72);
-  font-size: 13px;
+  border-left: 4px solid transparent;
+  margin-left: -4px;
+  padding: 0 0 0 14px;
+  color: #ccccd4;
+  font-size: 14px;
+  line-height: 30px;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: color .14s ease, border-color .14s ease;
+}
+.xcel-rail-btn.is-sub {
+  padding-left: 26px;
+  line-height: 34px;
+  font-size: 13px;
 }
 .xcel-rail-btn:hover { color: #ffffff; }
 .xcel-rail-btn.active {
-  color: #00ffb9;
+  color: #ebebee;
   border-left-color: #00ffb9;
   font-weight: 700;
 }
 
-/* 章节头与 4-Tab 产品详情 */
-.xcel-sec {
-  padding-bottom: 48px;
-  margin-bottom: 48px;
-  border-bottom: 1px solid hsla(0, 0%, 100%, .14);
-}
-.xcel-sec:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
-.xcel-sec-num {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: #00ffb9;
-  letter-spacing: .12em;
-  text-transform: uppercase;
-  margin-bottom: 6px;
-}
-.xcel-sec h2 {
-  margin: 0 0 10px;
-  font-size: 26px;
-  font-weight: 800;
-  color: #ffffff;
-}
-.xcel-sec-lead {
-  font-size: 14px;
-  color: rgba(255, 255, 255, .76);
-  line-height: 1.7;
-  margin: 0 0 22px;
-}
-.xcel-tabs {
+/* Gap #7: 1260×60px 均分 4-Tab 吸顶横条 */
+.xcel-sticky-tabs {
+  width: 100%;
+  height: 60px;
   display: flex;
-  gap: 0;
-  border-bottom: 1px solid hsla(0, 0%, 100%, .18);
-  margin-bottom: 22px;
-  flex-wrap: wrap;
+  gap: 2px;
+  background: #01012b;
+  position: sticky;
+  top: 60px;
+  z-index: 9;
+  margin-bottom: 40px;
 }
-.xcel-tab {
-  background: transparent;
+.xcel-sticky-tab {
+  flex: 1;
+  height: 60px;
+  padding: 0 0 0 24px;
+  text-align: left;
+  background: #01012b;
   border: 0;
-  border-bottom: 3px solid transparent;
-  padding: 12px 20px;
-  color: rgba(255, 255, 255, .72);
-  font-size: 13.5px;
-  font-weight: 600;
+  border-bottom: 2px solid #4c4c68;
+  color: #ccccd4;
+  font-size: 18px;
+  font-weight: 700;
   cursor: pointer;
+  transition: color .15s ease, border-color .15s ease;
 }
-.xcel-tab:hover { color: #ffffff; }
-.xcel-tab.on {
-  color: #00ffb9;
-  border-bottom-color: #00ffb9;
+.xcel-sticky-tab:hover { color: #ffffff; }
+.xcel-sticky-tab.on {
+  color: #00d7a0;
+  border-bottom: 2px solid #00d7a0;
 }
 
-/* #00af8e 石油青核心价值双栏高光块（西门子标志性视觉锚） */
-.xcel-petrol-box {
-  background: #00af8e;
-  color: #000028;
-  padding: 32px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 28px;
+/* 内容章节通用 */
+.xcel-sec {
+  margin-bottom: 72px;
+  scroll-margin-top: 136px;
+}
+.xcel-sec-title {
+  margin: 0 0 24px;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 700;
+  color: #ccccd4;
+}
+.xcel-sub-p {
+  margin: 0 0 24px;
+  font-size: 16px;
+  line-height: 26px;
+  color: rgba(255, 255, 255, .82);
+}
+
+/* 3 档服务包对比矩阵表 */
+.xcel-matrix-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  background: #141436;
+  border: 1px solid #262648;
   margin-top: 24px;
 }
-.xcel-petrol-box h3 {
-  margin: 0 0 10px;
-  font-size: 20px;
-  font-weight: 800;
-  color: #000028;
+.xcel-matrix-tbl th, .xcel-matrix-tbl td {
+  padding: 14px 16px;
+  border: 1px solid #262648;
+  font-size: 14px;
+  line-height: 22px;
+  text-align: left;
 }
-.xcel-petrol-box p, .xcel-petrol-box li {
-  font-size: 13.5px;
-  line-height: 1.7;
-  color: #000028;
-}
-.xcel-petrol-stat {
-  font-family: var(--mono);
-  font-size: 28px;
-  font-weight: 900;
-  color: #000028;
-  line-height: 1.15;
-}
-
-/* 3 大标准工业 SKU 配置器 */
-.xcel-sku-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.xcel-sku-card {
+.xcel-matrix-tbl th {
   background: #23233c;
-  border: 1px solid hsla(0, 0%, 100%, .18);
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
-  transition: border-color .15s ease, background .15s ease;
-}
-.xcel-sku-card.is-selected {
-  border-color: #00ffb9;
-  background: #282848;
-  box-shadow: inset 0 3px 0 #00ffb9;
-}
-.xcel-sku-code {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  color: #00e6dc;
-  letter-spacing: .06em;
-}
-.xcel-sku-price {
-  font-family: var(--mono);
-  font-size: 26px;
-  font-weight: 800;
   color: #ffffff;
-  font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
-.xcel-sku-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.xcel-matrix-tbl td { color: rgba(255, 255, 255, .84); }
+.xcel-matrix-tbl td.ok { color: #00ffb9; font-weight: 700; text-align: center; }
+
+/* 3×2 工业优势网格 */
+.xcel-adv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+.xcel-adv-card {
+  background: #23233c;
+  padding: 24px;
+  border: 1px solid hsla(0, 0%, 100%, .10);
+}
+.xcel-adv-ico {
+  width: 40px;
+  height: 40px;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12.8px;
-  color: rgba(255, 255, 255, .84);
-}
-.xcel-sku-list li::before {
-  content: "▪ ";
+  align-items: center;
+  justify-content: center;
   color: #00ffb9;
+  border: 1px solid rgba(0, 255, 185, .36);
+  margin-bottom: 16px;
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+}
+.xcel-adv-card h4 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  line-height: 26px;
+  color: #ffffff;
+}
+.xcel-adv-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: rgba(255, 255, 255, .76);
 }
 
-/* 4 列实证案例与生态伙伴网格 */
-.xcel-grid-4 {
+/* Gap #8: 两个独立的 #00af8e 石油青卡片（获益 | 特点） */
+.xcel-value-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 24px;
 }
-.xcel-case-card {
-  background: #23233c;
-  border: 1px solid hsla(0, 0%, 100%, .16);
-  padding: 20px;
+.xcel-value-card {
+  background: #00af8e;
+  color: #000028;
+  padding: 24px;
+  border-radius: 0;
+}
+.xcel-value-card h3 {
+  margin: 0 0 16px;
+  font-size: 24px;
+  line-height: 34px;
+  font-weight: 700;
+  color: #000028;
+}
+.xcel-value-card ul {
+  margin: 0;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.xcel-case-card h4 {
+.xcel-value-card li, .xcel-value-card p {
+  font-size: 16px;
+  line-height: 24px;
+  color: #000028;
   margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: #ffffff;
-}
-.xcel-case-card p {
-  margin: 0;
-  font-size: 12.6px;
-  line-height: 1.65;
-  color: rgba(255, 255, 255, .74);
 }
 
-/* 深蓝工业 Footer */
+/* Gap #9: 西门子同款横向矩形 SKU 芯片选配器 */
+.xcel-buy-box {
+  background: #141436;
+  border: 1px solid #262648;
+  padding: 32px;
+}
+.xcel-buy-row {
+  display: flex;
+  align-items: flex-start;
+  margin-bottom: 20px;
+}
+.xcel-buy-lbl {
+  width: 180px;
+  flex: none;
+  font-size: 16px;
+  line-height: 34px;
+  color: #ffffff;
+}
+.xcel-sku-chips {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.xcel-sku-chip {
+  padding: 6px 24px;
+  font-size: 14px;
+  line-height: 22px;
+  border: 1px solid #00cccc;
+  color: #00cccc;
+  background: transparent;
+  border-radius: 0;
+  margin: 0 16px 16px 0;
+  cursor: pointer;
+  transition: border-color .14s ease, color .14s ease, background .14s ease;
+}
+.xcel-sku-chip:hover {
+  border-color: #00ffb9;
+  color: #00ffb9;
+}
+.xcel-sku-chip.is-on {
+  border-color: #00ffb9;
+  color: #00ffb9;
+  background: rgba(0, 255, 185, .08);
+  font-weight: 700;
+}
+.xcel-stepper {
+  width: 112px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #b3b3be;
+  background: transparent;
+}
+.xcel-stepper button {
+  width: 32px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  font-size: 16px;
+  cursor: pointer;
+}
+.xcel-stepper button:hover { color: #00ffb9; }
+.xcel-stepper span {
+  flex: 1;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 14px;
+  color: #ffffff;
+}
+.xcel-buy-foot {
+  border-top: 1px solid #262648;
+  padding-top: 24px;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 16px;
+}
+.xcel-buy-summary {
+  font-size: 14px;
+  line-height: 22px;
+  color: #ffffff;
+  text-align: right;
+}
+.xcel-buy-link {
+  color: #4ea1db;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-size: 14px;
+  text-decoration: underline;
+  margin-left: 8px;
+}
+.xcel-buy-ctas {
+  display: flex;
+  gap: 16px;
+}
+.xcel-buy-cta {
+  width: 136px;
+  height: 44px;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.xcel-buy-cta.primary {
+  background: #00cccc;
+  color: #000028;
+  border: 1px solid #00cccc;
+}
+.xcel-buy-cta.primary:hover { background: #00ffb9; border-color: #00ffb9; }
+.xcel-buy-cta.outline {
+  background: #000028;
+  color: #00cccc;
+  border: 1px solid #00cccc;
+}
+.xcel-buy-cta.outline:hover { color: #00ffb9; border-color: #00ffb9; }
+
+/* Gap #10: 4 列 297px 卡片网格（案例/方案 + 生态伙伴） */
+.xcel-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 24px;
+}
+.xcel-card-4 {
+  background: #23233c;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.xcel-card-cover {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #111138;
+  overflow: hidden;
+  display: block;
+}
+.xcel-card-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.xcel-card-title {
+  margin: 0 0 10px;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 700;
+  color: #ebebee;
+}
+.xcel-card-desc {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  line-height: 21px;
+  color: rgba(255, 255, 255, .72);
+  flex: 1;
+}
+.xcel-card-act {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid hsla(0, 0%, 100%, .10);
+  color: #00cccc;
+  font-size: 16px;
+}
+.xcel-card-act button {
+  background: transparent;
+  border: 0;
+  color: #00cccc;
+  cursor: pointer;
+  padding: 0;
+  font-size: 15px;
+}
+.xcel-card-act button:hover { color: #00ffb9; }
+
+/* 生态伙伴卡：#07183c + 顶部 186px 纯白徽标区 */
+.xcel-partner-card {
+  background: #07183c;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.xcel-partner-logo {
+  height: 186px;
+  background: #ffffff;
+  color: #000028;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+}
+.xcel-partner-body {
+  padding: 16px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 需要更多信息？横幅 */
+.xcel-contact-banner {
+  background: #23233c;
+  border: 1px solid #262648;
+  padding: 36px 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+/* 右下角 3 个 48×48px 纯白圆形悬浮工具按钮组（FABs） */
+.xcel-fabs {
+  position: fixed;
+  right: 28px;
+  bottom: 38px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.xcel-fab {
+  width: 48px;
+  height: 48px;
+  border-radius: 50% !important;
+  background: #ffffff !important;
+  color: #000028 !important;
+  border: 0;
+  box-shadow: 0 4px 16px rgba(0, 0, 40, .42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 18px;
+  font-weight: 700;
+  transition: transform .15s ease, background .15s ease;
+}
+.xcel-fab:hover {
+  background: #00ffb9 !important;
+  transform: translateY(-2px);
+}
+
+/* Gap #11: Logo 置顶的 4 列 #000028 深蓝 Footer */
 .xcel-footer {
-  background: #00001c;
-  border-top: 1px solid hsla(0, 0%, 100%, .16);
-  padding: 40px 0 32px;
+  background: #000028;
+  border-top: 1px solid rgba(255, 255, 255, .12);
+  padding: 20px 0 36px;
+}
+.xcel-footer-logo-row {
+  margin: 24px 0;
 }
 .xcel-footer-grid {
   display: grid;
-  grid-template-columns: 1.6fr repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, 1fr);
   gap: 28px;
-  padding-bottom: 28px;
-  border-bottom: 1px solid hsla(0, 0%, 100%, .12);
+  padding-bottom: 32px;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
 }
 .xcel-footer h5 {
-  margin: 0 0 12px;
-  font-size: 12px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: #00ffb9;
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 700;
+  color: #ffffff;
 }
 .xcel-footer a, .xcel-footer button {
   display: block;
   background: transparent;
   border: 0;
   padding: 4px 0;
-  color: rgba(255, 255, 255, .74);
-  font-size: 12.8px;
+  color: rgba(255, 255, 255, .8);
+  font-size: 12px;
+  line-height: 20px;
   text-align: left;
   cursor: pointer;
   text-decoration: none;
 }
-.xcel-footer a:hover, .xcel-footer button:hover { color: #00e6dc; }
+.xcel-footer a:hover, .xcel-footer button:hover { color: #00ffb9; }
 
 /* 英文 ZK-DPP 页同步切换至 Siemens Xcelerator #000028 / #00af8e 工业风格 */
 .dpp-en-shell {
@@ -2018,8 +2409,8 @@ html, body {
   border-radius: 0 !important;
 }
 .dpp-en-btn {
-  background: #00e6dc !important;
-  border: 1px solid #00e6dc !important;
+  background: #00cccc !important;
+  border: 1px solid #00cccc !important;
   color: #000028 !important;
   border-radius: 0 !important;
   font-weight: 700;
@@ -2043,25 +2434,38 @@ html, body {
   display: block;
   background: #ffffff;
   color: #000028;
-  border: 2px solid #00e6dc;
+  border: 2px solid #00cccc;
   padding: 28px 30px;
   margin-top: 16px;
 }
 
-@media (max-width: 1080px) {
-  .xcel-hero { grid-template-columns: 1fr; }
-  .xcel-body-grid { grid-template-columns: 1fr; }
+@media (max-width: 1488px) {
+  .xcel-container, .xcel-crumb-bar, .hh-xcel-top-inner { padding-left: 24px; padding-right: 24px; }
+  .xcel-hero-left { width: auto; flex: 1; }
+  .xcel-hero-visual { width: 46%; max-width: 630px; height: auto; aspect-ratio: 4 / 3; }
+}
+@media (max-width: 1200px) {
+  .hh-xcel-top-nav { gap: 14px; margin-left: 14px; }
+  .hh-xcel-top-search { width: 160px; }
+  .xcel-adv-grid { grid-template-columns: repeat(2, 1fr); }
+  .xcel-grid-4 { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 960px) {
+  .hh-xcel-top-nav, .hh-xcel-top-search { display: none; }
+  .xcel-hero { flex-direction: column; align-items: stretch; }
+  .xcel-hero-left { margin-right: 0; margin-bottom: 24px; }
+  .xcel-hero-visual { width: 100%; max-width: 630px; margin: 0 auto; }
   .xcel-rail { display: none; }
-  .xcel-sku-grid { grid-template-columns: 1fr; }
-  .xcel-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .xcel-petrol-box { grid-template-columns: 1fr; }
-  .xcel-footer-grid { grid-template-columns: 1fr 1fr; }
+  .xcel-value-grid { grid-template-columns: 1fr; }
+  .xcel-buy-row { flex-direction: column; }
+  .xcel-buy-lbl { width: auto; margin-bottom: 8px; }
+  .xcel-footer-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 640px) {
-  .xcel-container { padding: 0 16px; }
-  .xcel-cta-grid { grid-template-columns: 1fr; }
-  .xcel-grid-4 { grid-template-columns: 1fr; }
-  .xcel-footer-grid { grid-template-columns: 1fr; }
+  .xcel-hero h1 { font-size: 28px; line-height: 36px; }
+  .xcel-adv-grid, .xcel-grid-4, .xcel-footer-grid { grid-template-columns: 1fr; }
+  .xcel-sticky-tabs { overflow-x: auto; }
+  .xcel-sticky-tab { font-size: 14px; padding-left: 12px; }
 }
 @media print {
   .dpp-en-shell { background: #ffffff !important; color: #000028 !important; padding: 0 !important; }

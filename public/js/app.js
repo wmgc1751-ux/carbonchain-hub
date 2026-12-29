@@ -21,12 +21,12 @@
    *  /mrv/factor 是**排放因子台账**，纯公开数据 —— 因子必须可被任何人（含
    *  第三方核查机构、进口商、监管方）复核，这是「核算可验证」的前提。
    *  要求登录才能查因子，等于要求"先相信再验证"。 */
-  const OPEN_ROUTES = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk', '/zk/dpp',
+  const OPEN_ROUTES = ['/login', '/screen', '/public', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk', '/zk/dpp',
     /* 真实数据层：公开数据集 + 实时运转状态，刻意不设登录门槛。
      * 这不是"偷懒少写鉴权"，而是一个设计选择：可核验性 ≠ 权限。 */
     '/real', '/twin'];
   /** 全屏独立页：不套应用外壳（无侧边栏），大盘 / 大屏类页面走公开布局渲染 */
-  const STANDALONE_PREFIX = ['/login', '/screen', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/zk/dpp'];
+  const STANDALONE_PREFIX = ['/', '/login', '/screen', '/public', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/zk/dpp'];
   /** 额外角色授权：路径不落在角色前缀下、但确属该角色职能的路由。
    *  /ops 生产运维监控挂在监管端菜单的「系统治理」分组，而 REGULATOR 的
    *  前缀是 /reg，不加这条会被守卫误判为越权。
@@ -68,6 +68,7 @@
     ['/', 'page-home'],
     ['/login', 'page-login'],
     ['/screen', 'page-screen'],
+    ['/public', 'page-screen'],
     ['/explorer', 'page-explorer'],
     ['/verify', 'page-verify'],
     ['/cems', 'page-cems'],
@@ -517,7 +518,7 @@
     '/reg/greenpower': ['监管端', '绿电溯源监管'],
     '/ent/dual-report': ['企业端', '双轨报告导出'],
     '/reg/dual-report': ['监管端', '双轨报告台账'],
-    '/explorer': ['公开', '区块链浏览器'], '/screen': ['公开', '数据公示大屏'],
+    '/explorer': ['公开', '区块链浏览器'], '/screen': ['公开', '数据公示大屏'], '/public': ['公开', '数据公示大屏'],
     '/verify': ['公开', '科研验证中心'],
     '/cems': ['公开', 'CEMS 实测流监控'],
     '/notice': ['公开', '通知公告'],
@@ -667,11 +668,6 @@
   const PageHome = defineComponent({
     name: 'page-home',
     setup() {
-      onMounted(() => {
-        if (App.Store.user && App.Store.token) {
-          App.go(ROLE_HOME[App.Store.user.role] || '/screen');
-        }
-      });
       return () => h(App.BrandPage, {});
     },
   });
@@ -1023,6 +1019,30 @@
        * 对公众不展示（登录后在工作台侧栏内都有）。
        * ================================================================== */
       const showTop = ref(false);
+      const topSearch = ref('');
+      function onTopSearch() {
+        const q = topSearch.value.trim();
+        if (App.palette && App.palette.openPalette) {
+          App.palette.openPalette();
+          return;
+        }
+        if (/cbam|欧盟/i.test(q)) App.go('/ent/mrv/cbam');
+        else if (/zk|dpp|护照/i.test(q)) App.go('/zk/dpp/en');
+        else if (/大屏|screen/i.test(q)) App.go('/screen');
+        else App.go('/verify');
+      }
+      function goHomeSection(secId) {
+        if (Router.path !== '/') {
+          App.go('/');
+          setTimeout(() => {
+            const el = document.getElementById(secId);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        } else {
+          const el = document.getElementById(secId);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
       function onScrollTop() { showTop.value = (window.scrollY || document.documentElement.scrollTop) > 600; }
       onMounted(() => window.addEventListener('scroll', onScrollTop, { passive: true }));
       onUnmounted(() => window.removeEventListener('scroll', onScrollTop));
@@ -1030,34 +1050,74 @@
       /* 角色色彩身份（2026-10-29）：外壳根节点挂 role-XXX 类，
        * 配合 app.css 的 --role-accent 给四端各自的侧边栏选中态 / 顶栏头像上色 */
       return () => h('div', { class: 'app role-' + ((App.Store.user && App.Store.user.role) || 'GUEST') }, [
-        /* 回到顶部（全局浮动） */
-        h('button', {
+        /* 回到顶部（全局浮动；门户首页由右下角 48×48px 白色圆形 FABs 替代） */
+        Router.path !== '/' ? h('button', {
           class: ['backtop', showTop.value && 'show'],
           title: '回到顶部',
           'aria-label': '回到顶部',
           onClick: () => window.scrollTo({ top: 0, behavior: 'smooth' }),
-        }, '↑'),
+        }, '↑') : null,
         /* 公开布局（纯英文 H5 ZK-DPP 核验页独立全屏渲染，不套中文顶栏） */
         isEnglishDppRoute.value
           ? h('div', {}, [h(view.value, viewProps())])
           : isPublicRoute.value
           ? h('div', {}, [
-            h('div', { class: 'topbar topbar-public hh-xcel-topbar', style: 'position:sticky' }, [
-              /* 品牌区（方案 A 字母 Logo HANHAI | CarbonChain Hub）可点：从任意公开页一键回主页 */
-              h('div', { class: 'flex gap-10', style: 'cursor:pointer;align-items:center', title: '返回主页', onClick: () => App.go('/') }, [
-                h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', class: 'hh-logo-svg', style: 'height:28px;width:auto;display:block' }),
-              ]),
-              h('div', { class: 'topbar-right hh-xcel-topbar-right' }, [
-                h('button', { class: 'btn sm ghost', onClick: () => App.go('/zk/dpp/en') }, 'ZK-DPP Verify (EN)'),
-                h('button', { class: 'btn sm ghost', onClick: () => App.go('/screen') }, '公示大屏'),
-                /* 通知公告与铃铛合体 */
-                h(App.NoticeBell, { label: '通知公告' }),
-                App.Store.user
-                  ? h('button', { class: 'hh-xcel-top-cta', onClick: () => App.go(ROLE_HOME[App.Store.user.role]) }, '进入工作台')
-                  : h('button', { class: 'hh-xcel-top-cta', onClick: () => {
-                    if (window.__cchOpenAuth) window.__cchOpenAuth('login');
-                    else App.go('/login');
-                  } }, '登录 / 进入工作台'),
+            h('header', { class: 'topbar topbar-public hh-xcel-topbar' }, [
+              h('div', { class: 'hh-xcel-top-inner' }, [
+                /* 左侧：方案 A 字母 Logo HANHAI | CarbonChain Hub */
+                h('a', {
+                  class: 'hh-xcel-top-brand',
+                  href: '#/',
+                  title: '返回首页',
+                  onClick: (e) => { e.preventDefault(); App.go('/'); },
+                }, [
+                  h('img', { src: './img/logo-hanhai.svg', alt: 'HANHAI | CarbonChain Hub', class: 'hh-logo-svg', style: 'height:28px;width:auto;display:block' }),
+                ]),
+                /* 中间：7 项 14px 白色单行导航 */
+                h('nav', { class: 'hh-xcel-top-nav', 'aria-label': '主导航' }, [
+                  h('button', { class: ['hh-xcel-nav-link', Router.path === '/' && 'is-on'], onClick: () => App.go('/') }, '产品与解决方案'),
+                  h('button', { class: 'hh-xcel-nav-link', onClick: () => (App.Store.user ? App.go('/ent/mrv/cbam') : goHomeSection('sec-offering')) }, '欧盟 CBAM'),
+                  h('button', { class: 'hh-xcel-nav-link', onClick: () => App.go('/zk/dpp/en') }, 'ZK-DPP 护照'),
+                  h('button', { class: 'hh-xcel-nav-link', onClick: () => App.go('/verify') }, '核查沙箱'),
+                  h('button', { class: 'hh-xcel-nav-link', onClick: () => goHomeSection('sec-sku') }, 'Hanhai-Trust-SDK'),
+                  h('button', { class: ['hh-xcel-nav-link', (Router.path === '/screen' || Router.path === '/public') && 'is-on'], onClick: () => App.go('/screen') }, '公示大屏'),
+                  h('a', { class: 'hh-xcel-nav-link', href: './tools/supplier-zk-offline.html', target: '_blank', rel: 'noopener' }, '离线算碳器'),
+                ]),
+                /* 右侧：210×60px 搜索区 + 联系/EN 图标 + 全高 60px 锐利直角 CTA */
+                h('div', { class: 'hh-xcel-top-actions' }, [
+                  h('div', { class: 'hh-xcel-top-search' }, [
+                    h('input', {
+                      class: 'hh-xcel-search-input',
+                      type: 'text',
+                      placeholder: '搜索 CBAM / ZK-DPP / 因子…',
+                      'aria-label': '站内搜索',
+                      value: topSearch.value,
+                      onInput: (e) => { topSearch.value = e.target.value; },
+                      onKeydown: (e) => { if (e.key === 'Enter') onTopSearch(); },
+                    }),
+                    h('button', { class: 'hh-xcel-search-btn', title: '搜索', 'aria-label': '搜索', onClick: onTopSearch }, [
+                      h('x-icon', { name: 'search', size: 15 }),
+                    ]),
+                  ]),
+                  h('button', {
+                    class: 'hh-xcel-top-icon',
+                    title: '联系我们 / 预约试用',
+                    'aria-label': '联系我们',
+                    onClick: () => goHomeSection('sec-contact'),
+                  }, [h('x-icon', { name: 'mail', size: 18 })]),
+                  h('button', {
+                    class: 'hh-xcel-top-icon',
+                    title: 'English ZK-DPP Buyer Verification',
+                    'aria-label': 'English Verification',
+                    onClick: () => App.go('/zk/dpp/en'),
+                  }, [h('x-icon', { name: 'globe', size: 18 })]),
+                  App.Store.user
+                    ? h('button', { class: 'hh-xcel-top-cta', onClick: () => App.go(ROLE_HOME[App.Store.user.role]) }, '进入工作台')
+                    : h('button', { class: 'hh-xcel-top-cta', onClick: () => {
+                      if (window.__cchOpenAuth) window.__cchOpenAuth('login');
+                      else App.go('/login');
+                    } }, '登录 / 注册'),
+                ]),
               ]),
             ]),
             h('div', { class: Router.path === '/' ? 'hh-xcel-home-host' : 'hh-xcel-pub-host' }, [h(view.value, viewProps())]),
@@ -1237,7 +1297,7 @@
          * 它自己管显示/隐藏（默认收成一个圆钮），因此不遮挡现有页面内容。
          * 未登录时也显示 —— 顾问会明确说"需要登录才能查企业数据"，
          * 而不是整块消失让人以为功能不存在。 */
-        !isEnglishDppRoute.value && App.Copilot ? h(App.Copilot) : null,
+        !isEnglishDppRoute.value && Router.path !== '/' && App.Copilot ? h(App.Copilot) : null,
       ]);
     },
   });
