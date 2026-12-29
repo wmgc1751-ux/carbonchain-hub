@@ -22,6 +22,17 @@ const GF = require('../services/greenFinance');
 const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 
 const router = express.Router();
+
+/* 免登录只读：银行风控 7 天尽调视图（必须置于 router.use(authRequired) 之前，HP-V3.2-02） */
+router.get('/intl/green-finance/bank-view/:code', wrap(async (req, res) => {
+  try {
+    const r = await GF.getBankViewByCode(req.params.code);
+    ok(res, r);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
 router.use(authRequired);
 
 /**
@@ -272,6 +283,27 @@ router.get('/intl/green-finance/oracle/:entId', wrap(async (req, res) => {
   try {
     const r = await GF.evaluateEnterpriseOracle(requestedId);
     ok(res, r);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/** 企业签发 7 天只读银行风控尽调码（BNK-...） */
+router.post('/intl/green-finance/bank-tokens', requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const entId = req.user.role === 'ENTERPRISE' ? Number(req.user.orgId) : Number(b.entId);
+  if (!entId) return fail(res, '缺少 entId（企业端自动绑定自身主体）', 400);
+  try {
+    const r = await GF.createBankToken({
+      entId,
+      bankName: b.bankName,
+      expiresInDays: b.expiresInDays,
+      createdBy: req.user.username,
+      note: b.note,
+    });
+    await writeLog(req, 'GREEN_FINANCE_BANK_TOKEN', '签发银行只读尽调码', r.code,
+      `ent=${entId} bank=${r.bankName} expiresAt=${r.expiresAt}`);
+    ok(res, r, `已生成 7 天银行风控只读尽调码 ${r.code}`);
   } catch (e) {
     fail(res, e.message, e.status || 400);
   }

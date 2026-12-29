@@ -21,12 +21,12 @@
    *  /mrv/factor 是**排放因子台账**，纯公开数据 —— 因子必须可被任何人（含
    *  第三方核查机构、进口商、监管方）复核，这是「核算可验证」的前提。
    *  要求登录才能查因子，等于要求"先相信再验证"。 */
-  const OPEN_ROUTES = ['/login', '/screen', '/public', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk', '/zk/dpp',
+  const OPEN_ROUTES = ['/login', '/screen', '/public', '/explorer', '/verify', '/verifier-sandbox', '/bank-oracle', '/cems', '/matrix', '/notice', '/', '/mrv/factor', '/zk', '/zk/dpp',
     /* 真实数据层：公开数据集 + 实时运转状态，刻意不设登录门槛。
      * 这不是"偷懒少写鉴权"，而是一个设计选择：可核验性 ≠ 权限。 */
     '/real', '/twin'];
   /** 全屏独立页：不套应用外壳（无侧边栏），大盘 / 大屏类页面走公开布局渲染 */
-  const STANDALONE_PREFIX = ['/', '/login', '/screen', '/public', '/explorer', '/verify', '/cems', '/matrix', '/notice', '/zk/dpp'];
+  const STANDALONE_PREFIX = ['/', '/login', '/screen', '/public', '/explorer', '/verify', '/verifier-sandbox', '/bank-oracle', '/cems', '/matrix', '/notice', '/zk/dpp'];
   /** 额外角色授权：路径不落在角色前缀下、但确属该角色职能的路由。
    *  /ops 生产运维监控挂在监管端菜单的「系统治理」分组，而 REGULATOR 的
    *  前缀是 /reg，不加这条会被守卫误判为越权。
@@ -71,6 +71,12 @@
     ['/public', 'page-screen'],
     ['/explorer', 'page-explorer'],
     ['/verify', 'page-verify'],
+    ['/verifier-sandbox', 'page-verifier-sandbox'],
+    ['/verifier-sandbox/:code', 'page-verifier-sandbox'],
+    ['/bank-oracle', 'page-bank-oracle'],
+    ['/bank-oracle/:code', 'page-bank-oracle'],
+    ['/ent/green-finance', 'page-green-finance'],
+    ['/reg/green-finance', 'page-green-finance'],
     ['/cems', 'page-cems'],
     ['/matrix', 'page-matrix'],
     /* 3D 数字孪生：碳账本的空间视图。公开可访问（与 /matrix 同级）——
@@ -232,6 +238,7 @@
       { group: '合规与出口', items: [
         { path: '/ent/zk', icon: 'lock', label: '零知识碳核算（隐私承诺）' },
         { path: '/ent/mrv/cbam', icon: 'globe', label: 'CBAM 证书' },
+        { path: '/ent/green-finance', icon: 'coin', label: '绿色金融评级' },
         { path: '/mrv/factor', icon: 'book', label: '排放因子台账' },
         { path: '/ent/uncertainty', icon: 'target', label: '核算不确定度' },
         { path: '/ent/greenpower', icon: 'leaf', label: '绿电溯源' },
@@ -397,6 +404,7 @@
       { path: '/mrv/calc', icon: 'shield', label: '国内履约核算' },
       { path: '/ent/mrv/cbam', icon: 'globe', label: '欧盟 CBAM 申报' },
       { path: '/ent/zk', icon: 'lock', label: 'ZK 碳护照' },
+      { path: '/ent/green-finance', icon: 'coin', label: '绿色金融评级' },
     ] },
   ];
 
@@ -520,6 +528,10 @@
     '/reg/dual-report': ['监管端', '双轨报告台账'],
     '/explorer': ['公开', '区块链浏览器'], '/screen': ['公开', '数据公示大屏'], '/public': ['公开', '数据公示大屏'],
     '/verify': ['公开', '科研验证中心'],
+    '/verifier-sandbox': ['公开', '核查员只读沙箱'],
+    '/bank-oracle': ['公开', '银行绿色金融只读尽调'],
+    '/ent/green-finance': ['企业端', '绿色金融置信评级'],
+    '/reg/green-finance': ['监管端', '绿色金融置信评级'],
     '/cems': ['公开', 'CEMS 实测流监控'],
     '/notice': ['公开', '通知公告'],
     '/login': ['公开', '登录'],
@@ -880,13 +892,18 @@
       onUnmounted(() => { clearInterval(chainTimer); clearInterval(clockTimer); window.removeEventListener('keydown', onHotkey); });
 
       function logout() {
-        /* 先打标记再清 session：清 session 后仍在飞的请求会拿到 401，
-         * 那个提示对"刚点了退出"的用户没有意义（缺陷 P1-23）。 */
+        /* 先打标记再清 session，并安全跳回门户首页 /，避免退出后继续触发 401 */
         App.Store.loggedOutByUser = true;
-        App.API.post('/auth/logout').catch(() => {});
+        const tok = App.Store.token;
         setSession('', null);
+        if (tok) {
+          fetch(((App.API && App.API.BASE) || '/api') + '/auth/logout', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + tok },
+          }).catch(() => {});
+        }
         App.notify.info('已退出登录');
-        App.go('/screen');
+        App.go('/');
       }
 
       /* ==================================================================
@@ -941,9 +958,10 @@
 
       function onHotkey(e) {
         if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
-          /* 【新增增强】⌘K 交给命令面板；把 shell.cmdk 关掉后，
-           * 退回升级前行为（聚焦侧栏搜索框），开关两侧都可用。 */
-          if (App.flag('shell.cmdk') && App.palette) return;
+          if (App.flag('shell.cmdk') && App.palette) {
+            e.preventDefault();
+            return;
+          }
           const box = document.querySelector('.nav-search input');
           if (box) { e.preventDefault(); box.focus(); box.select(); }
           return;
@@ -1078,7 +1096,7 @@
                   h('button', { class: ['hh-xcel-nav-link', Router.path === '/' && 'is-on'], onClick: () => App.go('/') }, '产品与解决方案'),
                   h('button', { class: 'hh-xcel-nav-link', onClick: () => (App.Store.user ? App.go('/ent/mrv/cbam') : goHomeSection('sec-offering')) }, '欧盟 CBAM'),
                   h('button', { class: 'hh-xcel-nav-link', onClick: () => App.go('/zk/dpp/en') }, 'ZK-DPP 护照'),
-                  h('button', { class: 'hh-xcel-nav-link', onClick: () => App.go('/verify') }, '核查沙箱'),
+                  h('button', { class: ['hh-xcel-nav-link', Router.path.startsWith('/verifier-sandbox') && 'is-on'], onClick: () => App.go('/verifier-sandbox') }, '核查沙箱'),
                   h('button', { class: 'hh-xcel-nav-link', onClick: () => goHomeSection('sec-sku') }, 'Hanhai-Trust-SDK'),
                   h('button', { class: ['hh-xcel-nav-link', (Router.path === '/screen' || Router.path === '/public') && 'is-on'], onClick: () => App.go('/screen') }, '公示大屏'),
                   h('a', { class: 'hh-xcel-nav-link', href: './tools/supplier-zk-offline.html', target: '_blank', rel: 'noopener' }, '离线算碳器'),

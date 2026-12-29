@@ -257,6 +257,7 @@ async function resolveEmbedded(entId, year) {
   );
 
   let total = null; let source = null; let batchNo = null; let quality = null; let u95Rel = null;
+  let fallbackYear = null; let fallbackNotice = null;
 
   if (cb) {
     total = Number(cb.total_emission);
@@ -275,23 +276,56 @@ async function resolveEmbedded(entId, year) {
       source = 'VERIFY_REPORT';
       batchNo = vr.report_no;
       quality = vr.conclusion;
+    } else {
+      /* V3.2 断链兜底：当所选年度尚无独立核算批次时，自动查找该企业最近已确认/已核查历史年度，
+       * 并显式披露 fallbackYear 与 fallbackNotice，绝不静默伪装成当年实测。 */
+      const latestCb = await db.one(
+        `SELECT batch_no, year, total_emission, u95_rel, quality_tier
+           FROM calc_batch
+          WHERE ent_id = ? AND status <> 'VOID'
+          ORDER BY usable_for_compliance DESC, year DESC, id DESC LIMIT 1`,
+        [entId]
+      );
+      if (latestCb) {
+        total = Number(latestCb.total_emission);
+        source = 'CALC_BATCH_LATEST_FALLBACK';
+        batchNo = latestCb.batch_no;
+        quality = latestCb.quality_tier;
+        u95Rel = latestCb.u95_rel === null ? null : Number(latestCb.u95_rel);
+        fallbackYear = Number(latestCb.year);
+        fallbackNotice = `企业 ${entId} 暂缺 ${year} 年度独立核算批次，已回退采用最近已确认批次（${fallbackYear} 年度 ${batchNo}）作参考测算；请尽快完成 ${year} 年度 MRV 核算`;
+      } else {
+        const latestVr = await db.one(
+          `SELECT verified_value, report_no, conclusion, YEAR(issue_time) AS y
+             FROM verify_report
+            WHERE ent_id = ? AND conclusion IN ('PASS','CONDITIONAL')
+            ORDER BY issue_time DESC LIMIT 1`,
+          [entId]
+        );
+        if (latestVr) {
+          total = Number(latestVr.verified_value);
+          source = 'VERIFY_REPORT_LATEST_FALLBACK';
+          batchNo = latestVr.report_no;
+          quality = latestVr.conclusion;
+          fallbackYear = Number(latestVr.y) || null;
+          fallbackNotice = `企业 ${entId} 暂缺 ${year} 年度独立核算批次，已回退采用最近已核查报告（${fallbackYear || '历史'} 年度 ${batchNo}）作参考测算`;
+        }
+      }
     }
   }
 
   if (total === null) {
     return {
       available: false,
-      reason: `企业 ${entId} 在 ${year} 年度没有可用的排放数据（既无核算批次，也无核查报告）`,
-      hint: 'CBAM 申报必须有可核查的排放数据。请先完成核算 POST /api/mrv/calc',
+      reason: `企业 ${entId} 在 ${year} 年度及历史台账中均无可用的排放数据（既无核算批次，也无核查报告）`,
+      hint: 'CBAM 申报必须有可核查的排放数据。请先完成核算 POST /api/mrv/calc，或直接传入产线实测参数 productionLine',
     };
   }
 
   return {
     available: true, total, source, refNo: batchNo, quality, u95Rel,
-    /* CBAM 要求的内含排放强度（tCO2e/t 产品）由调用方按产量折算，
-     * 此处只给企业级总量 —— 因为一家企业可能生产多种产品，
-     * 把总量平摊到单一产品上会产生系统性偏差。 */
-    note: '此处为企业级年度排放总量；CBAM 内含排放需按产品产量折算，且应扣除出口欧盟部分之外的产品',
+    fallbackYear, fallbackNotice,
+    note: fallbackNotice || '此处为企业级年度排放总量；CBAM 内含排放需按产品产量折算，且应扣除出口欧盟部分之外的产品',
   };
 }
 
@@ -610,6 +644,7 @@ async function calculateCertificate(p) {
       hasLineData
         ? `内含排放按指定产线「${productionLineBreakdown.lineName}」及前体材料精准核算（SEE=${intensity.toFixed(4)} tCO2e/${product.unit}）`
         : '内含排放按「企业年度总排放 ÷ 申报数量」折算（PLANT_AVERAGE_FALLBACK），未按装置级拆分，建议补充产线与前体明细',
+      emb && emb.fallbackNotice ? `⚠ ${emb.fallbackNotice}` : null,
       scope1Only && greenMwh > 0
         ? `依据 EU 2023/956 Annex II，${product.cn}仅计入 Scope 1 直接排放，已强制禁用所申报的 ${greenMwh} MWh 绿电抵扣`
         : null,
@@ -1210,7 +1245,10 @@ function validateCbamXmlSchema(xml) {
 
   return {
     valid: errors.length === 0,
-    standard: 'EU Commission CBAM Communication XML Schema v2.0 (Reg. (EU) 2023/1773)',
+    checkLevel: errors.length === 0 ? 'STRUCTURAL_PRECHECK_PASS' : 'STRUCTURAL_PRECHECK_FAIL',
+    isOfficialEuXsdEngine: false,
+    standard: 'EU 2023/1773 必填结构正则预检（STRUCTURAL_PRECHECK，非欧盟官方 XSD 校验引擎）',
+    disclaimer: '本结果仅代表平台内置必填字段与格式正则结构预检（STRUCTURAL_PRECHECK），不替代欧盟 CBAM Registry 官方 XSD 引擎校验；正式清关前须上传至欧盟官方门户完成 XSD 核验。',
     checkedFieldsCount: checkedFields.length,
     checkedFields,
     errors,
@@ -1506,18 +1544,64 @@ async function exportCommunicationTemplate(p = {}) {
 
   const evidenceRows = [
     ['FileName', 'Bytes', 'SHA256', 'Category', 'Notes'],
-    [xmlFileName, Buffer.byteLength(xmlContent, 'utf8'), xmlHash, 'EU_CBAM_XML', `XSD Valid: ${xsdValidation.valid}`],
+    [xmlFileName, Buffer.byteLength(xmlContent, 'utf8'), xmlHash, 'EU_CBAM_XML', `Precheck: ${xsdValidation.checkLevel} (non-official XSD)`],
     [csvFileName, Buffer.byteLength(csvContent, 'utf8'), csvHash, 'EU_CBAM_CSV', 'UTF-8 BOM Spreadsheet'],
     ['uncertainty_summary.json', Buffer.byteLength(uncertaintyJson, 'utf8'), uqHash, 'UNCERTAINTY_SUMMARY', 'Materiality 5% & Art.9 Calibration'],
   ];
   if (calc.cetsClearanceHash) {
     evidenceRows.push(['CETS_CLEARANCE_RECEIPT', 0, calc.cetsClearanceHash, 'CETS_ART9_PROOF', '中碳登清缴凭证哈希']);
   }
+
+  /* V3.2 证据链闭环：自动汇总当期链上 FILE_ANCHOR 原始电费单/煤质单哈希（支持外部注入或查 L3 账本） */
+  const fileAnchors = [];
+  if (Array.isArray(p.fileAnchors) && p.fileAnchors.length) {
+    for (const fa of p.fileAnchors.slice(0, 50)) {
+      fileAnchors.push({
+        fileName: String(fa.fileName || fa.docNo || 'FILE_ANCHOR'),
+        sha256: String(fa.sourceSha256 || fa.sha256 || ''),
+        txId: String(fa.txId || ''),
+        blockIndex: fa.blockIndex ?? null,
+        period: fa.period || null,
+      });
+    }
+  } else if (p.entId) {
+    try {
+      const anchorRows = await db.ledgerQuery(
+        `SELECT tx_id, block_index, biz_no, payload_json
+           FROM chain_tx
+          WHERE tx_type = 'FILE_ANCHOR' AND from_label = ?
+          ORDER BY block_index DESC, id DESC LIMIT 20`,
+        [`ent:${Number(p.entId)}`]
+      );
+      for (const r of (anchorRows || [])) {
+        let plObj = {};
+        try { plObj = typeof r.payload_json === 'string' ? JSON.parse(r.payload_json) : (r.payload_json || {}); } catch (e) { plObj = {}; }
+        if (plObj.period && !String(plObj.period).startsWith(String(year))) continue;
+        fileAnchors.push({
+          fileName: String(plObj.fileName || r.biz_no || 'FILE_ANCHOR'),
+          sha256: String(plObj.sourceSha256 || ''),
+          txId: String(r.tx_id || ''),
+          blockIndex: r.block_index === null ? null : Number(r.block_index),
+          period: plObj.period || null,
+        });
+      }
+    } catch (e) { /* 离线或账本库不可达时优雅跳过 */ }
+  }
+  for (const fa of fileAnchors) {
+    evidenceRows.push([
+      fa.fileName,
+      0,
+      fa.sha256,
+      'FILE_ANCHOR',
+      `Chain Tx ${fa.txId || 'N/A'} | Block #${fa.blockIndex ?? 'N/A'}${fa.period ? ` | Period ${fa.period}` : ''}`,
+    ]);
+  }
+
   const evidenceCsv = '\uFEFF' + evidenceRows.map((r) => r.map(csvCell).join(',')).join('\r\n');
   const evidenceHash = sha256Of(evidenceCsv);
 
   const manifestObj = {
-    packageStandard: 'Hanhai CarbonChain Hub · EU CBAM Verifier Dossier v3.0',
+    packageStandard: 'Hanhai CarbonChain Hub · EU CBAM Verifier Dossier v3.2',
     generatedAt,
     installationName,
     cnCode: calc.product.matchedCnCode,
@@ -1525,6 +1609,8 @@ async function exportCommunicationTemplate(p = {}) {
     reportingPeriod,
     xsdValidation,
     art9Calibration: calc.art9Calibration,
+    fileAnchorsCount: fileAnchors.length,
+    fileAnchors,
     files: [
       { name: xmlFileName, sha256: xmlHash, bytes: Buffer.byteLength(xmlContent, 'utf8') },
       { name: csvFileName, sha256: csvHash, bytes: Buffer.byteLength(csvContent, 'utf8') },

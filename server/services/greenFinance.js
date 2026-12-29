@@ -12,14 +12,50 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const db = require('../db');
+
+const memBankTokens = new Map();
+let bankSchemaReady = false;
+
+function makeErr(message, status = 400) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+async function ensureBankSchema() {
+  if (bankSchemaReady) return true;
+  try {
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS green_finance_bank_token (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        access_code VARCHAR(40) NOT NULL UNIQUE,
+        ent_id BIGINT NOT NULL,
+        bank_name VARCHAR(120) NULL,
+        created_by VARCHAR(64) NULL,
+        note VARCHAR(300) NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+        expires_at DATETIME NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_gfbt_ent (ent_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    bankSchemaReady = true;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
 
 /**
  * 纯函数：根据企业核算不确定度、五级门控、覆盖率与 L3 账本状态映射绿色金融风控评级。
  */
 function computeOracleRating(m = {}) {
-  const u95Rel = Number.isFinite(Number(m.u95Rel)) ? Number(m.u95Rel) : null;
-  const coverage = Number.isFinite(Number(m.coverage)) ? Number(m.coverage) : 0;
+  const u95Rel = (m.u95Rel !== null && m.u95Rel !== undefined && m.u95Rel !== '' && Number.isFinite(Number(m.u95Rel)))
+    ? Number(m.u95Rel) : null;
+  const coverage = (m.coverage !== null && m.coverage !== undefined && m.coverage !== '' && Number.isFinite(Number(m.coverage)))
+    ? Number(m.coverage) : 0;
   const qualityTier = String(m.qualityTier || 'Q4').toUpperCase();
   const usableForCompliance = !!m.usableForCompliance;
   const ledgerAnchored = !!m.ledgerAnchored;
@@ -54,7 +90,11 @@ function computeOracleRating(m = {}) {
   let recommendedPledgeRatioPct = 55;
   let riskSummary = '数据覆盖不足或尚未完成 L3 账本锚定，建议补齐实测凭证后再触发 SLL 利率优惠';
 
-  if (score >= 88 && ledgerAnchored && (u95Rel === null || u95Rel <= 0.06)) {
+  /* V3.2 风控红线：u95Rel === null（缺少不确定度实测量化）时，严禁放行 L1/L2，最高仅可评为 L3 */
+  const hasU95 = u95Rel !== null && Number.isFinite(u95Rel);
+  let u95CapApplied = false;
+
+  if (hasU95 && score >= 88 && ledgerAnchored && u95Rel <= 0.06) {
     gateLevel = 'L1';
     creditRating = 'AAA';
     sllDiscountBpsRange = [45, 50];
@@ -62,7 +102,7 @@ function computeOracleRating(m = {}) {
     pledgeRatioPctRange = [75, 80];
     recommendedPledgeRatioPct = 80;
     riskSummary = '满足五级门控最高标准（L1）：连续实测 + 不确定度 ≤5% + L3 物理隔离账本不可篡改锚定，支持银行最高档 SLL 降息与配额质押率';
-  } else if (score >= 74 && usableForCompliance) {
+  } else if (hasU95 && score >= 74 && usableForCompliance) {
     gateLevel = 'L2';
     creditRating = 'AA';
     sllDiscountBpsRange = [35, 45];
@@ -70,14 +110,19 @@ function computeOracleRating(m = {}) {
     pledgeRatioPctRange = [70, 75];
     recommendedPledgeRatioPct = 72;
     riskSummary = '满足履约级实测与双人复核要求（L2），不确定度受控且具备可追溯链上存证，建议给予中高档 SLL 降息优惠';
-  } else if (score >= 58) {
+  } else if (score >= 58 || (!hasU95 && score >= 58)) {
     gateLevel = 'L3';
     creditRating = 'A';
     sllDiscountBpsRange = [25, 35];
     recommendedSllDiscountBps = 30;
     pledgeRatioPctRange = [62, 70];
     recommendedPledgeRatioPct = 65;
-    riskSummary = '台账完整且具备核算复算摘要（L3），建议给予标准档 SLL 利率优惠与常规配额质押率';
+    if (!hasU95) {
+      u95CapApplied = true;
+      riskSummary = '缺失 95% 置信区间不确定度量化（u95Rel 为空），依据风控门控红线已封顶为 L3（禁止放行 L1/L2）；补齐 GUM/MC 核验后可晋级更高档位';
+    } else {
+      riskSummary = '台账完整且具备核算复算摘要（L3），建议给予标准档 SLL 利率优惠与常规配额质押率';
+    }
   } else if (score >= 30) {
     gateLevel = 'L4';
     creditRating = 'BBB';
@@ -111,6 +156,7 @@ function computeOracleRating(m = {}) {
       usableForCompliance,
       ledgerAnchored,
       verifiedPass,
+      u95CapApplied,
     },
     riskSummary,
     serviceBoundary: 'TECHNICAL_DATA_ORACLE_ONLY',
@@ -215,7 +261,99 @@ async function evaluateEnterpriseOracle(entId, opts = {}) {
   };
 }
 
+/**
+ * 企业签发 7 天只读银行风控尽调码（BNK-...），供银行免注册只读查看脱敏评级。
+ */
+async function createBankToken(p = {}) {
+  const entId = Number(p.entId);
+  if (!Number.isInteger(entId) || entId <= 0) throw makeErr('entId 必须为正整数', 400);
+  const days = p.expiresInDays === undefined ? 7 : Number(p.expiresInDays);
+  if (!Number.isFinite(days) || days < 1 || days > 30) throw makeErr('expiresInDays 必须为 1~30 天', 400);
+
+  const code = `BNK-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + days * 86400 * 1000);
+  const bankName = String(p.bankName || '合作绿色金融银行风控部').trim().slice(0, 120);
+  const createdBy = String(p.createdBy || 'enterprise').slice(0, 64);
+  const note = p.note ? String(p.note).trim().slice(0, 300) : null;
+
+  const rec = {
+    code,
+    entId,
+    bankName,
+    createdBy,
+    note,
+    status: 'ACTIVE',
+    expiresAt: expiresAt.toISOString(),
+    createdAt: now.toISOString(),
+    storageMode: 'memory',
+  };
+
+  if (await ensureBankSchema()) {
+    try {
+      await db.query(
+        `INSERT INTO green_finance_bank_token
+          (access_code, ent_id, bank_name, created_by, note, status, expires_at)
+         VALUES (?,?,?,?,?,'ACTIVE',?)`,
+        [code, entId, bankName, createdBy, note, expiresAt]
+      );
+      rec.storageMode = 'database';
+    } catch (e) {
+      memBankTokens.set(code, rec);
+    }
+  } else {
+    memBankTokens.set(code, rec);
+  }
+
+  return {
+    ...rec,
+    bankViewEndpoint: `/api/intl/green-finance/bank-view/${code}`,
+    bankViewUrl: `/#/bank-oracle/${code}`,
+  };
+}
+
+/**
+ * 银行风控免登录只读尽调视图（脱敏输出，仅暴露风控评级与链上证据摘要）。
+ */
+async function getBankViewByCode(rawCode) {
+  const code = String(rawCode || '').trim();
+  if (!code) throw makeErr('银行尽调访问码不能为空', 400);
+
+  let tok = memBankTokens.get(code) || null;
+  if (!tok && await ensureBankSchema()) {
+    try {
+      const row = await db.one('SELECT * FROM green_finance_bank_token WHERE access_code = ?', [code]);
+      if (row) {
+        tok = {
+          code: row.access_code,
+          entId: Number(row.ent_id),
+          bankName: row.bank_name,
+          status: row.status,
+          expiresAt: new Date(row.expires_at).toISOString(),
+          createdAt: new Date(row.created_at).toISOString(),
+        };
+      }
+    } catch (e) { /* fallback */ }
+  }
+  if (!tok) throw makeErr(`银行尽调码 ${code} 不存在`, 404);
+  if (tok.status !== 'ACTIVE') throw makeErr('该银行尽调码已被吊销', 403);
+  if (Date.now() > Date.parse(tok.expiresAt)) throw makeErr('该银行尽调码已过期，请联系企业重新签发', 410);
+
+  const oracle = await evaluateEnterpriseOracle(tok.entId);
+  return {
+    accessMode: 'BANK_READ_ONLY_DUE_DILIGENCE',
+    token: {
+      code: tok.code,
+      bankName: tok.bankName,
+      expiresAt: tok.expiresAt,
+    },
+    ...oracle,
+  };
+}
+
 module.exports = {
   computeOracleRating,
   evaluateEnterpriseOracle,
+  createBankToken,
+  getBankViewByCode,
 };

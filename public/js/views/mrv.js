@@ -154,6 +154,8 @@
       const canCommitDoc = computed(() => role() === 'ENTERPRISE');
       const docBusy = ref(false);
       const docCommitBusy = ref(false);
+      const docBatchBusy = ref(false);
+      const docBatchRes = ref(null);
       const docSamples = ref([]);
       const docParsed = ref(null);
       const docCommitRes = ref(null);
@@ -309,6 +311,30 @@
           docBusy.value = false;
           docErr.value = (e && e.message) || '加载演示样单失败';
           App.notify.err(docErr.value);
+        }
+      }
+
+      async function commitBatchDoc() {
+        if (!canCommitDoc.value || !docParsed.value) return;
+        const validItems = (docParsed.value.batchItems || []).filter((x) => x.valid);
+        if (!validItems.length) { App.notify.err('当前工作簿没有可批量入账的有效行'); return; }
+        if (!(await App.confirm(`确认将全部 ${validItems.length} 条有效行一键批量入账至活动数据台账（待双人复核）？`))) return;
+        docBatchBusy.value = true; docErr.value = ''; docBatchRes.value = null;
+        try {
+          const r = await App.API.post('/mrv/ingest-doc/commit-batch', {
+            items: validItems,
+            factorVersion: docParsed.value.factorVersion || docFactorVersion.value,
+            fileName: docParsed.value.fileName || docDraft.fileName,
+            fileSha256: docParsed.value.sourceSha256 || docDraft.sourceSha256,
+          });
+          docBatchRes.value = r;
+          App.notify.ok(`批量入账完成：成功 ${r.committedCount || 0} 条，失败 ${r.failedCount || 0} 条`);
+          await load();
+        } catch (e) {
+          docErr.value = (e && e.message) || '批量入账失败';
+          App.notify.err(docErr.value);
+        } finally {
+          docBatchBusy.value = false;
         }
       }
 
@@ -636,11 +662,30 @@
                         onClick: () => switchSheet(sh),
                       }, `${sh.name} (${sh.validCount}/${sh.itemCount})`)),
                     ]),
-                    bs ? h('div', { class: 'mrv-ok', style: 'margin-top:0' }, [
-                      h('b', {}, '工作簿批量解析汇总（batchSummary）：'),
-                      `共 ${bs.totalRows} 行 · 有效 ${bs.validRows} 行 · 缺口 ${bs.invalidRows} 行 · 合计预演碳排 ${num(bs.totalEstimatedEmissionTco2, 3)} tCO₂e`,
+                    bs ? h('div', { class: 'mrv-ok', style: 'margin-top:0;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' }, [
+                      h('div', {}, [
+                        h('b', {}, '工作簿批量解析汇总（batchSummary）：'),
+                        `共 ${bs.totalRows} 行 · 有效 ${bs.validRows} 行 · 缺口 ${bs.invalidRows} 行 · 合计预演碳排 ${num(bs.totalEstimatedEmissionTco2, 3)} tCO₂e`,
+                      ]),
+                      canCommitDoc.value && bs.validRows > 0
+                        ? h('button', {
+                          class: 'btn sm primary',
+                          disabled: docBatchBusy.value,
+                          onClick: commitBatchDoc,
+                        }, docBatchBusy.value ? '正在批量入账…' : `一键批量入账全部有效行（${bs.validRows} 条）`)
+                        : null,
                     ]) : null,
-                    batchItems.length ? h('div', { class: 'mt-8', style: 'max-height:190px;overflow:auto;border:1px solid var(--hair);border-radius:8px' }, [
+                    (dp.cleanedWarnings && dp.cleanedWarnings.length)
+                      ? h('div', { class: 'mrv-warn mt-8', style: 'margin-bottom:0' }, [
+                        h('b', {}, `工业脏表清洗明细（cleanedWarnings · ${dp.cleanedWarnings.length} 条）：`),
+                        ...dp.cleanedWarnings.map((w) => h('div', { class: 'tiny', style: 'margin-top:2px' }, '· ' + w)),
+                      ])
+                      : null,
+                    docBatchRes.value
+                      ? h('div', { class: 'mrv-ok mt-8', style: 'margin-bottom:0' },
+                        `✓ 批量入账回执：已成功写入 ${docBatchRes.value.committedCount || 0} 条（失败 ${docBatchRes.value.failedCount || 0} 条），状态为 SUBMITTED 待双人复核。`)
+                      : null,
+                    batchItems.length ? h('div', { class: 'mt-8', style: 'max-height:260px;overflow:auto;border:1px solid var(--hair)' }, [
                       h('x-table', {
                         columns: [
                           { key: 'period', title: '周期', width: '90px' },
@@ -651,7 +696,7 @@
                           { key: 'valid', title: '状态', width: '80px' },
                           { key: 'pick', title: '确认入账', width: '90px' },
                         ],
-                        rows: batchItems.slice(0, 30),
+                        rows: batchItems,
                         rowKey: (r, idx) => String(idx),
                       }, {
                         'col-period': ({ row }) => h('span', { class: 'mono tiny' }, row.period || '—'),
@@ -1349,6 +1394,7 @@
       const qty = ref('5000');
       const originPaid = ref('');
       const paidQuotaShare = ref('0.05');
+      const cetsClearanceHash = ref('');
       const factorVersion = ref('v2026.2-MEE47');
       const useLineMode = ref(false);
       const lineForm = reactive({ name: '1号出口精轧产线', exportQtyTon: '5000', lineDirectTco2: '6800', lineIndirectTco2: '0' });
@@ -1383,6 +1429,7 @@
           factorVersion: factorVersion.value,
           originCarbonPriceCny: originPaid.value ? Number(originPaid.value) : undefined,
           paidQuotaShare: paidQuotaShare.value !== '' ? Number(paidQuotaShare.value) : 0.05,
+          cetsClearanceHash: cetsClearanceHash.value.trim() || undefined,
         };
         if (useLineMode.value) {
           body.productionLine = {
@@ -1458,7 +1505,7 @@
           a.click();
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
-          const xsdNote = r.xsdValidation && r.xsdValidation.valid ? '（XSD 结构校验 PASS）' : '';
+          const xsdNote = r.xsdValidation && r.xsdValidation.valid ? '（结构完整性预检通过，非欧盟官方 XSD 引擎）' : '';
           App.notify.ok(`已导出欧盟 CBAM ${fmt === 'dossier-zip' ? '核查证据包 (ZIP)' : '官方模板 (' + fmt.toUpperCase() + ')'}${xsdNote}：${a.download}`);
         } catch (e) { App.notify.err(e.message || '导出欧盟 CBAM 官方模板失败'); }
         finally { exportBusy.value = false; }
@@ -1518,6 +1565,10 @@
                 h('div', {}, [h('label', {}, '有效已付碳价比例（paidQuotaShare）'), h('input', {
                   type: 'number', step: '0.01', min: '0', max: '1', value: paidQuotaShare.value, placeholder: '默认 0.05（仅实付有偿配额可抵扣）',
                   onInput: (e) => { paidQuotaShare.value = e.target.value; },
+                })]),
+                h('div', {}, [h('label', {}, '中碳登清缴凭证哈希（cetsClearanceHash · 选填）'), h('input', {
+                  value: cetsClearanceHash.value, placeholder: 'SM3 / SHA-256 清缴回执摘要',
+                  onInput: (e) => { cetsClearanceHash.value = e.target.value; },
                 })]),
                 h('div', {}, [h('label', {}, '电网排放因子版本'), h('select', {
                   value: factorVersion.value, onChange: (e) => { factorVersion.value = e.target.value; },

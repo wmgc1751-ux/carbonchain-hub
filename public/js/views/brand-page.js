@@ -82,21 +82,53 @@
   ];
 
   const SKU_CHIPS = [
-    { id: 'edge', label: 'HH-Edge-Private 生产纯净版', price: '¥98,000 / 年', note: '单机内网 Docker 私有化交付 · 双 MySQL L3 隔离 · 6 菜单生产工作台' },
-    { id: 'cbam', label: 'HH-CBAM-Passport 欧盟抢单版', price: '¥28,000 / PoC', note: '14 天跑通产线 SEE + 欧盟官方包 + 英文 ZK-DPP · 180 天转年单全额抵扣' },
-    { id: 'dossier', label: 'CBAM 核查卷宗包', price: '¥18,000 / 批次', note: '欧盟官方 XML/CSV/ZIP + XSD 校验 + 7 天核查员 Verifier Sandbox' },
-    { id: 'tiern', label: '链主 Tier-N 隐私报碳套件', price: '¥128,000 / 年', note: 'Pedersen 前体同态聚合 + 无限量供应商零安装离线算碳器' },
-    { id: 'sdk-lite', label: 'Hanhai-Trust-SDK OEM-Lite', price: '¥200,000 / 年', note: '无状态 Bulletproofs v2 SM3 + GUM 不确定度 Docker/NPM 内核授权' },
-    { id: 'sdk-pro', label: 'Hanhai-Trust-SDK OEM-Pro', price: '¥480,000 / 年', note: '全栈密码学与 CBAM 引擎 OEM 授权 + 原厂架构师联合集成' },
-    { id: 'oracle', label: '绿色金融风控预言机', price: '¥150,000 / 年', note: 'L1–L5 置信评级接口，对接银行 SLL 利率优惠（20–50 bps）与配额质押' },
-    { id: 'mode-a', label: '0元模式A 脱敏试跑', price: '¥0 / 14 天', note: '企业提供脱敏脏表，2 周内出 1 份完整 CBAM 省税账单 + 核查老师联席听评' },
+    { id: 'edge', code: 'HH-Edge-Private', label: 'HH-Edge-Private 生产纯净版', unitPrice: 98000, unitLabel: '年', price: '¥98,000 / 年', note: '单机内网 Docker 私有化交付 · 双 MySQL L3 隔离 · 6 菜单生产工作台' },
+    { id: 'cbam', code: 'HH-CBAM-Passport', label: 'HH-CBAM-Passport 欧盟抢单版', unitPrice: 28000, unitLabel: 'PoC', price: '¥28,000 / PoC', note: '14 天跑通产线 SEE + 欧盟官方包 + 英文 ZK-DPP · 180 天转年单全额抵扣' },
+    { id: 'dossier', code: 'HH-CBAM-Dossier', label: 'CBAM 核查卷宗包', unitPrice: 18000, unitLabel: '批次', price: '¥18,000 / 批次', note: '欧盟官方 XML/CSV/ZIP + 结构预检 + 7 天核查员 Verifier Sandbox' },
+    { id: 'tiern', code: 'HH-TierN-Rollup', label: '链主 Tier-N 隐私报碳套件', unitPrice: 128000, unitLabel: '年', price: '¥128,000 / 年', note: 'Pedersen 前体同态聚合 + 无限量供应商零安装离线算碳器' },
+    { id: 'sdk-lite', code: 'Hanhai-Trust-SDK-Lite', label: 'Hanhai-Trust-SDK OEM-Lite', unitPrice: 200000, unitLabel: '年', price: '¥200,000 / 年', note: '无状态 Bulletproofs v2 SM3 + GUM 不确定度 Docker/NPM 内核授权' },
+    { id: 'sdk-pro', code: 'Hanhai-Trust-SDK-Pro', label: 'Hanhai-Trust-SDK OEM-Pro', unitPrice: 480000, unitLabel: '年', price: '¥480,000 / 年', note: '全栈密码学与 CBAM 引擎 OEM 授权 + 原厂架构师联合集成' },
+    { id: 'oracle', code: 'HH-GreenFinance-Oracle', label: '绿色金融风控预言机', unitPrice: 150000, unitLabel: '年', price: '¥150,000 / 年', note: 'L1–L5 置信评级接口，对接银行 SLL 利率优惠（20–50 bps）与配额质押' },
+    { id: 'mode-a', code: 'HH-Trial-ModeA', label: '0元模式A 脱敏试跑', unitPrice: 0, unitLabel: '14天', price: '¥0 / 14 天', note: '企业提供脱敏脏表，2 周内出 1 份完整 CBAM 省税账单 + 核查老师联席听评' },
   ];
 
   const CASES = [
-    { tag: '钢铁热轧 · CN 7208', title: '华北某大型钢企热轧出口 CBAM 省税 34%', desc: '以产线实测直接排放替代 EU 默认惩罚加成，14 天完成欧盟官方 XML 申报包与英文 ZK-DPP 护照交付。', accent: '#00ffb9', route: '/ent/mrv/cbam' },
-    { tag: '原铝型材 · CN 7601', title: '欧洲汽车供应链零知识碳护照扫码验真', desc: '向德系车企采购部提供免登录英文 H5 核验页与 1 页合规背书 PDF，实现 0 单耗泄露通过审核。', accent: '#00cccc', route: '/zk/dpp/en' },
-    { tag: '水泥熟料 · GB/T 32150', title: '窑线 CEMS 实测与台账五级不确定度排雷', desc: '采用 MEE 2025-47 (0.5306) 因子与蒙特卡洛外推，提前消除 5% 实质性偏差，核查人天压缩 60%。', accent: '#00af8e', route: '/verify' },
-    { tag: '多级供应链 · Tier-N', title: '紧固件出口链主 42 家上游零安装报碳', desc: '上游小厂断网双击离线 HTML 算碳器提交零知识证明包，链主一键同态聚合生成成品隐含碳。', accent: '#38bdf8', route: '/screen' },
+    {
+      tag: '钢铁热轧 · CN 7208',
+      title: '华北某大型钢企热轧出口 CBAM 省税 34%',
+      desc: '以产线实测直接排放替代 EU 默认惩罚加成，14 天完成欧盟官方 XML 申报包与英文 ZK-DPP 护照交付。',
+      accent: '#00ffb9',
+      skuId: 'cbam',
+      metrics: ['年出口量 10,000 t 热轧钢卷', '实测 SEE 1.42 vs EU 默认惩罚 2.04 tCO₂e/t', '预计直省 CBAM 税负 34% · 14 天 PoC 交付'],
+      detail: '通过多 Sheet .xlsx 脏表原生清洗导入高炉/转炉燃料台账，启用产线级分摊并严格锁定 EU 2023/956 Annex II 仅 Scope 1 边界，一键导出欧盟官方 XML/ZIP 核查证据包与英文免登录 ZK-DPP 护照。',
+    },
+    {
+      tag: '原铝型材 · CN 7601',
+      title: '欧洲汽车供应链零知识碳护照扫码验真',
+      desc: '向德系车企采购部提供免登录英文 H5 核验页与 1 页合规背书 PDF，实现 0 单耗泄露通过审核。',
+      accent: '#00cccc',
+      skuId: 'cbam',
+      metrics: ['0 工艺单耗与配料信息泄露', 'Bulletproofs v2 IPA (SM3) 10ms 级验真', '支持 EU 核查员授权解盲复核'],
+      detail: '针对欧洲主机厂要求披露铝锭及型材隐含碳强度的合规压力，企业使用碳链通签发 ZK-DPP 碳护照并将英文免登录验真链接附于报价单，欧洲采购商即时验证达标并下载 1 页英文技术背书 PDF。',
+    },
+    {
+      tag: '水泥熟料 · GB/T 32150',
+      title: '窑线 CEMS 实测与台账五级不确定度排雷',
+      desc: '采用 MEE 2025-47 (0.5306) 因子与蒙特卡洛外推，提前消除 5% 实质性偏差，核查人天压缩 60%。',
+      accent: '#00af8e',
+      skuId: 'edge',
+      metrics: ['MEE 2025-47 (0.5306) 双版本因子锁定', 'GUM + JCGM 101 蒙特卡洛五级门控', '核查员 7 天只读沙箱压缩人天 60%'],
+      detail: '单机内网私有化部署 HH-Edge-Private，接入窑线 CEMS 实测数据与原煤化验单，由系统自动计算 5% 实质性阈值并通过 Verifier Sandbox 交付持牌核查员免注册抽审与 CAR 闭环。',
+    },
+    {
+      tag: '多级供应链 · Tier-N',
+      title: '紧固件出口链主 42 家上游零安装报碳',
+      desc: '上游小厂断网双击离线 HTML 算碳器提交零知识证明包，链主一键同态聚合生成成品隐含碳。',
+      accent: '#38bdf8',
+      skuId: 'tiern',
+      metrics: ['42 家上游供应商零安装开箱即用', 'Pedersen 同态聚合上下游互不泄密', '成品隐含碳自动对接 CBAM 前体申报'],
+      detail: '向全部上游钢厂与线材厂分发纯浏览器离线算碳器（supplier-zk-offline.html），各供应商本地断网算碳并导出 dpp-bundle.json，链主上传至平台一键同态聚合合成成品隐含碳承诺。',
+    },
   ];
 
   const PARTNERS = [
@@ -199,7 +231,91 @@
       const chain = ref(null);
       let observer = null;
 
+      /* 免登录 B2B 留资抽屉与案例详情弹窗 */
+      const leadOpen = ref(false);
+      const leadBusy = ref(false);
+      const leadReceipt = ref(null);
+      const leadErr = ref('');
+      const leadForm = Vue.reactive({
+        mode: 'PURCHASE',
+        companyName: '',
+        contactName: '',
+        phone: '',
+        email: '',
+        industry: '钢铁冶炼',
+        note: '',
+      });
+      const activeCase = ref(null);
+
       const selectedSku = computed(() => SKU_CHIPS.find((x) => x.id === selectedSkuId.value) || SKU_CHIPS[1]);
+      const estimatedTotalText = computed(() => {
+        const sku = selectedSku.value;
+        const q = Math.max(1, Number(buyQty.value) || 1);
+        if (!sku.unitPrice) return '¥0（14 天免费脱敏试跑 · 含核查老师联席听评）';
+        const total = sku.unitPrice * q;
+        return `¥${total.toLocaleString('zh-CN')} / ${sku.unitLabel}（单价 ¥${sku.unitPrice.toLocaleString('zh-CN')} × ${q}）`;
+      });
+
+      function openLeadDrawer(mode, skuId) {
+        if (skuId) selectedSkuId.value = skuId;
+        leadForm.mode = mode || 'PURCHASE';
+        leadErr.value = '';
+        leadReceipt.value = null;
+        leadOpen.value = true;
+      }
+
+      async function submitLead() {
+        if (!leadForm.companyName.trim() || !leadForm.contactName.trim() || !leadForm.phone.trim()) {
+          leadErr.value = '请填写企业名称、联系人姓名与联系电话';
+          return;
+        }
+        leadBusy.value = true; leadErr.value = '';
+        try {
+          const sku = selectedSku.value;
+          const r = await App.API.request('POST', '/public/leads', {
+            companyName: leadForm.companyName.trim(),
+            contactName: leadForm.contactName.trim(),
+            phone: leadForm.phone.trim(),
+            email: leadForm.email.trim() || undefined,
+            skuCode: sku.code,
+            skuName: sku.label,
+            quantity: Math.max(1, Number(buyQty.value) || 1),
+            estimatedPriceText: estimatedTotalText.value,
+            industry: leadForm.industry,
+            note: leadForm.note.trim() || undefined,
+            mode: leadForm.mode,
+          }, { noAuth: true });
+          leadReceipt.value = r;
+          App.notify.ok(`预约留资已提交，回执编号 ${r.leadId}`);
+        } catch (e) {
+          leadErr.value = (e && e.message) || '提交失败，请稍后重试';
+        } finally {
+          leadBusy.value = false;
+        }
+      }
+
+      function downloadWhitepaper() {
+        const md = [
+          '# HANHAI | CarbonChain Hub V3.2 技术与欧盟合规白皮书（摘要）',
+          '',
+          '1. 零知识密码学引擎：SM2（GB/T 32918.5）+ SM3（GB/T 32905）+ Bulletproofs v2 IPA 对数级范围证明',
+          '2. 欧盟 CBAM 合规校准：EU 2023/956 Annex II 边界（钢/铝/氢仅 Scope 1 禁绿电）、Art.9 有效已付碳价比例 paidQuotaShare、欧盟官方 XML/CSV/ZIP 核查证据包',
+          '3. 国内核算基准：默认内置 MEE 2025-47（0.5306 tCO2/MWh），双版本因子锁定零漂移',
+          '4. 核查与金融生态：ISO 14064-3 核查员 7 天只读沙箱（Verifier Sandbox）+ 核查员授权解盲陷门（Audit Trapdoor）+ Carbon-Credit-Oracle 绿色金融置信评级',
+          '',
+          `下载时间：${new Date().toISOString()}`,
+        ].join('\n');
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'HANHAI-CarbonChainHub-V3.2-Whitepaper.md';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        App.notify.ok('已下载 V3.2 技术与合规白皮书摘要');
+      }
 
       function jumpTo(id) {
         activeRail.value = id;
@@ -297,9 +413,9 @@
                 /* 单行横向 4 按钮（45.6px × 4，18px/28px，0px 直角） */
                 h('div', { class: 'xcel-hero-ctas' }, [
                   h('button', { class: 'xcel-hero-btn primary', onClick: enterWorkspace }, '进入工作台'),
-                  h('button', { class: 'xcel-hero-btn outline', onClick: () => jumpTo('sec-sku') }, '申请免费试用'),
+                  h('button', { class: 'xcel-hero-btn outline', onClick: () => openLeadDrawer('TRIAL_MODE_A', 'mode-a') }, '申请免费试用'),
                   h('button', { class: 'xcel-hero-btn outline', onClick: () => App.go('/zk/dpp/en') }, '英文 ZK-DPP 验真'),
-                  h('button', { class: 'xcel-hero-btn outline', onClick: () => jumpTo('sec-contact') }, '联系我们'),
+                  h('button', { class: 'xcel-hero-btn outline', onClick: () => openLeadDrawer('DEMO') }, '联系我们'),
                 ]),
               ]),
               h('div', { class: 'xcel-hero-visual' }, [renderHeroSvg(chainHeight, txCount)]),
@@ -451,8 +567,8 @@
                     h('div', { class: 'xcel-buy-foot' }, [
                       h('div', { class: 'xcel-buy-summary' }, [
                         h('div', {}, [
-                          h('span', { style: 'color:#ccccd4' }, `已选：${selectedSku.value.label} × ${buyQty.value}　|　参考价：`),
-                          h('b', { style: 'color:#00ffb9;font-family:var(--mono);font-size:18px' }, selectedSku.value.price),
+                          h('span', { style: 'color:#ccccd4' }, `已选：${selectedSku.value.label} × ${buyQty.value}　|　实时总价：`),
+                          h('b', { style: 'color:#00ffb9;font-family:var(--mono);font-size:18px' }, estimatedTotalText.value),
                           h('button', { class: 'xcel-buy-link', onClick: enterWorkspace }, '登录查看企业协议价'),
                         ]),
                         h('div', { style: 'color:rgba(255,255,255,.72);margin-top:4px' }, selectedSku.value.note),
@@ -460,11 +576,11 @@
                       h('div', { class: 'xcel-buy-ctas' }, [
                         h('button', {
                           class: 'xcel-buy-cta primary',
-                          onClick: () => { App.notify.ok(`已预约 ${selectedSku.value.label}（×${buyQty.value}），请登录工作台完成签约`); enterWorkspace(); },
+                          onClick: () => openLeadDrawer('PURCHASE', selectedSku.value.id),
                         }, '立即购买/预约'),
                         h('button', {
                           class: 'xcel-buy-cta outline',
-                          onClick: () => { selectedSkuId.value = 'mode-a'; App.notify.ok('已切换至 0 元模式 A 脱敏试跑，登录后即可上传台账'); enterWorkspace(); },
+                          onClick: () => openLeadDrawer('TRIAL_MODE_A', 'mode-a'),
                         }, '申请 0 元试跑'),
                       ]),
                     ]),
@@ -480,7 +596,7 @@
                       h('h3', { class: 'xcel-card-title' }, cs.title),
                       h('p', { class: 'xcel-card-desc' }, cs.desc),
                       h('div', { class: 'xcel-card-act' }, [
-                        h('button', { title: '查看详情', onClick: () => App.go(cs.route) }, '→'),
+                        h('button', { title: '查看案例详情（免登录）', onClick: () => { activeCase.value = cs; } }, '→'),
                         h('div', { style: 'display:flex;gap:14px' }, [
                           h('button', { title: '收藏', onClick: () => App.notify.ok('已收藏案例') }, '☆'),
                           h('button', { title: '复制链接', onClick: sharePage }, '↗'),
@@ -501,7 +617,12 @@
                     ]),
                     h('div', { class: 'xcel-partner-body' }, [
                       h('h3', { class: 'xcel-card-title', style: 'font-size:18px;margin-bottom:6px' }, pt.name),
-                      h('p', { class: 'xcel-card-desc', style: 'margin-bottom:0' }, pt.desc),
+                      h('p', { class: 'xcel-card-desc', style: 'margin-bottom:10px' }, pt.desc),
+                      pt.code === 'WHITEPAPER'
+                        ? h('button', { class: 'btn sm primary', onClick: downloadWhitepaper }, '下载白皮书摘要 (.md)')
+                        : (pt.code === 'ISO 14065'
+                          ? h('button', { class: 'btn sm', onClick: () => App.go('/verifier-sandbox') }, '进入核查沙箱 ↗')
+                          : null),
                     ]),
                   ]))),
                 ]),
@@ -515,7 +636,7 @@
                         '预约瀚海工业碳合规架构师 1 对 1 演示，或直接提交 1 份脱敏能耗台账启动 0 元模式 A 试跑。'),
                     ]),
                     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, [
-                      h('button', { class: 'xcel-hero-btn primary', onClick: enterWorkspace }, '立即预约演示'),
+                      h('button', { class: 'xcel-hero-btn primary', onClick: () => openLeadDrawer('DEMO') }, '立即预约演示'),
                       h('a', { class: 'xcel-hero-btn outline', href: './tools/supplier-zk-offline.html', target: '_blank', rel: 'noopener' }, '下载离线算碳器'),
                     ]),
                   ]),
@@ -533,9 +654,89 @@
           /* ── Gap #11A: 右下角 3 个 48×48px 纯白圆形悬浮工具按钮组（FABs） ── */
           h('div', { class: 'xcel-fabs', 'aria-label': '快捷工具' }, [
             h('button', { class: 'xcel-fab', title: 'AI 合规咨询', 'aria-label': 'AI 合规咨询', onClick: openAiConsultant }, '💬'),
-            h('button', { class: 'xcel-fab', title: '申请免费试用 / 联系我们', 'aria-label': '联系我们', onClick: () => jumpTo('sec-contact') }, '✉'),
+            h('button', { class: 'xcel-fab', title: '申请免费试用 / 留资预约', 'aria-label': '留资预约', onClick: () => openLeadDrawer('DEMO') }, '✉'),
             h('button', { class: 'xcel-fab', title: '返回顶部', 'aria-label': '返回顶部', onClick: () => window.scrollTo({ top: 0, behavior: 'smooth' }) }, '↑'),
           ]),
+
+          /* ── 免登录 B2B 留资与预约抽屉（POST /api/public/leads） ── */
+          leadOpen.value ? h('div', { class: 'xcel-modal-mask', onClick: () => { leadOpen.value = false; } }, [
+            h('div', { class: 'xcel-lead-drawer', onClick: (e) => e.stopPropagation() }, [
+              h('div', { class: 'flex between', style: 'align-items:center;border-bottom:1px solid #262648;padding-bottom:14px' }, [
+                h('div', {}, [
+                  h('div', { style: 'font-size:11px;color:#00ffb9;font-family:var(--mono)' }, 'HANHAI B2B CONSULTATION · NO LOGIN REQUIRED'),
+                  h('h3', { style: 'margin:4px 0 0;font-size:20px;color:#ffffff' },
+                    leadForm.mode === 'TRIAL_MODE_A' ? '申请 0 元模式 A 脱敏试跑' : (leadForm.mode === 'PURCHASE' ? '工业 SKU 采购与 PoC 预约' : '预约碳合规架构师演示')),
+                ]),
+                h('button', { class: 'btn sm ghost', onClick: () => { leadOpen.value = false; } }, '✕'),
+              ]),
+              h('div', { style: 'background:#141436;border:1px solid #262648;padding:12px 14px;font-size:13px' }, [
+                h('div', { style: 'color:#ccccd4' }, `已选版本：${selectedSku.value.label} × ${buyQty.value}`),
+                h('div', { style: 'color:#00ffb9;font-family:var(--mono);font-weight:700;margin-top:4px' }, estimatedTotalText.value),
+              ]),
+              leadReceipt.value ? h('div', { style: 'background:#00af8e;color:#000028;padding:18px;display:flex;flex-direction:column;gap:8px' }, [
+                h('b', { style: 'font-size:16px' }, '✓ 预约留资已成功登记！'),
+                h('div', { style: 'font-family:var(--mono);font-size:15px;font-weight:800' }, `回执编号：${leadReceipt.value.leadId}`),
+                h('div', { style: 'font-size:13px' }, '瀚海工业碳合规顾问将在 2 个工作小时内联系您签署 NDA 并开通试跑通道。'),
+                h('button', { class: 'btn sm', style: 'background:#000028;color:#ffffff;align-self:flex-start;margin-top:6px', onClick: () => { leadOpen.value = false; } }, '完成并关闭'),
+              ]) : h('div', { class: 'col gap-12' }, [
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '企业名称 *'),
+                  h('input', { class: 'input', value: leadForm.companyName, placeholder: '如：某出口钢铁/铝业有限公司', onInput: (e) => { leadForm.companyName = e.target.value; } }),
+                ]),
+                h('div', { class: 'flex gap-10' }, [
+                  h('div', { style: 'flex:1' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '联系人 *'),
+                    h('input', { class: 'input', value: leadForm.contactName, placeholder: '姓名/称呼', onInput: (e) => { leadForm.contactName = e.target.value; } }),
+                  ]),
+                  h('div', { style: 'flex:1' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '联系电话 *'),
+                    h('input', { class: 'input', value: leadForm.phone, placeholder: '手机或座机', onInput: (e) => { leadForm.phone = e.target.value; } }),
+                  ]),
+                ]),
+                h('div', { class: 'flex gap-10' }, [
+                  h('div', { style: 'flex:1' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '企业邮箱（选填）'),
+                    h('input', { class: 'input', value: leadForm.email, placeholder: 'name@company.com', onInput: (e) => { leadForm.email = e.target.value; } }),
+                  ]),
+                  h('div', { style: 'flex:1' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '所属行业'),
+                    h('select', { class: 'input', value: leadForm.industry, onChange: (e) => { leadForm.industry = e.target.value; } },
+                      INDUSTRIES.map((x) => h('option', { value: x }, x))),
+                  ]),
+                ]),
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '补充需求（如出口欧盟品类/CN 编码/私有化要求）'),
+                  h('textarea', { class: 'input', style: 'width:100%;height:78px', value: leadForm.note, onInput: (e) => { leadForm.note = e.target.value; } }),
+                ]),
+                leadErr.value ? h('div', { class: 'alertbar err' }, leadErr.value) : null,
+                h('button', { class: 'xcel-hero-btn primary', style: 'width:100%', disabled: leadBusy.value, onClick: submitLead },
+                  leadBusy.value ? '提交中…' : '提交预约并生成回执号'),
+              ]),
+            ]),
+          ]) : null,
+
+          /* ── 免登录案例详情弹窗 ── */
+          activeCase.value ? h('div', { class: 'xcel-modal-mask is-center', onClick: () => { activeCase.value = null; } }, [
+            h('div', { class: 'xcel-case-modal', onClick: (e) => e.stopPropagation() }, [
+              h('div', { class: 'flex between mb-12', style: 'align-items:flex-start;gap:12px' }, [
+                h('div', {}, [
+                  h('div', { style: 'font-family:var(--mono);font-size:12px;color:#00ffb9' }, activeCase.value.tag),
+                  h('h3', { style: 'margin:6px 0 0;font-size:22px;color:#ffffff' }, activeCase.value.title),
+                ]),
+                h('button', { class: 'btn sm ghost', onClick: () => { activeCase.value = null; } }, '✕'),
+              ]),
+              h('div', { style: 'background:#00af8e;color:#000028;padding:16px;margin-bottom:16px;display:flex;flex-direction:column;gap:6px;font-weight:700;font-size:14px' },
+                (activeCase.value.metrics || []).map((m) => h('div', {}, '▪ ' + m))),
+              h('p', { style: 'font-size:14.5px;line-height:1.78;color:rgba(255,255,255,.86);margin:0 0 20px' }, activeCase.value.detail),
+              h('div', { class: 'flex gap-12 wrap' }, [
+                h('button', {
+                  class: 'xcel-hero-btn primary',
+                  onClick: () => { const sk = activeCase.value.skuId; activeCase.value = null; openLeadDrawer('TRIAL_MODE_A', sk); },
+                }, '预约同类方案 0 元试跑'),
+                h('button', { class: 'xcel-hero-btn outline', onClick: () => { activeCase.value = null; } }, '关闭'),
+              ]),
+            ]),
+          ]) : null,
 
           /* ── Gap #11B: Logo 置顶的 4 列 #000028 深蓝 Footer ── */
           h('footer', { class: 'xcel-footer' }, [

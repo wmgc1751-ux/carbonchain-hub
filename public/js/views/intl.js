@@ -866,7 +866,183 @@
     },
   });
 
+  /* ==================================================================
+   * ④ 绿色金融置信评级（/#/ent/green-finance & /#/reg/green-finance）
+   * ================================================================== */
+  const PageGreenFinance = defineComponent({
+    name: 'page-green-finance',
+    setup() {
+      injectStyle();
+      const { isEnt } = useRole();
+      const entId = ref(isEnt ? Number(App.Store.user.orgId) : null);
+      const ents = ref([]);
+      const oracle = ref(null);
+      const loading = ref(false);
+      const err = ref('');
+      const loanWan = ref(5000);       // 贷款本金（万元）
+      const quotaTon = ref(100000);    // 拟质押配额（吨）
+      const ceaPrice = ref(95);        // CEA 参考单价（元/吨）
+      const bankToken = ref(null);
+      const tokenBusy = ref(false);
+
+      async function loadOracle() {
+        if (!entId.value) return;
+        loading.value = true; err.value = '';
+        try {
+          oracle.value = await App.API.get('/intl/green-finance/oracle/' + entId.value);
+        } catch (e) {
+          oracle.value = null;
+          err.value = (e && e.message) || '获取绿色金融置信评级失败';
+        } finally { loading.value = false; }
+      }
+
+      async function issueBankToken() {
+        tokenBusy.value = true;
+        try {
+          const r = await App.API.post('/intl/green-finance/bank-tokens', { entId: entId.value });
+          bankToken.value = r;
+          const url = `${location.origin}${location.pathname}#/bank-oracle/${encodeURIComponent(r.code)}`;
+          App.copyText(url);
+          App.notify.ok(`已签发 7 天只读银行尽调链接并复制：${r.code}`);
+        } catch (e) { App.notify.err(e.message || '签发银行尽调码失败'); }
+        finally { tokenBusy.value = false; }
+      }
+
+      onMounted(async () => {
+        ents.value = await useEnts(isEnt, entId);
+        await loadOracle();
+      });
+
+      return () => {
+        const o = oracle.value;
+        const bpsMid = o && o.sllBenefit ? Number(o.sllBenefit.suggestedBps || o.sllBenefit.bpsMid || o.sllBenefit.maxBps || 30) : 30;
+        const ltvPct = o && o.quotaPledge ? Number(o.quotaPledge.suggestedLtvPct || o.quotaPledge.ltvPct || 65) : 65;
+        const annualInterestSaveWan = Number(loanWan.value || 0) * (bpsMid / 10000);
+        const pledgeCreditWan = (Number(quotaTon.value || 0) * Number(ceaPrice.value || 0) * (ltvPct / 100)) / 10000;
+
+        return h('x-page', {
+          title: '绿色金融碳数据置信评级（Carbon-Credit-Oracle）',
+          desc: '基于五级不确定度门控（L1–L5）与 L3 账本完整性，为银行转型金融 SLL 利率优惠与配额质押融资提供可验证技术评级。',
+        }, {
+          actions: () => [
+            entPicker(isEnt, entId, ents),
+            h('button', { class: 'btn sm', onClick: loadOracle, disabled: loading.value }, '刷新评级'),
+            isEnt ? h('button', { class: 'btn sm primary', onClick: issueBankToken, disabled: tokenBusy.value },
+              tokenBusy.value ? '签发中…' : '一键签发 7 天银行只读尽调链接') : null,
+            h('button', { class: 'btn sm no-print', onClick: () => window.print() }, 'A4 打印评级报告'),
+          ],
+          default: () => h('div', { class: 'col gap-16 hh-cbam-print' }, [
+            err.value ? h('div', { class: 'alertbar err' }, err.value) : null,
+            o ? [
+              kpiGrid([
+                { label: '置信评级（L1–L5）', value: o.grade || o.tier || 'L3', tone: ['L1', 'L2'].includes(o.grade || o.tier) ? 'carbon' : 'sky', icon: 'shield', foot: o.gradeLabel || '数据质量置信等级' },
+                { label: 'SLL 建议降息', value: `${bpsMid} bps`, tone: 'carbon', icon: 'coin', foot: (o.sllBenefit && o.sllBenefit.rangeText) || '可持续发展挂钩贷款参考区间' },
+                { label: '建议配额质押率', value: `${ltvPct}%`, tone: 'chain', icon: 'target', foot: '碳配额质押融资折率参考' },
+                { label: '不确定度 U95', value: (o.u95Rel !== null && o.u95Rel !== undefined) ? (Number(o.u95Rel) * 100).toFixed(2) + '%' : '未实测（上限 L3）', tone: 'sky', icon: 'chart', foot: o.u95Rel === null ? '缺实测不确定度时强制封顶 L3' : 'GUM + JCGM 101 蒙特卡洛' },
+              ]),
+
+              h('x-card', { title: '交互式转型金融效益算账器（SLL 省息 + 配额质押额度）' }, {
+                default: () => h('div', { class: 'card-body' }, [
+                  h('div', { class: 'flex gap-12 wrap mb-16', style: 'align-items:flex-end' }, [
+                    h('div', { style: 'width:190px' }, [
+                      h('div', { class: 'tiny dim mb-6' }, '转型金融贷款本金（万元）'),
+                      h('input', { class: 'input', type: 'number', value: loanWan.value, onInput: (e) => { loanWan.value = e.target.value; } }),
+                    ]),
+                    h('div', { style: 'width:190px' }, [
+                      h('div', { class: 'tiny dim mb-6' }, '拟质押碳配额（吨）'),
+                      h('input', { class: 'input', type: 'number', value: quotaTon.value, onInput: (e) => { quotaTon.value = e.target.value; } }),
+                    ]),
+                    h('div', { style: 'width:160px' }, [
+                      h('div', { class: 'tiny dim mb-6' }, 'CEA 碳价参考（元/吨）'),
+                      h('input', { class: 'input', type: 'number', value: ceaPrice.value, onInput: (e) => { ceaPrice.value = e.target.value; } }),
+                    ]),
+                  ]),
+                  h('div', { class: 'hh-cbam-delta' },
+                    `预计 SLL 年省息 ¥${num(annualInterestSaveWan, 2)} 万元 · 预计可获配额质押授信额度 ¥${num(pledgeCreditWan, 2)} 万元`),
+                  h('div', { class: 'tiny dim mt-8' },
+                    (o.disclaimer || '合规声明：本评级纯属第三方碳数据质量与完整性技术指标服务，不构成授信承诺，不涉及任何资金清算或类金融牌照业务。')),
+                ]),
+              }),
+
+              bankToken.value ? h('x-card', { title: '7 天银行只读尽调链接已签发' }, {
+                default: () => h('div', { class: 'card-body flex between wrap gap-10', style: 'align-items:center' }, [
+                  h('div', {}, [
+                    h('div', { class: 'mono', style: 'color:#00ffb9' }, `${location.origin}${location.pathname}#/bank-oracle/${bankToken.value.code}`),
+                    h('div', { class: 'tiny dim mt-4' }, `尽调码：${bankToken.value.code} · 有效期至 ${String(bankToken.value.expiresAt || '').slice(0, 19)}`),
+                  ]),
+                  h('div', { class: 'flex gap-8' }, [
+                    h('button', { class: 'btn sm primary', onClick: () => App.go('/bank-oracle/' + bankToken.value.code) }, '立即预览银行视图 ↗'),
+                    h('button', { class: 'btn sm', onClick: () => { App.copyText(`${location.origin}${location.pathname}#/bank-oracle/${bankToken.value.code}`); App.notify.ok('已复制尽调链接'); } }, '复制链接'),
+                  ]),
+                ]),
+              }) : null,
+            ] : null,
+          ]),
+        });
+      };
+    },
+  });
+
+  /* ==================================================================
+   * ⑤ 银行 7 天只读尽调视图（免登录：/#/bank-oracle/:code）
+   * ================================================================== */
+  const PageBankOracle = defineComponent({
+    name: 'page-bank-oracle',
+    props: { code: { type: String, default: '' } },
+    setup(props) {
+      const codeInput = ref(props.code || '');
+      const data = ref(null);
+      const loading = ref(false);
+      const err = ref('');
+
+      async function loadView(c) {
+        const target = String(c !== undefined ? c : codeInput.value || '').trim();
+        if (!target) { err.value = '请输入银行只读尽调码（BNK-...）'; return; }
+        codeInput.value = target;
+        loading.value = true; err.value = '';
+        try {
+          data.value = await App.API.request('GET', '/intl/green-finance/bank-view/' + encodeURIComponent(target), null, { noAuth: true });
+        } catch (e) {
+          data.value = null;
+          err.value = (e && e.message) || '尽调码无效或已过期';
+        } finally { loading.value = false; }
+      }
+
+      onMounted(() => { if (codeInput.value) loadView(codeInput.value); });
+
+      return () => h('x-page', {
+        title: '银行转型金融 · 碳数据置信评级只读尽调（免登录）',
+        desc: '由企业签发 7 天有效只读尽调码，供商业银行风控部免注册核验 L1–L5 置信评级、SLL 降息与质押率参考。',
+      }, {
+        default: () => h('div', { class: 'col gap-16' }, [
+          h('x-card', { title: '输入银行尽调码（BNK-...）' }, {
+            default: () => h('div', { class: 'card-body flex gap-10 wrap' }, [
+              h('input', {
+                class: 'input', style: 'flex:1;min-width:240px', placeholder: 'BNK-...',
+                value: codeInput.value, onInput: (e) => { codeInput.value = e.target.value; },
+              }),
+              h('button', { class: 'btn sm primary', disabled: loading.value, onClick: () => loadView() }, loading.value ? '查询中…' : '查询评级'),
+            ]),
+          }),
+          err.value ? h('div', { class: 'alertbar err' }, err.value) : null,
+          data.value ? h('x-card', { title: `脱敏尽调回执 · ${data.value.entName || '受评企业'}` }, {
+            default: () => h('div', { class: 'card-body' }, [
+              kpiGrid([
+                { label: '置信评级', value: data.value.grade || data.value.tier || 'L3', tone: 'carbon', icon: 'shield' },
+                { label: 'SLL 建议降息', value: `${(data.value.sllBenefit && (data.value.sllBenefit.suggestedBps || data.value.sllBenefit.maxBps)) || 30} bps`, tone: 'sky', icon: 'coin' },
+                { label: '配额质押率', value: `${(data.value.quotaPledge && (data.value.quotaPledge.suggestedLtvPct || data.value.quotaPledge.ltvPct)) || 65}%`, tone: 'chain', icon: 'target' },
+              ]),
+              h('div', { class: 'tiny dim mt-12' }, data.value.disclaimer || '纯技术数据评级参考，不涉及资金清算，最终授信以银行风控审批为准。'),
+            ]),
+          }) : null,
+        ]),
+      });
+    },
+  });
+
   App.views['page-cbam'] = PageCbam;
   App.views['page-greenpower'] = PageGreenPower;
   App.views['page-dual-report'] = PageDualReport;
+  App.views['page-green-finance'] = PageGreenFinance;
+  App.views['page-bank-oracle'] = PageBankOracle;
 })();

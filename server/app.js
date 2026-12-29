@@ -197,6 +197,8 @@ app.use('/api/disclosure', require('./routes/disclosure'));
 app.use('/api/derive', require('./routes/derive'));
 app.use('/api/intelligence', require('./routes/intelligence'));
 app.use('/api/admin', require('./routes/admin'));
+/* V3.2 免登录 B2B 商业留资与预约接口（挂在 /api/public，位于 routes/public 之前） */
+app.use('/api/public', require('./routes/publicLeads'));
 app.use('/api/public', require('./routes/public'));
 /* 实时通知推送：SSE 订阅权威源站新消息（公开，面向所有访客与角色） */
 app.use('/api/notify', require('./routes/notify'));

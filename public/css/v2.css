@@ -1553,7 +1553,8 @@ html, body {
   flex: none;
 }
 .hh-xcel-top-search {
-  width: 210px;
+  width: 230px;
+  min-width: 200px;
   height: 60px;
   display: flex;
   align-items: center;
@@ -2446,7 +2447,7 @@ html, body {
 }
 @media (max-width: 1200px) {
   .hh-xcel-top-nav { gap: 14px; margin-left: 14px; }
-  .hh-xcel-top-search { width: 160px; }
+  .hh-xcel-top-search { width: 200px; }
   .xcel-adv-grid { grid-template-columns: repeat(2, 1fr); }
   .xcel-grid-4 { grid-template-columns: repeat(2, 1fr); }
 }
@@ -2467,6 +2468,55 @@ html, body {
   .xcel-sticky-tabs { overflow-x: auto; }
   .xcel-sticky-tab { font-size: 14px; padding-left: 12px; }
 }
+/* V3.2 细节清零：侧栏搜索不与 ⌘K 重叠、表单对齐、CBAM select 不裁切、留资抽屉与案例弹窗 */
+.nav-search { position: relative; }
+.nav-search .nav-q { padding-right: 40px !important; text-overflow: ellipsis; }
+.nav-search kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.zk-form { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)) !important; align-items: end; }
+.mrv-form select, .zk-form select, select.input {
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.xcel-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 28, .72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: flex-end;
+}
+.xcel-modal-mask.is-center {
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+.xcel-lead-drawer {
+  width: 480px;
+  max-width: 100vw;
+  height: 100vh;
+  background: #0d0d33;
+  border-left: 2px solid #00cccc;
+  padding: 28px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.xcel-case-modal {
+  width: 680px;
+  max-width: 100%;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: #141436;
+  border: 2px solid #00cccc;
+  padding: 28px;
+}
+
 @media print {
   .dpp-en-shell { background: #ffffff !important; color: #000028 !important; padding: 0 !important; }
   .dpp-en-shell .no-print { display: none !important; }

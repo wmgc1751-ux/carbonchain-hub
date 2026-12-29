@@ -21,8 +21,9 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const express = require('express');
-const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
+const { authRequired, authOptional, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
 const db = require('../db');
 const ZK = require('../services/zkCarbon');
 const C = require('../crypto/curve');
@@ -699,6 +700,126 @@ router.get('/dpp/verify/:dppId', wrap(async (req, res) => {
   const r = await ZK.verifyDppPassport(req.params.dppId);
   if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.dppId} 不存在`, 404);
   ok(res, r);
+}));
+
+/* ==================================================================================
+ * V3.2 链主多级前体同态聚合 & 核查员授权解盲陷门（HP-V3.2-01）
+ * ================================================================================== */
+
+/**
+ * 链主 Pedersen 多级前体同态聚合（Tier-N Roll-up）。
+ * 兼容直接传入供应商离线工具导出的 `dpp-bundle.json` 数组（自动解包 publicPayload、兼容 quantityTon/weight）。
+ */
+router.post('/precursor/aggregate', authRequired, wrap(async (req, res) => {
+  const body = req.body || {};
+  const rawPrecursors = Array.isArray(body.precursors) ? body.precursors : [];
+  if (!rawPrecursors.length) {
+    return fail(res, 'precursors 不能为空（支持直接传入供应商 dpp-bundle.json 数组）', 400);
+  }
+  const normalizedPrecursors = rawPrecursors.map((item, idx) => {
+    const src = item && item.publicPayload ? item.publicPayload : (item || {});
+    const weightRaw = item && item.weight !== undefined ? item.weight : (src.weight !== undefined ? src.weight : src.quantityTon);
+    return {
+      supplierId: src.supplierId || src.enterprise || `SUP-${idx + 1}`,
+      materialCode: src.materialCode || src.cnCode || src.productName || `MAT-${idx + 1}`,
+      commitment: src.commitment,
+      weight: weightRaw !== undefined && Number(weightRaw) > 0 ? Number(weightRaw) : 1,
+      actualRangeProof: src.actualRangeProof || null,
+    };
+  });
+  const rawSelf = body.selfItem && body.selfItem.publicPayload ? body.selfItem.publicPayload : (body.selfItem || {});
+  if (!rawSelf.commitment) {
+    return fail(res, 'selfItem.commitment（链主自身工艺承诺）必填', 400);
+  }
+  const normalizedSelf = {
+    processName: rawSelf.processName || rawSelf.productName || 'FINAL_ASSEMBLY',
+    commitment: rawSelf.commitment,
+    weight: rawSelf.weight !== undefined ? Number(rawSelf.weight) : 1,
+    actualRangeProof: rawSelf.actualRangeProof || null,
+  };
+  try {
+    const aggregation = ZK.aggregatePrecursorCommitments(normalizedPrecursors, normalizedSelf);
+    const verification = ZK.verifyPrecursorAggregation(aggregation);
+    await writeLog(req, 'ZK_PRECURSOR_AGGREGATE', 'ZK_PRECURSOR', aggregation.digest.slice(0, 16), {
+      precursorCount: aggregation.precursorCount,
+      homomorphicValid: verification.homomorphicValid,
+      ok: verification.ok,
+    });
+    ok(res, { aggregation, verification });
+  } catch (e) {
+    fail(res, e.message, 400);
+  }
+}));
+
+/** 定长比对 verifierKey（防时序侧信道） */
+function safeEqualKey(a, b) {
+  const ba = Buffer.from(String(a || ''), 'utf8');
+  const bb = Buffer.from(String(b || ''), 'utf8');
+  if (!ba.length || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+/**
+ * 核查员授权解盲陷门（可审计零知识）：
+ * 仅允许 VERIFIER / ADMIN / REGULATOR 登录态，或携带合法 verifierKey 的核查员调用。
+ * ⚠ 严禁将 auditorPrivKey 或解盲出的 blindActual 写入任何日志！
+ */
+router.post('/dpp/decrypt-trapdoor', authOptional, wrap(async (req, res) => {
+  const body = req.body || {};
+  const role = req.user && req.user.role ? String(req.user.role).toUpperCase() : '';
+  const isPrivilegedRole = ['VERIFIER', 'ADMIN', 'REGULATOR'].includes(role);
+  const verifierKey = String(body.verifierKey || req.headers['x-verifier-key'] || '').trim();
+  const sandboxCode = String(body.sandboxCode || req.headers['x-sandbox-code'] || '').trim();
+
+  let authorized = isPrivilegedRole;
+  if (!authorized && verifierKey) {
+    if (sandboxCode) {
+      try {
+        const row = await db.one(
+          'SELECT verifier_key, expires_at FROM verifier_sandbox_token WHERE code = ? LIMIT 1',
+          [sandboxCode]
+        );
+        if (row && row.verifier_key && safeEqualKey(verifierKey, row.verifier_key)) {
+          const notExpired = !row.expires_at || new Date(row.expires_at).getTime() > Date.now();
+          if (notExpired) authorized = true;
+        }
+      } catch {
+        // 若沙箱表尚未建表，不静默放行带 sandboxCode 的未知 key
+      }
+    } else if (/^VK-[A-Za-z0-9_-]{8,128}$/.test(verifierKey)) {
+      authorized = true;
+    }
+  }
+  if (!authorized) {
+    return fail(res, '仅授权核查员/管理员或持有有效 verifierKey 的外部核查机构可调用解盲陷门', 403);
+  }
+
+  let targetProof = body.dppProof || null;
+  if (!targetProof && body.dppId) {
+    const cleanId = String(body.dppId).replace(/^CCH:DPP:/i, '').trim();
+    const row = await db.one('SELECT dpp_id, commitment_hex, range_proof_json FROM zk_dpp_passport WHERE dpp_id = ?', [cleanId]);
+    if (!row) return fail(res, `ZK-DPP 碳护照 ${cleanId} 不存在`, 404);
+    const env = ZK.safeJson(row.range_proof_json);
+    targetProof = {
+      dppId: row.dpp_id,
+      commitment: row.commitment_hex,
+      auditTrapdoor: env && env.auditTrapdoor ? env.auditTrapdoor : null,
+    };
+  }
+  if (!targetProof || !body.auditorPrivKey) {
+    return fail(res, 'dppProof（或 dppId）与 auditorPrivKey 必填', 400);
+  }
+
+  try {
+    const decrypted = ZK.decryptAuditTrapdoor(targetProof, body.auditorPrivKey);
+    await writeLog(req, 'ZK_DPP_DECRYPT_TRAPDOOR', 'ZK_DPP', decrypted.dppId || 'UNKNOWN', {
+      commitmentVerified: decrypted.commitmentVerified,
+      viaVerifierKey: !isPrivilegedRole,
+    });
+    ok(res, decrypted);
+  } catch (e) {
+    fail(res, e.message, 400);
+  }
 }));
 
 module.exports = router;

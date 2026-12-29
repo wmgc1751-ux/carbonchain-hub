@@ -38,6 +38,7 @@ async function ensureSchema() {
       CREATE TABLE IF NOT EXISTS verifier_sandbox_token (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         access_code VARCHAR(40) NOT NULL UNIQUE,
+        verifier_key VARCHAR(64) NOT NULL,
         ent_id BIGINT NOT NULL,
         batch_no VARCHAR(64) NULL,
         year INT NOT NULL,
@@ -50,6 +51,10 @@ async function ensureSchema() {
         INDEX idx_vsb_ent (ent_id, year)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
+    /* 兼容旧表：幂等补充 verifier_key 列 */
+    await db.query(
+      'ALTER TABLE verifier_sandbox_token ADD COLUMN verifier_key VARCHAR(64) NULL AFTER access_code'
+    ).catch(() => {});
     await db.query(`
       CREATE TABLE IF NOT EXISTS verifier_sandbox_finding (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -84,6 +89,23 @@ function generateAccessCode() {
   return `VSB-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
 }
 
+function generateVerifierKey() {
+  return `VK-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+}
+
+function assertVerifierKey(tok, providedKey) {
+  const expected = String((tok && tok.verifierKey) || '').trim();
+  const got = String(providedKey || '').trim();
+  if (!expected || !got) {
+    throw makeErr('缺少核查员专属密钥 verifierKey，禁止未授权创建或关闭核查发现项（严禁企业自关 CAR）', 403);
+  }
+  const bExp = Buffer.from(expected, 'utf8');
+  const bGot = Buffer.from(got, 'utf8');
+  if (bExp.length !== bGot.length || !crypto.timingSafeEqual(bExp, bGot)) {
+    throw makeErr('核查员专属密钥 verifierKey 不匹配，拒绝操作（403）', 403);
+  }
+}
+
 function generateFindingNo(type) {
   return `${type}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 }
@@ -101,6 +123,7 @@ async function createToken(p = {}) {
   }
 
   const code = generateAccessCode();
+  const verifierKey = generateVerifierKey();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + daysRaw * 86400 * 1000);
   const batchNo = p.batchNo ? String(p.batchNo).trim().slice(0, 64) : null;
@@ -110,6 +133,7 @@ async function createToken(p = {}) {
 
   const rec = {
     code,
+    verifierKey,
     entId,
     batchNo,
     year,
@@ -127,9 +151,9 @@ async function createToken(p = {}) {
     try {
       await db.query(
         `INSERT INTO verifier_sandbox_token
-          (access_code, ent_id, batch_no, year, verifier_org, created_by, note, status, expires_at)
-         VALUES (?,?,?,?,?,?,?,'ACTIVE',?)`,
-        [code, entId, batchNo, year, verifierOrg, createdBy, note, expiresAt]
+          (access_code, verifier_key, ent_id, batch_no, year, verifier_org, created_by, note, status, expires_at)
+         VALUES (?,?,?,?,?,?,?,?,'ACTIVE',?)`,
+        [code, verifierKey, entId, batchNo, year, verifierOrg, createdBy, note, expiresAt]
       );
       rec.storageMode = 'database';
     } catch (e) {
@@ -141,9 +165,11 @@ async function createToken(p = {}) {
 
   return {
     ...rec,
+    sandboxUrl: `/#/verifier-sandbox/${code}`,
     readOnlyEndpoint: `/api/verifier-sandbox/dossier/${code}`,
     findingsEndpoint: `/api/verifier-sandbox/findings/${code}`,
-    standard: 'ISO 14064-3:2019 Read-Only Verifier Sandbox',
+    remediateEndpoint: `/api/verifier-sandbox/remediate/${code}`,
+    standard: 'ISO 14064-3:2019 Read-Only Verifier Sandbox (Dual-Key CAR Governance)',
   };
 }
 
@@ -158,6 +184,7 @@ async function loadToken(rawCode) {
       if (row) {
         tok = {
           code: row.access_code,
+          verifierKey: row.verifier_key || null,
           entId: Number(row.ent_id),
           batchNo: row.batch_no,
           year: Number(row.year),
@@ -336,6 +363,7 @@ async function getDossier(rawCode) {
       total: findings.length,
       openCar: findings.filter((f) => f.type === 'CAR' && f.status === 'OPEN').length,
       openCl: findings.filter((f) => f.type === 'CL' && f.status === 'OPEN').length,
+      pendingReview: findings.filter((f) => f.status === 'REMEDIATED_PENDING_REVIEW').length,
       verified: findings.filter((f) => f.type === 'VERIFIED').length,
       closed: findings.filter((f) => f.status === 'CLOSED').length,
     },
@@ -344,26 +372,28 @@ async function getDossier(rawCode) {
 }
 
 /**
- * 核查员提交 CAR / CL / VERIFIED 发现项，或企业/核查员整改关闭指定发现项。
+ * 核查员凭 verifierKey 提交 CAR / CL / VERIFIED 发现项，或复核销项关闭（严禁企业自关）。
  */
 async function submitOrCloseFinding(rawCode, p = {}) {
   const tok = await loadToken(rawCode);
-  const action = String(p.action || (p.findingNo ? 'CLOSE' : 'CREATE')).trim().toUpperCase();
+  /* V3.2 权限隔离硬红线：CREATE 与 CLOSE 均必须校验核查员专属密钥 verifierKey，错误一律 403 */
+  assertVerifierKey(tok, p.verifierKey);
+
+  const action = String(p.action || (p.findingNo || p.findingId ? 'CLOSE' : 'CREATE')).trim().toUpperCase();
   const nowIso = new Date().toISOString();
 
   if (action === 'CLOSE') {
-    const findingNo = String(p.findingNo || '').trim();
-    if (!findingNo) throw makeErr('关闭发现项时 findingNo 必填', 400);
-    const resolutionNote = String(p.resolutionNote || '').trim().slice(0, 1000);
-    if (!resolutionNote) throw makeErr('整改关闭说明 resolutionNote 必填', 400);
+    const findingNo = String(p.findingNo || p.findingId || '').trim();
+    if (!findingNo) throw makeErr('关闭发现项时 findingNo / findingId 必填', 400);
+    const resolutionNote = String(p.resolutionNote || '核查员已复核整改证据并确认销项关闭').trim().slice(0, 1000);
     const evidenceSha256 = p.evidenceSha256 ? String(p.evidenceSha256).trim().toLowerCase().slice(0, 64) : null;
     if (evidenceSha256 && !/^[0-9a-f]{64}$/.test(evidenceSha256)) {
       throw makeErr('evidenceSha256 必须为 64 位小写 SHA-256 哈希', 400);
     }
-    const closedBy = String(p.actor || p.closedBy || 'enterprise').trim().slice(0, 80);
+    const closedBy = String(p.actor || p.closedBy || p.verifierName || '第三方核查员').trim().slice(0, 80);
 
     const trailEntry = {
-      action: 'CLOSED',
+      action: 'CLOSED_BY_VERIFIER',
       actor: closedBy,
       at: nowIso,
       resolutionNote,
@@ -376,7 +406,7 @@ async function submitOrCloseFinding(rawCode, p = {}) {
       if (memHit.status === 'CLOSED') throw makeErr(`发现项 ${findingNo} 已关闭`, 409);
       memHit.status = 'CLOSED';
       memHit.resolutionNote = resolutionNote;
-      memHit.evidenceSha256 = evidenceSha256;
+      if (evidenceSha256) memHit.evidenceSha256 = evidenceSha256;
       memHit.closedBy = closedBy;
       memHit.closedAt = nowIso;
       memHit.auditTrail.push(trailEntry);
@@ -394,7 +424,7 @@ async function submitOrCloseFinding(rawCode, p = {}) {
       trail.push(trailEntry);
       await db.query(
         `UPDATE verifier_sandbox_finding
-            SET status = 'CLOSED', resolution_note = ?, evidence_sha256 = ?,
+            SET status = 'CLOSED', resolution_note = ?, evidence_sha256 = COALESCE(?, evidence_sha256),
                 closed_by = ?, closed_at = NOW(), audit_trail = ?
           WHERE id = ?`,
         [resolutionNote, evidenceSha256, closedBy, JSON.stringify(trail), row.id]
@@ -407,7 +437,7 @@ async function submitOrCloseFinding(rawCode, p = {}) {
           status: 'CLOSED',
           title: row.title,
           resolutionNote,
-          evidenceSha256,
+          evidenceSha256: evidenceSha256 || row.evidence_sha256,
           closedBy,
           closedAt: nowIso,
           auditTrail: trail,
@@ -481,9 +511,81 @@ async function submitOrCloseFinding(rawCode, p = {}) {
   return { action: 'CREATED', finding };
 }
 
+/**
+ * 企业登录态提交整改证据（V3.2 双步闭环）：
+ * 仅将状态置为 REMEDIATED_PENDING_REVIEW，等待核查员凭 verifierKey 复核销项，严禁企业自关 CAR。
+ */
+async function remediateFinding(rawCode, p = {}) {
+  const tok = await loadToken(rawCode);
+  const entId = Number(p.entId);
+  if (!Number.isInteger(entId) || entId !== Number(tok.entId)) {
+    throw makeErr('无权操作其他企业的核查整改单（403）', 403);
+  }
+  const findingNo = String(p.findingId || p.findingNo || '').trim();
+  if (!findingNo) throw makeErr('findingId / findingNo 必填', 400);
+  const resolutionNote = String(p.resolutionNote || '').trim().slice(0, 1000);
+  if (!resolutionNote) throw makeErr('整改说明 resolutionNote 必填', 400);
+  const evidenceSha256 = p.evidenceSha256 ? String(p.evidenceSha256).trim().toLowerCase().slice(0, 64) : null;
+  if (evidenceSha256 && !/^[0-9a-f]{64}$/.test(evidenceSha256)) {
+    throw makeErr('evidenceSha256 必须为 64 位小写 SHA-256 哈希', 400);
+  }
+  const actor = String(p.actor || 'enterprise').trim().slice(0, 80);
+  const nowIso = new Date().toISOString();
+  const trailEntry = {
+    action: 'REMEDIATED_BY_ENTERPRISE',
+    actor,
+    at: nowIso,
+    resolutionNote,
+    evidenceSha256,
+    nextStatus: 'REMEDIATED_PENDING_REVIEW',
+  };
+
+  const memList = memFindings.get(tok.code) || [];
+  const memHit = memList.find((x) => x.findingNo === findingNo);
+  if (memHit) {
+    if (memHit.status === 'CLOSED') throw makeErr(`发现项 ${findingNo} 已关闭`, 409);
+    memHit.status = 'REMEDIATED_PENDING_REVIEW';
+    memHit.resolutionNote = resolutionNote;
+    memHit.evidenceSha256 = evidenceSha256;
+    memHit.auditTrail.push(trailEntry);
+    return { action: 'REMEDIATED_PENDING_REVIEW', finding: memHit };
+  }
+
+  if (await ensureSchema()) {
+    const row = await db.one(
+      'SELECT * FROM verifier_sandbox_finding WHERE access_code = ? AND finding_no = ?',
+      [tok.code, findingNo]
+    );
+    if (!row) throw makeErr(`发现项 ${findingNo} 不存在`, 404);
+    if (row.status === 'CLOSED') throw makeErr(`发现项 ${findingNo} 已关闭`, 409);
+    const trail = safeJson(row.audit_trail, []);
+    trail.push(trailEntry);
+    await db.query(
+      `UPDATE verifier_sandbox_finding
+          SET status = 'REMEDIATED_PENDING_REVIEW', resolution_note = ?, evidence_sha256 = ?, audit_trail = ?
+        WHERE id = ?`,
+      [resolutionNote, evidenceSha256, JSON.stringify(trail), row.id]
+    );
+    return {
+      action: 'REMEDIATED_PENDING_REVIEW',
+      finding: {
+        findingNo: row.finding_no,
+        type: row.finding_type,
+        status: 'REMEDIATED_PENDING_REVIEW',
+        title: row.title,
+        resolutionNote,
+        evidenceSha256,
+        auditTrail: trail,
+      },
+    };
+  }
+  throw makeErr(`发现项 ${findingNo} 不存在`, 404);
+}
+
 module.exports = {
   MATERIALITY_THRESHOLD_PCT,
   createToken,
   getDossier,
   submitOrCloseFinding,
+  remediateFinding,
 };

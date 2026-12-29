@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * build-supplier-offline-zk.mjs —— 生成「供应商零安装纯浏览器离线算碳器」单文件 HTML（HP-V3-03）
+ * build-supplier-offline-zk.mjs —— 生成「供应商零安装纯浏览器离线算碳器」单文件 HTML（HP-V3.2-01）
  * ==================================================================================
  * 目标产物：CarbonChainHub/public/tools/supplier-zk-offline.html
  * 设计规范：
  *   1. 品牌标识：方案 A `HANHAI | CarbonChain Hub` 字母 Logo（内联 SVG）
  *   2. 视觉系统：Siemens Xcelerator 工业直角风格（#000028 Deep Navy / #23233c Card /
  *      #00af8e 核心价值块 / #00e6dc 主 CTA / 0px 锐利直角 / 零外链零 CDN）
- *   3. 密码学内核（纯浏览器离线 JS，断网双击即可运行）：
+ *   3. 密码学内核（纯浏览器离线 JS，断网双击即可运行，与服务端逐字节互通）：
  *      · 纯 JS 完整国密 SM3（GB/T 32905-2016，内置标准向量自检）
  *      · 纯 JS BigInt SM2 椭圆曲线群运算 + Pedersen 承诺（与服务端 curve.js/pedersen.js 逐字节一致）
+ *      · 纯 JS 完整 32 位 Bulletproofs v2 IPA 范围证明（与服务端 rangeproof.js 逐字节同源，
+ *        强制为 actual 与 margin 各生成并验真 32-bit IPA 证明，彻底堵死离线控制台负数回绕）
  *      · Fiat-Shamir SM3 Schnorr 阈值合规链接证明（不暴露原始工艺单耗）
- *      · 源头凭证（税票/电费单/CNAS 报告）本地 SM3 哈希锚定（文件不离开本地浏览器）
- *      · 一键导出公开 `dpp-bundle.json` 与本地留存 `private-witness.json`
+ *      · 源头凭证本地 SM3 哈希锚定（文件不离开本地浏览器）
+ *      · 单笔导出 `dpp-bundle.json` + CSV 批量导入导出 `dpp-bundles.json`
  *
  * 用法：node tools/build-supplier-offline-zk.mjs
  */
@@ -28,7 +30,7 @@ const HTML = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>HANHAI | CarbonChain Hub — 供应商零安装离线 ZK 算碳器</title>
+<title>HANHAI | CarbonChain Hub — 供应商零安装离线 ZK 算碳器（Bulletproofs v2 IPA）</title>
 <style>
   :root {
     --bg-navy: #000028;
@@ -91,7 +93,7 @@ const HTML = `<!DOCTYPE html>
   .hero-highlight ul { margin: 0; padding-left: 18px; font-size: 13px; font-weight: 600; }
   .hero-highlight li { margin-bottom: 4px; }
   .grid-2 {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 24px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;
   }
   .card {
     background: var(--bg-card); border: 1px solid var(--border-subtle); padding: 24px;
@@ -172,7 +174,7 @@ const HTML = `<!DOCTYPE html>
     <text x="150" y="29" fill="#FFFFFF" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="0.4">CarbonChain Hub</text>
   </svg>
   <div class="topbar-right">
-    <span id="sm3-selftest-pill" class="pill">SM3 内核自检中…</span>
+    <span id="sm3-selftest-pill" class="pill">SM3 + Bulletproofs v2 内核自检中…</span>
     <span>离线单文件版 · 零数据上传</span>
   </div>
 </header>
@@ -180,25 +182,25 @@ const HTML = `<!DOCTYPE html>
 <main class="container">
   <section class="hero">
     <div class="hero-main">
-      <h1>供应商零安装 · 纯浏览器离线 ZK 算碳器</h1>
-      <p>面向出口链主的上游供应商与中小制造企业。断网双击本 HTML 文件即可在浏览器本地完成国密 SM3 凭证摘要、SM2-Pedersen 隐私承诺与阈值合规零知识证明生成，导出 <code>dpp-bundle.json</code> 交付下游链主聚合，<strong>原始工艺单耗与盲化因子绝不离开本机</strong>。</p>
+      <h1>供应商零安装 · 纯浏览器离线 ZK 算碳器（V3.2）</h1>
+      <p>面向出口链主的上游供应商与中小制造企业。断网双击本 HTML 文件即可在浏览器本地完成国密 SM3 凭证摘要、SM2-Pedersen 隐私承诺、<strong>双 32 位 Bulletproofs v2 IPA 范围证明（堵死负数回绕）</strong>与阈值合规零知识证明，支持单笔导出 <code>dpp-bundle.json</code> 或 CSV 批量导出 <code>dpp-bundles.json</code> 直接交付链主同态聚合。</p>
     </div>
     <div class="hero-highlight">
       <div>
-        <h2>零泄密安全边界声明</h2>
+        <h2>零泄密 + 防负数作弊安全边界</h2>
         <ul>
           <li>0 外链 / 0 CDN / 0 服务端请求（可完全断网使用）</li>
-          <li>国密 SM3 + SM2 曲线群运算与平台后端逐字节对齐</li>
-          <li>导出的公开包经本地零泄漏扫描，严禁夹带原始单耗</li>
+          <li>内联双 32-bit Bulletproofs v2 IPA（与服务端 rangeproof.js 逐字节互通）</li>
+          <li>支持 CSV 批量生成 dpp-bundles.json，严禁夹带原始单耗与盲化因子</li>
         </ul>
       </div>
-      <div style="font-size:12px;font-weight:800;">PROTOCOL: zkc-v3:offline-supplier-dpp</div>
+      <div style="font-size:12px;font-weight:800;">PROTOCOL: zkc-v3.2:offline-supplier-bpv2</div>
     </div>
   </section>
 
   <section class="grid-2">
     <div class="card">
-      <h3>1. 录入批次元数据与本地机密单耗</h3>
+      <h3>1. 单笔录入与本地双 IPA 范围证明生成</h3>
       <div class="form-row">
         <div class="field">
           <label>供应商代号（脱敏/公开）</label>
@@ -221,7 +223,7 @@ const HTML = `<!DOCTYPE html>
       </div>
       <div class="form-row">
         <div class="field">
-          <label>本批次供货量（吨）</label>
+          <label>本批次供货量 / 前体权重（吨）</label>
           <input id="quantityTon" type="number" step="0.001" value="500.000">
         </div>
         <div class="field">
@@ -231,7 +233,7 @@ const HTML = `<!DOCTYPE html>
       </div>
 
       <div class="secret-box">
-        <div class="secret-tag">LOCAL SECRET ONLY · 仅在浏览器内存中参与承诺运算，绝不写入公开导出包</div>
+        <div class="secret-tag">LOCAL SECRET ONLY · 仅在浏览器内存中参与承诺与 32-bit Bulletproofs v2 运算，绝不写入公开导出包</div>
         <div class="field">
           <label>企业真实产品隐含碳强度（tCO₂e/t，严格保密）</label>
           <input id="embeddedIntensity" type="number" step="0.0001" value="1.4285">
@@ -260,19 +262,19 @@ const HTML = `<!DOCTYPE html>
       <div id="file-hash-info" style="font-size:12px;color:var(--text-muted);word-break:break-all;">未选择文件：将基于凭证编号生成演示 SM3 摘要</div>
 
       <div class="btn-row">
-        <button id="btnGenerate" class="btn-primary">本地生成 SM3/ZK 承诺包</button>
+        <button id="btnGenerate" class="btn-primary">本地生成双 IPA 承诺包</button>
         <button id="btnVerify" class="btn-secondary" disabled>本地无状态验真</button>
         <button id="btnDownloadPub" class="btn-secondary" disabled>导出 dpp-bundle.json</button>
         <button id="btnDownloadPriv" class="btn-secondary" disabled>留存 private-witness.json</button>
       </div>
-      <div id="statusBox" class="status-bar">等待输入：点击「本地生成 SM3/ZK 承诺包」开始纯浏览器离线运算。</div>
+      <div id="statusBox" class="status-bar">等待输入：点击「本地生成双 IPA 承诺包」开始纯浏览器离线运算。</div>
     </div>
 
     <div class="card">
       <h3>2. 公开零知识承诺包预览（dpp-bundle.json）</h3>
       <div class="kpi-strip">
         <div class="kpi">
-          <div class="k">合规判定</div>
+          <div class="k">合规与双 IPA</div>
           <div class="v" id="kpiStatus">—</div>
         </div>
         <div class="kpi">
@@ -284,12 +286,32 @@ const HTML = `<!DOCTYPE html>
           <div class="v" id="kpiTime">—</div>
         </div>
       </div>
-      <pre id="outputPre">// 生成后将在此展示可安全发给链主/买方的公开承诺包（绝不含真实单耗与盲化因子）</pre>
+      <pre id="outputPre">// 生成后将在此展示含 actualRangeProof + rangeProof（双 32 位 Bulletproofs v2 IPA）的公开承诺包</pre>
     </div>
   </section>
 
+  <section class="card">
+    <h3>3. CSV 批量离线算碳（一次生成多供应商/多批次 dpp-bundles.json）</h3>
+    <p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">
+      表头格式：<code>supplierId,cnCode,productName,batchNo,quantityTon,thresholdIntensity,embeddedIntensity,sourceType,docId</code>。所有行均在浏览器本地独立生成 32 位 Bulletproofs v2 IPA 范围证明与 SM3 摘要，导出 <code>dpp-bundles.json</code> 可直接投喂给链主 <code>POST /api/zk/precursor/aggregate</code>。
+    </p>
+    <div class="form-row">
+      <div class="field">
+        <label>选择本地 CSV 文件（纯本地解析，不上传）</label>
+        <input id="csvFile" type="file" accept=".csv,text/csv">
+      </div>
+      <div class="btn-row" style="align-items:flex-end;margin-top:0;">
+        <button id="btnCsvTemplate" class="btn-secondary">下载示例 CSV 模板</button>
+        <button id="btnCsvRun" class="btn-primary" disabled>批量生成双 IPA 承诺包</button>
+        <button id="btnCsvExportPub" class="btn-secondary" disabled>导出 dpp-bundles.json</button>
+        <button id="btnCsvExportPriv" class="btn-secondary" disabled>留存 private-witnesses.json</button>
+      </div>
+    </div>
+    <div id="csvStatusBox" class="status-bar">尚未选择 CSV 文件。</div>
+  </section>
+
   <footer class="footer">
-    <span>HANHAI | CarbonChain Hub · 零依赖离线密码学套件（SM3 GB/T 32905-2016 + SM2 Curve Pedersen + Schnorr）</span>
+    <span>HANHAI | CarbonChain Hub · 零依赖离线密码学套件（SM3 GB/T 32905-2016 + SM2 Curve Pedersen + 32-bit Bulletproofs v2 IPA）</span>
     <span>提示：本工具可离线运行，不替代欧盟认可核查机构法定核查</span>
   </footer>
 </main>
@@ -428,6 +450,7 @@ const HTML = `<!DOCTYPE html>
     const a = toAffine(p), b = toAffine(q);
     return a.x === b.x && a.y === b.y;
   }
+  const isZero = (p) => p.Z === 0n;
   function randomScalar() {
     const buf = new Uint8Array(32);
     for (;;) {
@@ -481,29 +504,342 @@ const HTML = `<!DOCTYPE html>
     }
     throw new Error('hashToCurve 失败');
   }
+
   const H_EMISSION = hashToCurve('carbonchain-hub/pedersen/H/emission/v1');
 
-  /* ==================== 3. 启动自检 SM3 标准向量 ==================== */
-  const sm3Ok = sm3Bytes('abc') === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0';
-  const pill = document.getElementById('sm3-selftest-pill');
-  pill.textContent = sm3Ok ? '✔ 国密 SM3 内核自检通过' : '✘ SM3 自检异常';
+  /* ==================== 3. 完整 32 位 Bulletproofs v2 IPA（与服务端 rangeproof.js 逐字节同源） ==================== */
+  const BP_VERSION = 2;
+  const BP_DOMAIN = 'carbonchain-hub/bulletproof/v2';
+  const BP_BITS = 32;
+  const U_BASE = hashToCurve('carbonchain-hub/bulletproof/U/v2');
+  const GEN_CACHE = new Map();
+  function generatorAt(index, domain) {
+    const key = domain + '#' + index;
+    if (!GEN_CACHE.has(key)) GEN_CACHE.set(key, hashToCurve('carbonchain-hub/pedersen/G/' + domain + '/v1/' + index));
+    return GEN_CACHE.get(key);
+  }
+  const Gi = (i) => generatorAt(i, 'bp-G');
+  const Hi = (i) => generatorAt(i, 'bp-H');
 
-  /* ==================== 4. 交互与离线证明生成 ==================== */
+  function pow2(n) { const r = new Array(n); let v = 1n; for (let i = 0; i < n; i++) { r[i] = v; v *= 2n; } return r; }
+  function inner(a, b) { let s = 0n; for (let i = 0; i < a.length; i++) s = mod(s + a[i] * b[i], N); return s; }
+  const hadamard = (a, b) => a.map((x, i) => mod(x * b[i], N));
+  const vadd = (a, b) => a.map((x, i) => mod(x + b[i], N));
+  const vscale = (k, a) => a.map((x) => mod(BigInt(k) * x, N));
+  function msmPoints(scalars, points) {
+    let acc = ZERO;
+    for (let i = 0; i < scalars.length; i++) {
+      const s = mod(BigInt(scalars[i]), N);
+      if (s !== 0n) acc = add(acc, mul(s, points[i]));
+    }
+    return acc;
+  }
+  const bpChallenge = (label, ...parts) => hashToScalar(BP_DOMAIN, label, ...parts);
+  function bpProofDigest(V, n, Ap, Sp, T1, T2, tHat, tauX, mu, Lpts, Rpts, aFinal, bFinal) {
+    return hashParts(
+      BP_DOMAIN, BigInt(BP_VERSION), V, BigInt(n),
+      Ap, Sp, T1, T2, tHat, tauX, mu, BigInt(Lpts.length),
+      ...Lpts, ...Rpts, aFinal, bFinal
+    );
+  }
+
+  function bpProve(v, blind, V, n = BP_BITS) {
+    const rawV = BigInt(v);
+    const limit = 1n << BigInt(n);
+    if (rawV < 0n || rawV >= limit) throw new Error('值超出 ' + n + ' 位无符号范围 [0, 2^' + n + ')');
+    const gamma = mod(BigInt(blind), N);
+    const aL = [];
+    let rem = rawV;
+    for (let i = 0; i < n; i++) { aL.push(rem & 1n); rem >>= 1n; }
+    const aR = aL.map((b) => mod(b - 1n, N));
+    const twoPows = pow2(n);
+
+    const alpha = randomScalar(), rho = randomScalar();
+    const sL = Array.from({ length: n }, () => randomScalar());
+    const sR = Array.from({ length: n }, () => randomScalar());
+
+    let Ap = mul(alpha, H_EMISSION);
+    for (let i = 0; i < n; i++) Ap = aL[i] === 1n ? add(Ap, Gi(i)) : sub(Ap, Hi(i));
+    let Sp = mul(rho, H_EMISSION);
+    for (let i = 0; i < n; i++) {
+      if (sL[i] !== 0n) Sp = add(Sp, mul(sL[i], Gi(i)));
+      if (sR[i] !== 0n) Sp = add(Sp, mul(sR[i], Hi(i)));
+    }
+
+    const y = bpChallenge('y', V, Ap, Sp, BigInt(n));
+    const z = bpChallenge('z', y, V, Ap, Sp, BigInt(n));
+    const yPows = new Array(n);
+    { let cur = 1n; for (let i = 0; i < n; i++) { yPows[i] = cur; cur = mod(cur * y, N); } }
+    const z2 = mod(z * z, N);
+
+    const l0 = aL.map((b) => mod(b - z, N));
+    const l1 = sL;
+    const r0 = vadd(hadamard(yPows, aR.map((b) => mod(b + z, N))), vscale(z2, twoPows));
+    const r1 = hadamard(yPows, sR);
+
+    const t0 = inner(l0, r0);
+    const t1 = mod(inner(l0, r1) + inner(l1, r0), N);
+    const t2 = inner(l1, r1);
+
+    const tau1 = randomScalar(), tau2 = randomScalar();
+    const T1 = add(mul(t1, G), mul(tau1, H_EMISSION));
+    const T2 = add(mul(t2, G), mul(tau2, H_EMISSION));
+    const x = bpChallenge('x', y, z, T1, T2, V, Ap, Sp, BigInt(n));
+
+    const l = vadd(l0, vscale(x, l1));
+    const r = vadd(r0, vscale(x, r1));
+    const x2 = mod(x * x, N);
+    const tHat = mod(t0 + x * t1 + x2 * t2, N);
+    const tauX = mod(tau1 * x + tau2 * x2 + z2 * gamma, N);
+    const mu = mod(alpha + rho * x, N);
+
+    const w = bpChallenge('ipa-u', V, Ap, Sp, T1, T2, tHat, tauX, mu, BigInt(n));
+    const U = mul(w, U_BASE);
+    const yInv = inv(y, N);
+    let gVec = Array.from({ length: n }, (_, i) => Gi(i));
+    let hVec = new Array(n);
+    { let cur = 1n; for (let i = 0; i < n; i++) { hVec[i] = mul(cur, Hi(i)); cur = mod(cur * yInv, N); } }
+    let aVec = l.slice(), bVec = r.slice();
+    const Lpts = [], Rpts = [];
+    let tr = hashParts(BP_DOMAIN, 'ipa-init', V, Ap, Sp, T1, T2, tHat, tauX, mu, U, BigInt(n));
+
+    while (gVec.length > 1) {
+      const m = gVec.length >> 1;
+      const aL2 = aVec.slice(0, m), aR2 = aVec.slice(m);
+      const bL2 = bVec.slice(0, m), bR2 = bVec.slice(m);
+      const gL2 = gVec.slice(0, m), gR2 = gVec.slice(m);
+      const hL2 = hVec.slice(0, m), hR2 = hVec.slice(m);
+      const cL = inner(aL2, bR2), cR = inner(aR2, bL2);
+      const Lj = add(add(msmPoints(aL2, gR2), msmPoints(bR2, hL2)), mul(cL, U));
+      const Rj = add(add(msmPoints(aR2, gL2), msmPoints(bL2, hR2)), mul(cR, U));
+      Lpts.push(Lj); Rpts.push(Rj);
+      const uj = hashToScalar(BP_DOMAIN, 'ipa-round', tr, Lj, Rj);
+      tr = hashParts(tr, uj);
+      const uInv = inv(uj, N);
+      const aN = new Array(m), bN = new Array(m), gN = new Array(m), hN = new Array(m);
+      for (let i = 0; i < m; i++) {
+        aN[i] = mod(uj * aL2[i] + uInv * aR2[i], N);
+        bN[i] = mod(uInv * bL2[i] + uj * bR2[i], N);
+        gN[i] = add(mul(uInv, gL2[i]), mul(uj, gR2[i]));
+        hN[i] = add(mul(uj, hL2[i]), mul(uInv, hR2[i]));
+      }
+      aVec = aN; bVec = bN; gVec = gN; hVec = hN;
+    }
+
+    const aFinal = aVec[0], bFinal = bVec[0];
+    return {
+      version: BP_VERSION,
+      bits: n,
+      A: encodePoint(Ap), S: encodePoint(Sp),
+      T1: encodePoint(T1), T2: encodePoint(T2),
+      tHat: HEX(tHat), tauX: HEX(tauX), mu: HEX(mu),
+      L: Lpts.map(encodePoint), R: Rpts.map(encodePoint),
+      a: HEX(aFinal), b: HEX(bFinal),
+      digest: bpProofDigest(V, n, Ap, Sp, T1, T2, tHat, tauX, mu, Lpts, Rpts, aFinal, bFinal),
+    };
+  }
+
+  function bpVerify(proof, V) {
+    if (!proof || proof.version !== BP_VERSION) return false;
+    const n = Number(proof.bits);
+    const rounds = Math.log2(n);
+    if (!Number.isInteger(rounds) || proof.L.length !== rounds || proof.R.length !== rounds) return false;
+    const Ap = decodePoint(proof.A), Sp = decodePoint(proof.S);
+    const T1 = decodePoint(proof.T1), T2 = decodePoint(proof.T2);
+    const tHat = BigInt('0x' + proof.tHat), tauX = BigInt('0x' + proof.tauX), mu = BigInt('0x' + proof.mu);
+    const aFinal = BigInt('0x' + proof.a), bFinal = BigInt('0x' + proof.b);
+    const Lpts = proof.L.map(decodePoint), Rpts = proof.R.map(decodePoint);
+    if (bpProofDigest(V, n, Ap, Sp, T1, T2, tHat, tauX, mu, Lpts, Rpts, aFinal, bFinal) !== proof.digest) return false;
+
+    const y = bpChallenge('y', V, Ap, Sp, BigInt(n));
+    const z = bpChallenge('z', y, V, Ap, Sp, BigInt(n));
+    const x = bpChallenge('x', y, z, T1, T2, V, Ap, Sp, BigInt(n));
+    let sumY = 0n;
+    { let t = 1n; for (let i = 0; i < n; i++) { sumY = mod(sumY + t, N); t = mod(t * y, N); } }
+    const twoN = mod((1n << BigInt(n)) - 1n, N);
+    const z2 = mod(z * z, N), z3 = mod(z2 * z, N);
+    const delta = mod(mod(z - z2, N) * sumY - z3 * twoN, N);
+    const polyL = add(mul(tHat, G), mul(tauX, H_EMISSION));
+    const polyR = add(add(mul(z2, V), mul(delta, G)), add(mul(x, T1), mul(mod(x * x, N), T2)));
+    if (!equals(polyL, polyR)) return false;
+
+    const w = bpChallenge('ipa-u', V, Ap, Sp, T1, T2, tHat, tauX, mu, BigInt(n));
+    const U = mul(w, U_BASE);
+    let tr = hashParts(BP_DOMAIN, 'ipa-init', V, Ap, Sp, T1, T2, tHat, tauX, mu, U, BigInt(n));
+    const us = [], uInvs = [];
+    let Pfold = ZERO;
+    for (let j = 0; j < rounds; j++) {
+      const uj = hashToScalar(BP_DOMAIN, 'ipa-round', tr, Lpts[j], Rpts[j]);
+      tr = hashParts(tr, uj);
+      const uInv = inv(uj, N);
+      us.push(uj); uInvs.push(uInv);
+      Pfold = add(Pfold, add(mul(mod(uj * uj, N), Lpts[j]), mul(mod(uInv * uInv, N), Rpts[j])));
+    }
+    const yInv = inv(y, N);
+    let lhs = mul(mod(aFinal * bFinal, N), U);
+    let curYInv = 1n, curTwo = 1n;
+    for (let i = 0; i < n; i++) {
+      let si = 1n, siInv = 1n;
+      for (let j = 0; j < rounds; j++) {
+        const bit = (i >> (rounds - 1 - j)) & 1;
+        if (bit === 1) { si = mod(si * us[j], N); siInv = mod(siInv * uInvs[j], N); }
+        else { si = mod(si * uInvs[j], N); siInv = mod(siInv * us[j], N); }
+      }
+      const gs = mod(aFinal * si + z, N);
+      const pH = mod(z + mod(z2 * curTwo, N) * curYInv, N);
+      const hs = mod(mod(bFinal * siInv, N) * curYInv - pH, N);
+      if (gs !== 0n) lhs = add(lhs, mul(gs, Gi(i)));
+      if (hs !== 0n) lhs = add(lhs, mul(hs, Hi(i)));
+      curYInv = mod(curYInv * yInv, N);
+      curTwo = mod(curTwo * 2n, N);
+    }
+    const rhs = add(add(sub(add(Ap, mul(x, Sp)), mul(mu, H_EMISSION)), mul(tHat, U)), Pfold);
+    return equals(lhs, rhs);
+  }
+
+  /* ==================== 4. 启动自检 SM3 标准向量 ==================== */
+  const sm3Ok = sm3Bytes('abc') === '66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0';
+  document.getElementById('sm3-selftest-pill').textContent = sm3Ok
+    ? '✔ 国密 SM3 + Bulletproofs v2 IPA 就绪'
+    : '✘ SM3 内核异常';
+
+  /* ==================== 5. 核心单笔构造与验真（复用给单笔与 CSV 批量） ==================== */
+  function buildOneBundle(rec) {
+    const SCALE = 10000;
+    const embeddedIntensity = Number(rec.embeddedIntensity);
+    const thresholdIntensity = Number(rec.thresholdIntensity);
+    const quantityTon = Number(rec.quantityTon);
+    if (!Number.isFinite(embeddedIntensity) || embeddedIntensity < 0) throw new Error('碳强度必须为非负数');
+    if (!Number.isFinite(thresholdIntensity) || thresholdIntensity <= 0) throw new Error('阈值必须大于 0');
+    if (!Number.isFinite(quantityTon) || quantityTon <= 0) throw new Error('供货量必须大于 0');
+
+    const actualScaled = BigInt(Math.round(embeddedIntensity * SCALE));
+    const thresholdScaled = BigInt(Math.round(thresholdIntensity * SCALE));
+    const thresholdOk = actualScaled <= thresholdScaled;
+    const marginScaled = thresholdOk ? (thresholdScaled - actualScaled) : 0n;
+
+    const blindActual = randomScalar();
+    const blindMargin = randomScalar();
+    const cmActualPt = add(mul(actualScaled, G), mul(blindActual, H_EMISSION));
+    const cmMarginPt = add(mul(marginScaled, G), mul(blindMargin, H_EMISSION));
+    const cmActualHex = encodePoint(cmActualPt);
+    const cmMarginHex = encodePoint(cmMarginPt);
+
+    /* 强制双 32 位 Bulletproofs v2 IPA 范围证明（彻底堵死离线控制台负数回绕） */
+    const actualRangeProof = bpProve(actualScaled, blindActual, cmActualPt, BP_BITS);
+    const rangeProof = bpProve(marginScaled, blindMargin, cmMarginPt, BP_BITS);
+
+    const dppId = 'DPP-OFFLINE-' + Date.now().toString(36).toUpperCase() + '-' + Math.floor(Math.random() * 10000).toString(36).toUpperCase();
+    let linkProof = null;
+    if (thresholdOk) {
+      const D = sub(sub(mul(thresholdScaled, G), cmActualPt), cmMarginPt);
+      const k = mod(-(blindActual + blindMargin), N);
+      const nonce = randomScalar();
+      const R = mul(nonce, H_EMISSION);
+      const c = hashToScalar(
+        'carbonchain-hub/zk-dpp-link/v1',
+        dppId, cmActualHex, cmMarginHex, thresholdScaled, encodePoint(D), encodePoint(R)
+      );
+      const s = mod(nonce + mod(c * k, N), N);
+      linkProof = { version: 1, R: encodePoint(R), s: HEX(s) };
+    }
+
+    const sourceType = String(rec.sourceType || 'CNAS_REPORT').trim();
+    const docId = String(rec.docId || 'LOCAL-DOC').trim();
+    const docSm3Hash = rec.docSm3Hash || sm3Bytes('OFFLINE_DOC|' + sourceType + '|' + docId + '|' + rec.batchNo);
+    const sourceAttestation = {
+      sourceType, docId, docSm3Hash,
+      attestationDigest: hashParts('carbonchain-hub/source-attestation/v1', sourceType, docId, docSm3Hash, 'OFFLINE_LOCAL_ANCHOR'),
+    };
+
+    const bundle = {
+      protocol: 'zkc-v3.2:offline-supplier-bpv2',
+      hashAlgorithm: 'SM3',
+      curve: 'SM2',
+      dppId,
+      supplierId: String(rec.supplierId || 'SUP-1').trim(),
+      cnCode: String(rec.cnCode || '72085100').trim(),
+      productName: String(rec.productName || 'Product').trim(),
+      batchNo: String(rec.batchNo || 'BATCH-1').trim(),
+      quantityTon: Number(quantityTon.toFixed(3)),
+      weight: Number(quantityTon.toFixed(4)),
+      thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
+      thresholdOk,
+      commitment: cmActualHex,
+      marginCommitment: cmMarginHex,
+      actualRangeProof,
+      rangeProof,
+      linkProof,
+      sourceAttestation,
+      createdAt: new Date().toISOString(),
+    };
+    bundle.publicDigest = hashParts(
+      'carbonchain-hub/offline-dpp/v3.2',
+      dppId, bundle.supplierId, bundle.cnCode, bundle.batchNo, cmActualHex, cmMarginHex,
+      actualRangeProof.digest, rangeProof.digest,
+      String(bundle.thresholdIntensity), String(thresholdOk), sourceAttestation.attestationDigest
+    );
+
+    const wire = JSON.stringify(bundle);
+    const leaked = wire.includes(String(blindActual)) || wire.includes(String(blindMargin))
+      || wire.includes(':' + embeddedIntensity) || wire.includes('"' + String(actualScaled) + '"');
+    const witness = {
+      warning: '仅限供应商本机安全留存，绝不发给链主或平台！',
+      dppId,
+      supplierId: bundle.supplierId,
+      batchNo: bundle.batchNo,
+      embeddedIntensity,
+      actualScaled: String(actualScaled),
+      blindActual: String(blindActual),
+      blindMargin: String(blindMargin),
+    };
+    return { bundle, witness, leaked };
+  }
+
+  function verifyOneBundle(b) {
+    const cmPt = decodePoint(b.commitment);
+    const mgPt = decodePoint(b.marginCommitment);
+    if (!b.actualRangeProof || !bpVerify(b.actualRangeProof, cmPt)) throw new Error('实际强度 32 位 Bulletproofs v2 IPA 验签失败');
+    if (!b.rangeProof || !bpVerify(b.rangeProof, mgPt)) throw new Error('合规裕度 32 位 Bulletproofs v2 IPA 验签失败');
+    const expectDigest = hashParts(
+      'carbonchain-hub/offline-dpp/v3.2',
+      b.dppId, b.supplierId, b.cnCode, b.batchNo, b.commitment, b.marginCommitment,
+      b.actualRangeProof.digest, b.rangeProof.digest,
+      String(b.thresholdIntensity), String(b.thresholdOk), b.sourceAttestation.attestationDigest
+    );
+    if (expectDigest !== b.publicDigest) throw new Error('SM3 公开摘要不匹配');
+    if (b.thresholdOk) {
+      const thresholdScaled = BigInt(Math.round(b.thresholdIntensity * 10000));
+      const D = sub(sub(mul(thresholdScaled, G), cmPt), mgPt);
+      const R = decodePoint(b.linkProof.R);
+      const s = BigInt('0x' + b.linkProof.s);
+      const c = hashToScalar(
+        'carbonchain-hub/zk-dpp-link/v1',
+        b.dppId, b.commitment, b.marginCommitment, thresholdScaled, encodePoint(D), encodePoint(R)
+      );
+      if (c === 0n || !equals(mul(s, H_EMISSION), add(R, mul(c, D)))) throw new Error('Schnorr 阈值链接证明校验失败');
+    }
+    return true;
+  }
+
+  /* ==================== 6. 单笔与 CSV 批量交互 ==================== */
   let uploadedDocSm3 = null;
   let lastBundle = null;
   let lastWitness = null;
+  let csvRows = [];
+  let csvBundles = null;
+  let csvWitnesses = null;
 
   const $ = (id) => document.getElementById(id);
   $('docFile').addEventListener('change', async (ev) => {
     const f = ev.target.files && ev.target.files[0];
     if (!f) { uploadedDocSm3 = null; return; }
-    const buf = new Uint8Array(await f.arrayBuffer());
-    uploadedDocSm3 = sm3Bytes(buf);
+    uploadedDocSm3 = sm3Bytes(new Uint8Array(await f.arrayBuffer()));
     $('file-hash-info').textContent = '已本地计算 SM3（文件未上传）：' + f.name + ' → ' + uploadedDocSm3;
   });
 
-  function setStatus(msg, ok) {
-    const el = $('statusBox');
+  function setStatus(id, msg, ok) {
+    const el = $(id);
     el.textContent = msg;
     el.className = 'status-bar ' + (ok ? 'status-ok' : 'status-err');
   }
@@ -511,147 +847,113 @@ const HTML = `<!DOCTYPE html>
   $('btnGenerate').addEventListener('click', () => {
     try {
       const t0 = performance.now();
-      const SCALE = 10000;
-      const supplierId = $('supplierId').value.trim();
-      const cnCode = $('cnCode').value.trim();
-      const productName = $('productName').value.trim();
-      const batchNo = $('batchNo').value.trim();
-      const quantityTon = Number($('quantityTon').value);
-      const thresholdIntensity = Number($('thresholdIntensity').value);
-      const embeddedIntensity = Number($('embeddedIntensity').value);
-      const sourceType = $('sourceType').value;
-      const docId = $('docId').value.trim();
-      if (!(embeddedIntensity >= 0) || !(thresholdIntensity > 0)) {
-        throw new Error('碳强度必须非负，阈值必须大于 0');
-      }
-
-      const actualScaled = BigInt(Math.round(embeddedIntensity * SCALE));
-      const thresholdScaled = BigInt(Math.round(thresholdIntensity * SCALE));
-      const thresholdOk = actualScaled <= thresholdScaled;
-      const marginScaled = thresholdOk ? (thresholdScaled - actualScaled) : 0n;
-
-      const blindActual = randomScalar();
-      const blindMargin = randomScalar();
-      const cmActualPt = add(mul(actualScaled, G), mul(blindActual, H_EMISSION));
-      const cmMarginPt = add(mul(marginScaled, G), mul(blindMargin, H_EMISSION));
-      const cmActualHex = encodePoint(cmActualPt);
-      const cmMarginHex = encodePoint(cmMarginPt);
-
-      const dppId = 'DPP-OFFLINE-' + Date.now().toString(36).toUpperCase();
-      let linkProof = null;
-      if (thresholdOk) {
-        const D = sub(sub(mul(thresholdScaled, G), cmActualPt), cmMarginPt);
-        const k = mod(-(blindActual + blindMargin), N);
-        const nonce = randomScalar();
-        const R = mul(nonce, H_EMISSION);
-        const c = hashToScalar(
-          'carbonchain-hub/zk-dpp-link/v1',
-          dppId, cmActualHex, cmMarginHex, thresholdScaled, encodePoint(D), encodePoint(R)
-        );
-        const s = mod(nonce + mod(c * k, N), N);
-        linkProof = { version: 1, R: encodePoint(R), s: HEX(s) };
-      }
-
-      const docSm3Hash = uploadedDocSm3 || sm3Bytes('OFFLINE_DOC|' + sourceType + '|' + docId + '|' + batchNo);
-      const sourceAttestation = {
-        sourceType, docId, docSm3Hash,
-        attestationDigest: hashParts('carbonchain-hub/source-attestation/v1', sourceType, docId, docSm3Hash, 'OFFLINE_LOCAL_ANCHOR'),
-      };
-
-      const bundle = {
-        protocol: 'zkc-v3:offline-supplier-dpp',
-        hashAlgorithm: 'SM3',
-        curve: 'SM2',
-        dppId,
-        supplierId,
-        cnCode,
-        productName,
-        batchNo,
-        quantityTon: Number(quantityTon.toFixed(3)),
-        thresholdIntensity: Number(thresholdIntensity.toFixed(4)),
-        thresholdOk,
-        commitment: cmActualHex,
-        marginCommitment: cmMarginHex,
-        linkProof,
-        sourceAttestation,
-        createdAt: new Date().toISOString(),
-      };
-      bundle.publicDigest = hashParts(
-        'carbonchain-hub/offline-dpp/v3',
-        dppId, supplierId, cnCode, batchNo, cmActualHex, cmMarginHex,
-        String(bundle.thresholdIntensity), String(thresholdOk), sourceAttestation.attestationDigest
-      );
-
-      /* 零泄漏扫描 */
-      const wire = JSON.stringify(bundle);
-      const leaked = wire.includes(String(blindActual)) || wire.includes(String(blindMargin))
-        || wire.includes(':' + embeddedIntensity) || wire.includes('"' + String(actualScaled) + '"');
-
+      const { bundle, witness, leaked } = buildOneBundle({
+        supplierId: $('supplierId').value,
+        cnCode: $('cnCode').value,
+        productName: $('productName').value,
+        batchNo: $('batchNo').value,
+        quantityTon: $('quantityTon').value,
+        thresholdIntensity: $('thresholdIntensity').value,
+        embeddedIntensity: $('embeddedIntensity').value,
+        sourceType: $('sourceType').value,
+        docId: $('docId').value,
+        docSm3Hash: uploadedDocSm3,
+      });
       lastBundle = bundle;
-      lastWitness = {
-        warning: '仅限供应商本机安全留存，绝不发给链主或平台！',
-        dppId,
-        embeddedIntensity,
-        actualScaled: String(actualScaled),
-        blindActual: String(blindActual),
-        blindMargin: String(blindMargin),
-      };
-
+      lastWitness = witness;
       const ms = Math.round(performance.now() - t0);
-      $('kpiStatus').textContent = thresholdOk ? '✔ 达标合规' : '✘ 超出阈值';
+      $('kpiStatus').textContent = bundle.thresholdOk ? '✔ 达标 + 双32位IPA' : '✘ 超出阈值';
       $('kpiLeak').textContent = leaked ? '✘ 发现泄漏' : '✔ 0 泄漏';
       $('kpiTime').textContent = ms + ' ms';
       $('outputPre').textContent = JSON.stringify(bundle, null, 2);
       $('btnVerify').disabled = false;
       $('btnDownloadPub').disabled = false;
       $('btnDownloadPriv').disabled = false;
-      setStatus('✔ 已纯离线生成 SM3/SM2-Pedersen 承诺包（耗时 ' + ms + ' ms），可导出 dpp-bundle.json 交付链主。', !leaked);
+      setStatus('statusBox', '✔ 已纯离线生成双 32 位 Bulletproofs v2 IPA + SM3 承诺包（耗时 ' + ms + ' ms）。', !leaked);
     } catch (e) {
-      setStatus('✘ 生成失败：' + e.message, false);
+      setStatus('statusBox', '✘ 生成失败：' + e.message, false);
     }
   });
 
   $('btnVerify').addEventListener('click', () => {
     if (!lastBundle) return;
     try {
-      const b = lastBundle;
-      const cmPt = decodePoint(b.commitment);
-      const mgPt = decodePoint(b.marginCommitment);
-      const expectDigest = hashParts(
-        'carbonchain-hub/offline-dpp/v3',
-        b.dppId, b.supplierId, b.cnCode, b.batchNo, b.commitment, b.marginCommitment,
-        String(b.thresholdIntensity), String(b.thresholdOk), b.sourceAttestation.attestationDigest
-      );
-      if (expectDigest !== b.publicDigest) throw new Error('SM3 公开摘要不匹配');
-      let linkOk = true;
-      if (b.thresholdOk) {
-        const thresholdScaled = BigInt(Math.round(b.thresholdIntensity * 10000));
-        const D = sub(sub(mul(thresholdScaled, G), cmPt), mgPt);
-        const R = decodePoint(b.linkProof.R);
-        const s = BigInt('0x' + b.linkProof.s);
-        const c = hashToScalar(
-          'carbonchain-hub/zk-dpp-link/v1',
-          b.dppId, b.commitment, b.marginCommitment, thresholdScaled, encodePoint(D), encodePoint(R)
-        );
-        linkOk = c !== 0n && equals(mul(s, H_EMISSION), add(R, mul(c, D)));
-      }
-      if (!linkOk) throw new Error('Schnorr 阈值链接证明校验失败');
-      setStatus('✔ 本地无状态验真通过：SM2 曲线点合法 + SM3 摘要一致 + Schnorr 链接证明有效！', true);
+      const t0 = performance.now();
+      verifyOneBundle(lastBundle);
+      const ms = Math.round(performance.now() - t0);
+      setStatus('statusBox', '✔ 本地无状态验真通过：双 32 位 Bulletproofs v2 IPA + Schnorr + SM3 摘要全绿（' + ms + ' ms）！', true);
     } catch (e) {
-      setStatus('✘ 本地验真失败：' + e.message, false);
+      setStatus('statusBox', '✘ 本地验真失败：' + e.message, false);
     }
   });
 
-  function downloadJson(filename, obj) {
-    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' });
+  function downloadFile(filename, text, mime) {
+    const blob = new Blob([text], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = filename;
     document.body.appendChild(a); a.click(); a.remove();
     URL.revokeObjectURL(url);
   }
-  $('btnDownloadPub').addEventListener('click', () => lastBundle && downloadJson('dpp-bundle.json', lastBundle));
-  $('btnDownloadPriv').addEventListener('click', () => lastWitness && downloadJson('private-witness.json', lastWitness));
+  $('btnDownloadPub').addEventListener('click', () => lastBundle && downloadFile('dpp-bundle.json', JSON.stringify(lastBundle, null, 2), 'application/json;charset=utf-8'));
+  $('btnDownloadPriv').addEventListener('click', () => lastWitness && downloadFile('private-witness.json', JSON.stringify(lastWitness, null, 2), 'application/json;charset=utf-8'));
+
+  /* CSV 模板下载与批量解析 */
+  $('btnCsvTemplate').addEventListener('click', () => {
+    const tpl = [
+      'supplierId,cnCode,productName,batchNo,quantityTon,thresholdIntensity,embeddedIntensity,sourceType,docId',
+      'SUP-CRUDE-01,72071100,Crude Steel Billet,BATCH-2026-Q4-A,1.050,1.6000,1.1200,CNAS_REPORT,CNAS-2026-001',
+      'SUP-ALLOY-02,72022100,Ferrosilicon Alloy,BATCH-2026-Q4-B,0.080,0.8000,0.4500,TAX_INVOICE,INV-2026-002',
+    ].join('\\n');
+    downloadFile('supplier-zk-batch-template.csv', '\\uFEFF' + tpl, 'text/csv;charset=utf-8');
+  });
+
+  $('csvFile').addEventListener('change', async (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    if (!f) { csvRows = []; $('btnCsvRun').disabled = true; return; }
+    const text = (await f.text()).replace(/^\\uFEFF/, '');
+    const lines = text.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) {
+      setStatus('csvStatusBox', '✘ CSV 至少需要表头 + 1 行数据。', false);
+      return;
+    }
+    const headers = lines[0].split(',').map((h) => h.trim());
+    csvRows = lines.slice(1).map((line) => {
+      const cols = line.split(',').map((c) => c.trim());
+      const obj = {};
+      headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
+      return obj;
+    });
+    $('btnCsvRun').disabled = false;
+    setStatus('csvStatusBox', '已解析 CSV 共 ' + csvRows.length + ' 条供应商记录，点击「批量生成双 IPA 承诺包」开始离线计算。', true);
+  });
+
+  $('btnCsvRun').addEventListener('click', () => {
+    try {
+      const t0 = performance.now();
+      const pubList = [];
+      const privList = [];
+      let leakCount = 0;
+      for (const row of csvRows) {
+        const res = buildOneBundle(row);
+        verifyOneBundle(res.bundle);
+        pubList.push(res.bundle);
+        privList.push(res.witness);
+        if (res.leaked) leakCount++;
+      }
+      csvBundles = pubList;
+      csvWitnesses = privList;
+      const ms = Math.round(performance.now() - t0);
+      $('btnCsvExportPub').disabled = false;
+      $('btnCsvExportPriv').disabled = false;
+      setStatus('csvStatusBox', '✔ 批量完成 ' + pubList.length + ' 笔双 32 位 Bulletproofs v2 IPA 生成并全部通过自验（耗时 ' + ms + ' ms，泄漏数=' + leakCount + '），可导出 dpp-bundles.json。', leakCount === 0);
+    } catch (e) {
+      setStatus('csvStatusBox', '✘ 批量生成失败：' + e.message, false);
+    }
+  });
+
+  $('btnCsvExportPub').addEventListener('click', () => csvBundles && downloadFile('dpp-bundles.json', JSON.stringify(csvBundles, null, 2), 'application/json;charset=utf-8'));
+  $('btnCsvExportPriv').addEventListener('click', () => csvWitnesses && downloadFile('private-witnesses.json', JSON.stringify(csvWitnesses, null, 2), 'application/json;charset=utf-8'));
 })();
 </script>
 </body>
@@ -667,7 +969,8 @@ const checks = [
   ['零外链（无外部 http/https 资源引用）', !/https?:\/\//i.test(htmlWithoutXmlns)],
   ['含方案 A 字母 Logo（HANHAI | CarbonChain Hub）', HTML.includes('HANHAI') && HTML.includes('CarbonChain Hub')],
   ['含 Siemens Xcelerator 工业配色令牌（#000028 / #00af8e / #00e6dc）', HTML.includes('#000028') && HTML.includes('#00af8e') && HTML.includes('#00e6dc')],
-  ['含国密 SM3 标准向量与导出 dpp-bundle.json 能力', HTML.includes('66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0') && HTML.includes('dpp-bundle.json')],
+  ['含国密 SM3 标准向量与完整 32 位 Bulletproofs v2 IPA 内核', HTML.includes('66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0') && HTML.includes('carbonchain-hub/bulletproof/v2') && HTML.includes('bpVerify')],
+  ['含 CSV 批量导入与 dpp-bundles.json 导出能力', HTML.includes('dpp-bundles.json') && HTML.includes('supplier-zk-batch-template.csv')],
 ];
 let allOk = true;
 for (const [name, ok] of checks) {

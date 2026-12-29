@@ -31,6 +31,19 @@
       const d = ref(null);
       const err = ref('');
       const alertDetail = ref(null);   // 预警详情弹窗（行点击查看正文）
+      const sandboxModal = ref(false);
+      const sandboxBusy = ref(false);
+      const sandboxRes = ref(null);
+
+      async function issueSandboxToken() {
+        sandboxModal.value = true;
+        sandboxBusy.value = true;
+        try {
+          sandboxRes.value = await App.API.post('/verifier-sandbox/tokens', {});
+          App.notify.ok('已签发 7 天核查员只读沙箱访问码');
+        } catch (e) { App.notify.err(e.message || '签发核查码失败'); }
+        finally { sandboxBusy.value = false; }
+      }
 
       async function load() {
         try {
@@ -117,13 +130,45 @@
             actions: () => isCommercial
               ? [
                 h('button', { class: 'btn sm', onClick: () => App.go('/mrv/activity') }, [h('x-icon', { name: 'report', size: 14 }), '单据导入']),
+                h('button', { class: 'btn sm', onClick: () => App.go('/ent/green-finance') }, [h('x-icon', { name: 'coin', size: 14 }), '绿色金融评级']),
+                h('button', { class: 'btn sm', onClick: issueSandboxToken }, [h('x-icon', { name: 'shield', size: 14 }), '签发 7 天核查码']),
                 h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/mrv/cbam') }, [h('x-icon', { name: 'globe', size: 14 }), 'CBAM 申报']),
               ]
               : [
+                h('button', { class: 'btn sm', onClick: () => App.go('/ent/green-finance') }, [h('x-icon', { name: 'coin', size: 14 }), '绿色金融']),
+                h('button', { class: 'btn sm', onClick: issueSandboxToken }, [h('x-icon', { name: 'shield', size: 14 }), '签发核查码']),
                 h('button', { class: 'btn sm', onClick: () => App.go('/ent/reports') }, [h('x-icon', { name: 'report', size: 14 }), '碳排上报']),
                 h('button', { class: 'btn sm primary', onClick: () => App.go('/ent/dynamic') }, [h('x-icon', { name: 'leaf', size: 14 }), '动态核算']),
               ],
             default: () => [
+              /* 签发 7 天核查码（Verifier Sandbox）弹窗 */
+              h('x-modal', {
+                modelValue: sandboxModal.value,
+                title: '签发 7 天核查员只读沙箱访问码（Verifier Sandbox）',
+                width: '560px',
+                'onUpdate:modelValue': (v) => { sandboxModal.value = v; },
+              }, {
+                default: () => sandboxBusy.value
+                  ? h('div', { class: 'tiny dim' }, '正在生成 7 天核查访问码与核查员专属密钥…')
+                  : (sandboxRes.value ? h('div', { class: 'col gap-10' }, [
+                    h('div', { class: 'tiny dim' }, '请将以下信息发送给第三方持牌核查员（免注册只读；verifierKey 为核查员专属销项密钥，企业不得自关 CAR）：'),
+                    h('div', { class: 'hashbox' }, `访问码 (code)：${sandboxRes.value.code}`),
+                    h('div', { class: 'hashbox' }, `核查员密钥 (verifierKey)：${sandboxRes.value.verifierKey}`),
+                    h('div', { class: 'hashbox' }, `直达链接：${location.origin}${location.pathname}#/verifier-sandbox/${sandboxRes.value.code}`),
+                    h('div', { class: 'tiny dim' }, `有效期至：${String(sandboxRes.value.expiresAt || '').slice(0, 19)}`),
+                  ]) : h('div', { class: 'tiny dim' }, '未获取到访问码')),
+                footer: () => [
+                  sandboxRes.value ? h('button', {
+                    class: 'btn sm primary',
+                    onClick: () => {
+                      App.copyText(`核查沙箱链接：${location.origin}${location.pathname}#/verifier-sandbox/${sandboxRes.value.code}\n访问码：${sandboxRes.value.code}\n核查员密钥：${sandboxRes.value.verifierKey}`);
+                      App.notify.ok('已复制核查沙箱链接与密钥');
+                    },
+                  }, '一键复制全部信息') : null,
+                  h('button', { class: 'btn sm', onClick: () => { sandboxModal.value = false; } }, '关闭'),
+                ],
+              }),
+
               /* 链上身份（纯净版隐藏科研边界长说明与冗余跳链按钮） */
               !isCommercial && h('div', { class: 'card mb-16' }, [
                 h('div', { class: 'card-body', style: 'display:flex;align-items:center;gap:16px;flex-wrap:wrap' }, [

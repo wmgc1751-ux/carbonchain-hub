@@ -567,4 +567,26 @@ router.post('/ingest-doc/commit', authRequired, requireRole('ENTERPRISE'), wrap(
   }
 }));
 
+/* V3.2 多条 .xlsx 台账一键批量入账至 MRV activity_data（仅 ENTERPRISE 本人防 IDOR） */
+router.post('/ingest-doc/commit-batch', authRequired, requireRole('ENTERPRISE'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const entId = Number(req.user.orgId);
+  if (!entId) return fail(res, '当前企业账号未绑定主体', 403);
+  try {
+    const r = await docIngest.commitBatchToMrv({
+      entId,
+      user: req.user,
+      items: b.items,
+      factorVersion: b.factorVersion,
+      fileName: b.fileName,
+      fileSha256: b.fileSha256 || b.sourceSha256,
+    });
+    await writeLog(req, 'MRV_DOC_INGEST_BATCH', '多Sheet台账批量入账上链', r.docNo,
+      `${r.fileName}：成功 ${r.committedCount} / 失败 ${r.failedCount}`);
+    ok(res, r, `批量入账完成：成功 ${r.committedCount} 条，失败 ${r.failedCount} 条`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
 module.exports = router;

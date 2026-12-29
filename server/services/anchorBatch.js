@@ -43,6 +43,98 @@ const ANCHOR_ALGO = 'SHA256-MERKLE-1';
 const DEFAULT_LIMIT = 500;
 
 /* ==================================================================
+ * 零、可插拔外部中立根哈希见证适配器（HP-V3.2-01）
+ * ------------------------------------------------------------------
+ * 仅向外部中立 TSA / 公证网关推送 32 字节 Merkle Root 与公开批次元数据，
+ * 绝不外发任何企业业务明文；未配置 EXTERNAL_WITNESS_TSA_URL 时诚实标注
+ * witnessMode: 'local-only'，绝不伪造外部时间戳回执。
+ * ================================================================== */
+
+function getExternalWitnessConfig() {
+  const url = String(process.env.EXTERNAL_WITNESS_TSA_URL || '').trim();
+  const token = String(process.env.EXTERNAL_WITNESS_TSA_TOKEN || '').trim();
+  const timeoutMs = Math.min(Math.max(Number(process.env.EXTERNAL_WITNESS_TIMEOUT_MS) || 5000, 1000), 30000);
+  return {
+    configured: Boolean(url),
+    url: url || null,
+    token: token || null,
+    timeoutMs,
+    witnessMode: url ? 'external-tsa' : 'local-only',
+  };
+}
+
+/**
+ * 异步向外部中立见证网关推送 32B Merkle Root 获取第三方时间戳回执。
+ * 失败时绝不阻塞本地联盟链锚定，如实返回降级状态。
+ *
+ * @param {{batchNo:string, merkleRoot:string, algo?:string, leafCount?:number, anchorBlockIndex?:number}} payload
+ */
+async function publishExternalWitness(payload) {
+  const cfg = getExternalWitnessConfig();
+  if (!cfg.configured) {
+    return {
+      witnessMode: 'local-only',
+      configured: false,
+      status: 'SKIPPED_LOCAL_ONLY',
+      merkleRoot: payload.merkleRoot,
+      receipt: null,
+      note: '未配置 EXTERNAL_WITNESS_TSA_URL，当前仅完成本地联盟链 L3 锚定（配置后可自动推送 32B Merkle Root 至外部中立 TSA）',
+    };
+  }
+  const reqBody = {
+    protocol: 'carbonchain-hub/external-witness/v1',
+    batchNo: payload.batchNo,
+    merkleRoot: payload.merkleRoot,
+    algo: payload.algo || ANCHOR_ALGO,
+    leafCount: Number(payload.leafCount || 0),
+    anchorBlockIndex: payload.anchorBlockIndex ?? null,
+    submittedAt: new Date().toISOString(),
+  };
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+    const resp = await fetch(cfg.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reqBody),
+      signal: AbortSignal.timeout(cfg.timeoutMs),
+    });
+    const text = await resp.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = { raw: text.slice(0, 512) }; }
+    if (!resp.ok) {
+      return {
+        witnessMode: 'external-tsa-fallback',
+        configured: true,
+        status: 'HTTP_ERROR',
+        httpStatus: resp.status,
+        merkleRoot: payload.merkleRoot,
+        receipt: parsed,
+        note: '本地联盟链锚定已成功，外部中立 TSA 返回非 2xx，待异步重试',
+      };
+    }
+    return {
+      witnessMode: 'external-tsa',
+      configured: true,
+      status: 'WITNESSED',
+      merkleRoot: payload.merkleRoot,
+      receipt: parsed,
+      witnessedAt: new Date().toISOString(),
+    };
+  } catch (e) {
+    return {
+      witnessMode: 'external-tsa-fallback',
+      configured: true,
+      status: 'NETWORK_ERROR',
+      merkleRoot: payload.merkleRoot,
+      error: e.message,
+      receipt: null,
+      note: '本地联盟链锚定已成功，外部中立 TSA 推送超时或不可达，待异步重试',
+    };
+  }
+}
+
+/* ==================================================================
  * 一、批次构建
  * ================================================================== */
 
@@ -154,6 +246,15 @@ async function createBatch(opts = {}) {
       [batchNo, anchored.txId]
     );
 
+    /* --- ⑥ 可插拔外部中立根哈希见证（仅推送 32B Merkle Root，未配置诚实标注 local-only） --- */
+    const externalWitness = await publishExternalWitness({
+      batchNo,
+      merkleRoot,
+      algo: ANCHOR_ALGO,
+      leafCount: leafTxIds.length,
+      anchorBlockIndex: anchored.blockIndex,
+    });
+
     return {
       created: true,
       batchNo,
@@ -168,6 +269,8 @@ async function createBatch(opts = {}) {
       /** 关键指标：本批 N 笔存证只消耗 1 个链上锚点 */
       chainAnchorCost: 1,
       compressionRatio: `${leafTxIds.length}:1`,
+      witnessMode: externalWitness.witnessMode,
+      externalWitness,
     };
   } catch (e) {
     /* 上链或写库失败 → 把占位状态回滚为 PENDING，保证存证不被"卡死" */
@@ -293,6 +396,10 @@ async function stats() {
     /** 锚定压缩比 = 被锚定的存证数 / 消耗的锚点交易数 */
     compressionRatio: selfTx > 0 ? +((anchored + selfTx) / selfTx).toFixed(2) : null,
     anchorAlgo: ANCHOR_ALGO,
+    externalWitness: (() => {
+      const cfg = getExternalWitnessConfig();
+      return { witnessMode: cfg.witnessMode, configured: cfg.configured };
+    })(),
     semantics: {
       PENDING: '已确认入链，尚未被批量锚定（锚定强度：区块级）',
       BATCHED: '已选入批次，构建中（瞬时态）',
@@ -304,6 +411,8 @@ async function stats() {
 
 module.exports = {
   ANCHOR_ALGO,
+  getExternalWitnessConfig,
+  publishExternalWitness,
   createBatch,
   listBatches,
   getBatch,

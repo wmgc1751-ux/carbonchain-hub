@@ -49,13 +49,16 @@ router.get('/dossier/:code', wrap(async (req, res) => {
   }
 }));
 
-/** 核查员提交 CAR/CL/VERIFIED 发现项，或企业/核查员整改关闭 */
+/** 核查员凭 verifierKey 提交 CAR/CL/VERIFIED 发现项或复核销项关闭（严禁企业自关） */
 router.post('/findings/:code', wrap(async (req, res) => {
   const b = req.body || {};
+  const verifierKey = b.verifierKey || req.headers['x-verifier-key'] || '';
   try {
     const r = await sandbox.submitOrCloseFinding(req.params.code, {
+      verifierKey,
       action: b.action,
       findingNo: b.findingNo,
+      findingId: b.findingId,
       type: b.type,
       title: b.title,
       description: b.description,
@@ -68,8 +71,29 @@ router.post('/findings/:code', wrap(async (req, res) => {
       actor: b.actor || b.closedBy,
     });
     ok(res, r, r.action === 'CLOSED'
-      ? `发现项 ${r.finding.findingNo} 已整改关闭`
+      ? `发现项 ${r.finding.findingNo} 已由核查员复核销项关闭`
       : `已记录核查发现项 ${r.finding.findingNo}（${r.finding.type}）`);
+  } catch (e) {
+    fail(res, e.message, e.status || 400);
+  }
+}));
+
+/** 企业登录态提交 CAR/CL 整改证据，置为 REMEDIATED_PENDING_REVIEW 等待核查员销项 */
+router.post('/remediate/:code', authRequired, requireRole('ENTERPRISE'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const entId = Number(req.user.orgId);
+  if (!entId) return fail(res, '当前企业账号未绑定主体', 403);
+  try {
+    const r = await sandbox.remediateFinding(req.params.code, {
+      entId,
+      findingId: b.findingId || b.findingNo,
+      resolutionNote: b.resolutionNote,
+      evidenceSha256: b.evidenceSha256,
+      actor: req.user.username,
+    });
+    await writeLog(req, 'VERIFIER_SANDBOX_REMEDIATE', '企业提交核查整改证据', r.finding.findingNo,
+      `code=${req.params.code} status=REMEDIATED_PENDING_REVIEW`);
+    ok(res, r, `发现项 ${r.finding.findingNo} 已提交整改，等待第三方核查员复核销项`);
   } catch (e) {
     fail(res, e.message, e.status || 400);
   }

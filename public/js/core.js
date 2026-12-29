@@ -352,6 +352,11 @@
     const t = toastTimers.get(id);
     if (t) { clearTimeout(t); toastTimers.delete(id); }
   }
+  function clearToasts() {
+    Store.toasts.splice(0, Store.toasts.length);
+    toastTimers.forEach((t) => clearTimeout(t));
+    toastTimers.clear();
+  }
 
   /**
    * 顶层提示。
@@ -527,7 +532,7 @@
       document.querySelectorAll('.view-fade:not(.view-done)').forEach((el) => el.classList.add('view-done'));
     }, 260);
   }
-  window.addEventListener('hashchange', () => { resolve(); window.scrollTo({ top: 0 }); armViewFuse(); });
+  window.addEventListener('hashchange', () => { clearToasts(); resolve(); window.scrollTo({ top: 0 }); armViewFuse(); });
   /* 首屏直达（如打开 #/reg/enterprises）同样可能遇到冻结时钟，双保险各补一次 */
   setTimeout(armViewFuse, 600);
   setTimeout(armViewFuse, 2200);
@@ -686,29 +691,43 @@
   const PALETTE = ['#10b981', '#06b6d4', '#f5a524', '#a78bfa', '#f43f5e', '#34d399', '#22d3ee', '#fbbf24', '#c4b5fd', '#fda4af'];
 
   const AXIS = {
-    axisLine: { lineStyle: { color: 'rgba(255,255,255,.13)' } },
+    axisLine: { lineStyle: { color: 'rgba(255,255,255,.18)' } },
     axisTick: { show: false },
-    axisLabel: { color: '#8d9cb5', fontSize: 11 },
-    splitLine: { lineStyle: { color: 'rgba(255,255,255,.055)', type: 'dashed' } },
+    axisLabel: { color: '#ccccd4', fontSize: 11.5 },
+    nameTextStyle: { color: '#ccccd4', fontSize: 11 },
+    splitLine: { lineStyle: { color: 'rgba(255,255,255,.08)', type: 'dashed' } },
   };
 
   function chartBase(extra = {}) {
+    const defaultLegend = {
+      textStyle: { color: '#ccccd4', fontSize: 12 },
+      pageTextStyle: { color: '#ccccd4' },
+      icon: 'roundRect',
+      itemWidth: 10,
+      itemHeight: 10,
+      itemGap: 14,
+      top: 2,
+    };
+    const mergedLegend = extra.legend === false
+      ? false
+      : Object.assign({}, defaultLegend, extra.legend || {}, {
+        textStyle: Object.assign({}, defaultLegend.textStyle, (extra.legend && extra.legend.textStyle) || {}),
+      });
     return Object.assign({
       color: PALETTE,
       backgroundColor: 'transparent',
-      textStyle: { fontFamily: 'HarmonyOS Sans SC, PingFang SC, Microsoft YaHei, sans-serif', color: '#c3d0e4' },
+      textStyle: { fontFamily: 'HarmonyOS Sans SC, PingFang SC, Microsoft YaHei, sans-serif', color: '#ccccd4' },
       grid: { left: 10, right: 16, top: 34, bottom: 6, containLabel: true },
       tooltip: {
         trigger: 'axis',
-        backgroundColor: 'rgba(10,16,32,.96)',
-        borderColor: 'rgba(255,255,255,.16)',
+        backgroundColor: 'rgba(0,0,40,.96)',
+        borderColor: 'rgba(0,204,204,.35)',
         borderWidth: 1,
         padding: [9, 12],
-        textStyle: { color: '#eef4ff', fontSize: 12 },
-        axisPointer: { type: 'line', lineStyle: { color: 'rgba(16,185,129,.5)', type: 'dashed' } },
+        textStyle: { color: '#ffffff', fontSize: 12 },
+        axisPointer: { type: 'line', lineStyle: { color: 'rgba(0,255,185,.5)', type: 'dashed' } },
       },
-      legend: { textStyle: { color: '#8d9cb5', fontSize: 11.5 }, icon: 'roundRect', itemWidth: 10, itemHeight: 10, itemGap: 14, top: 2 },
-    }, extra);
+    }, extra, { legend: mergedLegend });
   }
 
   /** 类目轴 */

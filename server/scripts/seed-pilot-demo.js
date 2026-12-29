@@ -174,7 +174,7 @@ function buildPlanSummary() {
       quotas: entUsers.length * 2,
       emissionReports: entUsers.length * 5, // 2025Q1-Q4 + 2026Q1
       verifyTasks: entUsers.length * 5,
-      calcBatches: entUsers.length,
+      calcBatches: entUsers.length * 2, // 2025 + 2026 年度已确认核算批次
       activityData: entUsers.length * 4,
       settlementAccounts: entUsers.length,
     },
@@ -204,12 +204,42 @@ async function main() {
   });
 
   try {
-    /* 1. 幂等快速退出：若 ent_zjbd 已存在，立即跳过，绝不触碰本地既有数据 */
+    /* 1. 若 ent_zjbd 已存在，仅幂等补齐保定 4 企 2026 年度 calc_batch（修复 CBAM 2026 断链），绝不改动既有数据 */
     const [existRows] = await conn.query(
       "SELECT id FROM sys_user WHERE username = 'ent_zjbd' LIMIT 1"
     );
     if (existRows.length > 0) {
-      console.log('✔ 检测到保定试点账号 ent_zjbd 已存在，幂等跳过（未改动既有数据）');
+      let patched2026 = 0;
+      for (const p of PILOT_ENTERPRISES) {
+        const [uRows] = await conn.query(
+          'SELECT org_id FROM sys_user WHERE username = ? LIMIT 1',
+          [p.username]
+        );
+        if (!uRows.length || !uRows[0].org_id) continue;
+        const eid = Number(uRows[0].org_id);
+        const batchNo2026 = `CB-PILOT-${p.username.toUpperCase()}-2026`;
+        const em2026 = Number((p.annualEmission2025 * 0.985).toFixed(3));
+        const s1_2026 = Number((em2026 * 0.88).toFixed(3));
+        const s2_2026 = Number((em2026 - s1_2026).toFixed(3));
+        const int2026 = Number((em2026 / p.annualOutput).toFixed(6));
+        const inD = cu.sha256(`pilot-in|${batchNo2026}|${em2026}`);
+        const outD = cu.sha256(`pilot-out|${batchNo2026}|${s1_2026}|${s2_2026}`);
+        const [rIns] = await conn.query(
+          `INSERT IGNORE INTO calc_batch
+            (batch_no, ent_id, year, period_from, period_to, method, factor_version, industry, region,
+             scope1, scope2, total_emission, intensity, output_value, is_complete, coverage_ratio, gap_count,
+             quality_tier, usable_for_compliance, u_rel, u95_rel, u_low, u_high,
+             input_digest, result_digest, engine_version, status, operator)
+           VALUES (?,?,2026,'2026-01-01','2026-12-31','CALC','v2026.2-MEE47',?,'华北',
+                   ?,?,?,?,?,1,1.0000,0,'Q1',1,0.0308,0.0616,?,?,?,?,'1.0.0','CONFIRMED',?)`,
+          [batchNo2026, eid, p.industry, s1_2026, s2_2026, em2026, int2026, p.annualOutput,
+            Number((em2026 * 0.9384).toFixed(3)),
+            Number((em2026 * 1.0616).toFixed(3)),
+            inD, outD, p.username]
+        );
+        if (rIns && rIns.affectedRows > 0) patched2026++;
+      }
+      console.log(`✔ 检测到保定试点账号 ent_zjbd 已存在，幂等跳过主体写入（补齐 2026 核算批次 ${patched2026} 条）`);
       return;
     }
 
@@ -360,7 +390,7 @@ async function main() {
         );
       }
 
-      /* 4.5 MRV 核算批次（2025 年度已确认可履约批次） */
+      /* 4.5 MRV 核算批次（2025 & 2026 年度已确认可履约批次，防止 CBAM 2026 断链） */
       const batchNo = `CB-PILOT-${p.username.toUpperCase()}-2025`;
       const s1Year = Number((p.annualEmission2025 * 0.88).toFixed(3));
       const s2Year = Number((p.annualEmission2025 - s1Year).toFixed(3));
@@ -379,6 +409,27 @@ async function main() {
           Number((p.annualEmission2025 * 0.9376).toFixed(3)),
           Number((p.annualEmission2025 * 1.0624).toFixed(3)),
           inDigest, resDigest, p.username]
+      );
+
+      const batchNo2026 = `CB-PILOT-${p.username.toUpperCase()}-2026`;
+      const em2026 = Number((p.annualEmission2025 * 0.985).toFixed(3));
+      const s1Year2026 = Number((em2026 * 0.88).toFixed(3));
+      const s2Year2026 = Number((em2026 - s1Year2026).toFixed(3));
+      const intensity2026 = Number((em2026 / p.annualOutput).toFixed(6));
+      const inDigest2026 = cu.sha256(`pilot-in|${batchNo2026}|${em2026}`);
+      const resDigest2026 = cu.sha256(`pilot-out|${batchNo2026}|${s1Year2026}|${s2Year2026}`);
+      await conn.query(
+        `INSERT IGNORE INTO calc_batch
+          (batch_no, ent_id, year, period_from, period_to, method, factor_version, industry, region,
+           scope1, scope2, total_emission, intensity, output_value, is_complete, coverage_ratio, gap_count,
+           quality_tier, usable_for_compliance, u_rel, u95_rel, u_low, u_high,
+           input_digest, result_digest, engine_version, status, operator)
+         VALUES (?,?,2026,'2026-01-01','2026-12-31','CALC','v2026.2-MEE47',?,'华北',
+                 ?,?,?,?,?,1,1.0000,0,'Q1',1,0.0308,0.0616,?,?,?,?,'1.0.0','CONFIRMED',?)`,
+        [batchNo2026, entId, p.industry, s1Year2026, s2Year2026, em2026, intensity2026, p.annualOutput,
+          Number((em2026 * 0.9384).toFixed(3)),
+          Number((em2026 * 1.0616).toFixed(3)),
+          inDigest2026, resDigest2026, p.username]
       );
 
       /* 4.6 资金结算账户 */

@@ -327,7 +327,60 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     cleanedWarnings.push(`[Sheet:${sheet.name}] 自动跳过前 ${headerIdx} 行前置标题/合并说明行，定位第 ${headerIdx + 1} 行为表头`);
   }
 
-  const headers = rows[headerIdx].map((h) => String(h || '').trim());
+  let headers = rows[headerIdx].map((h) => String(h || '').trim());
+  let dataStartIdx = headerIdx + 1;
+  let dualHeaderMerged = false;
+
+  /* V3.2 工业脏表增强：检测双行合并表头并自动拼接（支持向下合并子表头，或向上合并父分组表头） */
+  if (headerIdx > 0) {
+    const prevRow = rows[headerIdx - 1].map((c) => String(c || '').trim());
+    const prevNonEmpty = prevRow.filter(Boolean);
+    const prevJoined = prevNonEmpty.join(' ');
+    const looksLikeParentGroupHeader = prevNonEmpty.length >= 2
+      && prevNonEmpty.length < headers.filter(Boolean).length
+      && !/20\d{2}[-/.年]|制表|日期|说明|备注/i.test(prevJoined);
+    if (looksLikeParentGroupHeader) {
+      const maxCols = Math.max(prevRow.length, headers.length);
+      const merged = [];
+      let lastTop = '';
+      for (let c = 0; c < maxCols; c++) {
+        const top = prevRow[c] || '';
+        if (top) lastTop = top;
+        const sub = headers[c] || '';
+        if (top && sub && top !== sub) merged.push(`${top} ${sub}`);
+        else if (sub) merged.push(lastTop ? `${lastTop} ${sub}` : sub);
+        else merged.push(top);
+      }
+      headers = merged;
+      dualHeaderMerged = true;
+      cleanedWarnings.push(`[Sheet:${sheet.name}] 检测到第 ${headerIdx}~${headerIdx + 1} 行为双行合并表头，已自动拼接识别`);
+    }
+  }
+  if (!dualHeaderMerged && headerIdx + 1 < rows.length) {
+    const nextRow = rows[headerIdx + 1].map((c) => String(c || '').trim());
+    const nextJoined = nextRow.filter(Boolean).join(' ');
+    const looksLikeSubHeader = nextRow.filter(Boolean).length >= 2
+      && !/20\d{2}[-/.年](0?[1-9]|1[0-2])/.test(nextJoined)
+      && !/\b\d+(?:\.\d+)?\b/.test(nextJoined)
+      && /期间|月份|年度|排放源|燃料|能源|品种|消耗|用电|数量|单位|凭证|化验|热值|区域|period|source|quantity|unit/i.test(nextJoined);
+    if (looksLikeSubHeader) {
+      const maxCols = Math.max(headers.length, nextRow.length);
+      const merged = [];
+      let lastTop = '';
+      for (let c = 0; c < maxCols; c++) {
+        const top = headers[c] || '';
+        if (top) lastTop = top;
+        const sub = nextRow[c] || '';
+        if (top && sub && top !== sub) merged.push(`${top} ${sub}`);
+        else if (sub) merged.push(lastTop && !headers[c] ? `${lastTop} ${sub}` : sub);
+        else merged.push(top);
+      }
+      headers = merged;
+      dataStartIdx = headerIdx + 2;
+      cleanedWarnings.push(`[Sheet:${sheet.name}] 检测到第 ${headerIdx + 1}~${headerIdx + 2} 行为双行合并表头，已自动拼接识别`);
+    }
+  }
+
   const findCol = (re) => headers.findIndex((h) => re.test(h));
 
   const colPeriod = findCol(/核算期间|期间|账期|月份|period/i);
@@ -346,7 +399,7 @@ function parseSheetRowsToItems(sheet, opts = {}) {
   const SUMMARY_ROW_RE = /(?:小计|合计|总计|累计|汇总|\bsubtotal\b|\bgrand\s*total\b|\btotal\b)/i;
 
   if (hasStructuredCols) {
-    for (let r = headerIdx + 1; r < rows.length; r++) {
+    for (let r = dataStartIdx; r < rows.length; r++) {
       const row = rows[r];
       if (!row || !row.some((c) => c !== '')) continue;
 
@@ -1071,6 +1124,135 @@ async function commitDocumentToMrv(p = {}) {
   };
 }
 
+/**
+ * V3.2 多条 `.xlsx` 台账一键批量入账至 activity_data（待双人复核，状态 SUBMITTED / L2）并锚定原件哈希。
+ */
+async function commitBatchToMrv(p = {}) {
+  const entId = Number(p.entId);
+  if (!Number.isInteger(entId) || entId <= 0) throw makeErr('entId 必须为正整数', 400);
+  const items = Array.isArray(p.items) ? p.items : [];
+  if (!items.length) throw makeErr('items 不能为空数组', 400);
+  if (items.length > 500) throw makeErr('单次批量入账最多 500 条', 400);
+
+  const fileName = String(p.fileName || 'batch-ledger.xlsx').trim().slice(0, 120);
+  const rawSha = String(p.fileSha256 || p.sourceSha256 || '').trim().toLowerCase();
+  const fileSha256 = /^[0-9a-f]{64}$/.test(rawSha)
+    ? rawSha
+    : crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex');
+  const factorVersion = String(p.factorVersion || M.DEFAULT_FACTOR_VERSION_NEW).trim().slice(0, 40);
+  const submittedBy = String((p.user && p.user.username) || p.operator || 'enterprise').slice(0, 40);
+
+  const ids = [];
+  const errors = [];
+  let committedCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i] || {};
+    const period = String(it.period || '').trim();
+    const pm = period.match(/^(20\d{2})-(0[1-9]|1[0-2])$/);
+    const quantity = Number(it.normalizedValue !== undefined && it.normalizedValue !== null ? it.normalizedValue : it.quantity);
+    const unit = String(it.normalizedUnit || it.unit || '').trim().slice(0, 20);
+    const sourceCode = normalizeSourceCode(it.code || it.sourceCode, it.sourceType);
+    const dbSourceType = normalizeDbSourceType(it.sourceType, sourceCode);
+
+    if (!pm || !Number.isFinite(quantity) || quantity <= 0 || !unit) {
+      failedCount++;
+      errors.push({ index: i, rowIndex: it.rowIndex || i + 1, reason: '缺少合法 period(YYYY-MM)、quantity(>0) 或 unit' });
+      continue;
+    }
+
+    const year = Number(pm[1]);
+    const month = Number(pm[2]);
+    const voucherNo = it.voucherNo ? String(it.voucherNo).trim().slice(0, 60) : null;
+    const labReportNo = it.labReportNo ? String(it.labReportNo).trim().slice(0, 60) : null;
+    const measuredNcv = Number.isFinite(Number(it.measuredNcv)) && Number(it.measuredNcv) > 0 ? Number(it.measuredNcv) : null;
+    const remark = `[批量台账] file=${fileName} sha256=${fileSha256.slice(0, 16)} fv=${factorVersion}`.slice(0, 300);
+
+    try {
+      const existing = await db.one(
+        'SELECT id, status FROM activity_data WHERE ent_id = ? AND year = ? AND month = ? AND source_code = ?',
+        [entId, year, month, sourceCode]
+      );
+      if (existing && existing.status === 'REVIEWED') {
+        failedCount++;
+        errors.push({ index: i, rowIndex: it.rowIndex || i + 1, reason: `${period} ${sourceCode} 已完成双人复核，不可覆盖` });
+        continue;
+      }
+
+      let activityId;
+      if (existing) {
+        activityId = Number(existing.id);
+        await db.query(
+          `UPDATE activity_data
+              SET source_type = ?, quantity = ?, unit = ?, data_origin = 'L2',
+                  voucher_no = COALESCE(?, voucher_no), lab_report_no = COALESCE(?, lab_report_no),
+                  measured_ncv = COALESCE(?, measured_ncv),
+                  submitted_by = ?, status = 'SUBMITTED', reject_reason = NULL, remark = ?
+            WHERE id = ? AND status <> 'REVIEWED'`,
+          [dbSourceType, Number(quantity.toFixed(4)), unit, voucherNo, labReportNo, measuredNcv, submittedBy, remark, activityId]
+        );
+      } else {
+        const [ins] = await db.pool.query(
+          `INSERT INTO activity_data
+            (ent_id, year, month, source_code, source_type, quantity, unit, data_origin,
+             voucher_no, lab_report_no, measured_ncv, submitted_by, status, remark)
+           VALUES (?,?,?,?,?,?,?,'L2',?,?,?,?,'SUBMITTED',?)`,
+          [entId, year, month, sourceCode, dbSourceType, Number(quantity.toFixed(4)), unit,
+            voucherNo, labReportNo, measuredNcv, submittedBy, remark]
+        );
+        activityId = Number(ins.insertId);
+      }
+      ids.push(activityId);
+      committedCount++;
+    } catch (e) {
+      failedCount++;
+      errors.push({ index: i, rowIndex: it.rowIndex || i + 1, reason: e.message });
+    }
+  }
+
+  let chain = null;
+  const docNo = cu.bizNo('DOCB');
+  if (committedCount > 0) {
+    try {
+      const anchorSvc = require('./anchor');
+      const tr = await anchorSvc.anchor({
+        txType: 'FILE_ANCHOR',
+        bizNo: docNo,
+        fromLabel: `ent:${entId}`,
+        payload: {
+          docNo,
+          entId,
+          fileName,
+          sourceSha256: fileSha256,
+          factorVersion,
+          committedCount,
+          activityIds: ids,
+          status: 'SUBMITTED',
+          submittedBy,
+        },
+      });
+      chain = { txId: tr.txId, blockIndex: tr.blockIndex, blockHash: tr.blockHash, payloadHash: tr.payloadHash };
+    } catch (e) {
+      chain = { error: e.message };
+    }
+  }
+
+  return {
+    docNo,
+    entId,
+    fileName,
+    fileSha256,
+    factorVersion,
+    committedCount,
+    failedCount,
+    ids,
+    errors: errors.slice(0, 50),
+    chain,
+    nextStep: '批量台账已入库待双人复核队列并锚定原件指纹',
+  };
+}
+
 module.exports = {
   MAX_FILE_BYTES,
   getOcrStatus,
@@ -1079,4 +1261,5 @@ module.exports = {
   parseXlsxWorkbook,
   parseDocument,
   commitDocumentToMrv,
+  commitBatchToMrv,
 };

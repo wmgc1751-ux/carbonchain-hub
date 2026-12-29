@@ -1016,6 +1016,21 @@ async function main() {
     push('⭐ L7④ Pedersen 多级前体同态聚合：无状态验真 + 同态打开一致 + 篡改前体权重 100% 拒收',
       aggVr.ok === true && homomorphicOpenOk === true && badAggVr.ok === false,
       `2 上游前体 + 自身工艺同态合成，上下游 0 单耗泄露`);
+
+    /* L7⑤ 外部中立根哈希见证适配器（HP-V3.2-01）：未配置 TSA 时诚实标注 local-only */
+    const anchorBatch = require('../server/services/anchorBatch');
+    const origTsaUrl = process.env.EXTERNAL_WITNESS_TSA_URL;
+    delete process.env.EXTERNAL_WITNESS_TSA_URL;
+    const localWitness = await anchorBatch.publishExternalWitness({
+      batchNo: 'AB-SELFTEST-01',
+      merkleRoot: 'a'.repeat(64),
+      leafCount: 10,
+      anchorBlockIndex: 99,
+    });
+    if (origTsaUrl !== undefined) process.env.EXTERNAL_WITNESS_TSA_URL = origTsaUrl;
+    push('⭐ L7⑤ 外部中立见证适配器：未配置 TSA 时诚实标注 witnessMode=local-only',
+      localWitness.witnessMode === 'local-only' && localWitness.configured === false && localWitness.receipt === null,
+      localWitness.status);
   }
 
   /* ================= 汇总 ================= */

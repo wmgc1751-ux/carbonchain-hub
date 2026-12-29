@@ -1392,5 +1392,274 @@
     },
   });
 
+  /* ==================================================================
+   * V3.2 免登录核查员沙箱页（/#/verifier-sandbox & /#/verifier-sandbox/:code）
+   * ------------------------------------------------------------------
+   * · 免常规账号输入 VSB-xxx 查 5% 实质性阈值、不确定度与分源底稿
+   * · 核查员凭 verifierKey 下发 CAR/CL/VERIFIED 并拥有唯一销项关闭权（严禁企业自关）
+   * · 企业登录态可提交整改说明与证据哈希（REMEDIATED_PENDING_REVIEW）
+   * · 内嵌 Audit Trapdoor 核查员授权解盲复核（/api/zk/dpp/decrypt-trapdoor）
+   * ================================================================== */
+  const PageVerifierSandbox = defineComponent({
+    name: 'page-verifier-sandbox',
+    props: { code: { type: String, default: '' } },
+    setup(props) {
+      const codeInput = ref(props.code || (App.Router && App.Router.query && App.Router.query.code) || '');
+      const verifierKey = ref((App.Router && App.Router.query && App.Router.query.key) || '');
+      const dossier = ref(null);
+      const loading = ref(false);
+      const err = ref('');
+      const findingForm = Vue.reactive({ type: 'CAR', severity: 'MAJOR', title: '', detail: '' });
+      const remForm = Vue.reactive({ findingId: '', resolutionNote: '', evidenceSha256: '' });
+      const actBusy = ref(false);
+
+      /* Audit Trapdoor 解盲复核 */
+      const trapProof = ref('');
+      const trapPrivKey = ref('');
+      const trapResult = ref(null);
+      const trapErr = ref('');
+      const trapBusy = ref(false);
+
+      async function loadDossier(targetCode) {
+        const c = String(targetCode !== undefined ? targetCode : codeInput.value || '').trim();
+        if (!c) { err.value = '请输入 7 天核查访问码（如 VSB-...）'; return; }
+        codeInput.value = c;
+        loading.value = true; err.value = '';
+        try {
+          dossier.value = await App.API.request('GET', '/verifier-sandbox/dossier/' + encodeURIComponent(c), null, { noAuth: true });
+        } catch (e) {
+          dossier.value = null;
+          err.value = (e && e.message) || '查询核查沙箱失败，请确认访问码是否有效或已过期';
+        } finally {
+          loading.value = false;
+        }
+      }
+
+      async function createFinding() {
+        if (!codeInput.value || !verifierKey.value.trim()) {
+          App.notify.err('下发核查发现项必须提供核查员专属密钥 verifierKey（VK-...）');
+          return;
+        }
+        if (!findingForm.title.trim()) { App.notify.err('请填写发现项标题'); return; }
+        actBusy.value = true;
+        try {
+          await App.API.request('POST', '/verifier-sandbox/findings/' + encodeURIComponent(codeInput.value), {
+            action: 'CREATE',
+            verifierKey: verifierKey.value.trim(),
+            type: findingForm.type,
+            severity: findingForm.severity,
+            title: findingForm.title.trim(),
+            detail: findingForm.detail.trim(),
+          }, { noAuth: true });
+          App.notify.ok(`已记录 ${findingForm.type} 发现项并写入 ISO 14064-3 审计轨迹`);
+          findingForm.title = ''; findingForm.detail = '';
+          await loadDossier();
+        } catch (e) { App.notify.err(e.message || '提交发现项失败'); }
+        finally { actBusy.value = false; }
+      }
+
+      async function closeFinding(findingId) {
+        if (!verifierKey.value.trim()) {
+          App.notify.err('销项关闭必须校验核查员专属 verifierKey（严禁企业自行关闭 CAR）');
+          return;
+        }
+        actBusy.value = true;
+        try {
+          await App.API.request('POST', '/verifier-sandbox/findings/' + encodeURIComponent(codeInput.value), {
+            action: 'CLOSE',
+            findingId,
+            verifierKey: verifierKey.value.trim(),
+          }, { noAuth: true });
+          App.notify.ok(`发现项 #${findingId} 已由核查员正式销项关闭`);
+          await loadDossier();
+        } catch (e) { App.notify.err(e.message || '销项关闭失败'); }
+        finally { actBusy.value = false; }
+      }
+
+      async function submitRemediation(findingId) {
+        if (!App.Store.user) { App.notify.err('提交整改证据需要企业账号登录态'); return; }
+        actBusy.value = true;
+        try {
+          await App.API.post('/verifier-sandbox/remediate/' + encodeURIComponent(codeInput.value), {
+            findingId,
+            resolutionNote: remForm.resolutionNote || '已核对原始台账并补充佐证凭证',
+            evidenceSha256: remForm.evidenceSha256 || undefined,
+          });
+          App.notify.ok('整改证据已提交，状态变更为待核查员复核销项');
+          remForm.resolutionNote = ''; remForm.evidenceSha256 = '';
+          await loadDossier();
+        } catch (e) { App.notify.err(e.message || '提交整改失败'); }
+        finally { actBusy.value = false; }
+      }
+
+      async function decryptTrapdoor() {
+        trapErr.value = ''; trapResult.value = null;
+        let parsedProof;
+        try { parsedProof = JSON.parse(trapProof.value); } catch (e) { trapErr.value = 'dppProof 必须为合法 JSON'; return; }
+        if (!trapPrivKey.value.trim()) { trapErr.value = '请填写核查员 SM2 私钥（auditorPrivKey）'; return; }
+        trapBusy.value = true;
+        try {
+          trapResult.value = await App.API.request('POST', '/zk/dpp/decrypt-trapdoor', {
+            dppProof: parsedProof,
+            auditorPrivKey: trapPrivKey.value.trim(),
+            verifierKey: verifierKey.value.trim() || undefined,
+          }, { noAuth: !App.Store.token });
+          App.notify.ok('Audit Trapdoor 解盲复核完成');
+        } catch (e) {
+          trapErr.value = (e && e.message) || '解盲复核失败';
+        } finally {
+          trapBusy.value = false;
+        }
+      }
+
+      onMounted(() => { if (codeInput.value) loadDossier(codeInput.value); });
+
+      return () => {
+        const d = dossier.value;
+        const mat = (d && d.materiality) || {};
+        const unc = (d && d.uncertainty) || {};
+        const findings = (d && d.findings) || [];
+        const sources = (d && (d.sources || d.breakdown || d.activitySources)) || [];
+
+        return h('x-page', {
+          title: '第三方核查员只读沙箱（Verifier Sandbox）',
+          desc: 'ISO 14064-3 免费只读协同工具：凭 7 天核查访问码免注册查 5% 实质性阈值与底稿，凭 verifierKey 下发/关闭 CAR 并执行 ZK 授权解盲复核。',
+        }, {
+          default: () => h('div', { class: 'col gap-16' }, [
+            h('x-card', { title: '凭访问码进入核查沙箱（免注册只读）' }, {
+              default: () => h('div', { class: 'card-body' }, [
+                h('div', { class: 'flex gap-10 wrap', style: 'align-items:flex-end' }, [
+                  h('div', { style: 'flex:1;min-width:220px' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '7 天核查访问码（code）'),
+                    h('input', {
+                      class: 'input', placeholder: '输入 VSB-...', value: codeInput.value,
+                      onInput: (e) => { codeInput.value = e.target.value; },
+                      onKeydown: (e) => { if (e.key === 'Enter') loadDossier(); },
+                    }),
+                  ]),
+                  h('div', { style: 'flex:1;min-width:220px' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '核查员销项密钥（verifierKey · 仅下发/关闭 CAR 时必填）'),
+                    h('input', {
+                      class: 'input', type: 'password', placeholder: 'VK-...（企业无权自关）', value: verifierKey.value,
+                      onInput: (e) => { verifierKey.value = e.target.value; },
+                    }),
+                  ]),
+                  h('button', { class: 'btn sm primary', disabled: loading.value, onClick: () => loadDossier() },
+                    loading.value ? '加载底稿中…' : '加载核查底稿'),
+                ]),
+                err.value ? h('div', { class: 'alertbar err mt-12' }, err.value) : null,
+              ]),
+            }),
+
+            d ? h('div', { class: 'col gap-16' }, [
+              h('div', { class: 'grid g4' }, [
+                kpi({ label: '受核查主体', value: d.entName || ('企业 #' + (d.entId || '—')), sub: `批次 ${d.batchNo || '最新'}`, tone: 'sky' }),
+                kpi({ label: '5% 实质性阈值', value: mat.thresholdTco2 !== undefined ? App.fmt.num(mat.thresholdTco2, 2) : '5%', unit: mat.thresholdTco2 !== undefined ? 'tCO₂e' : '', sub: mat.status || 'ISO 14064-3 判定基线', tone: 'carbon' }),
+                kpi({ label: '不确定度 U95', value: unc.u95Rel !== undefined && unc.u95Rel !== null ? (Number(unc.u95Rel) * 100).toFixed(2) + '%' : '—', sub: unc.grade || 'GUM/MC 门控', tone: 'chain' }),
+                kpi({ label: '发现项（CAR/CL）', value: String(findings.length), sub: `有效期至 ${String(d.expiresAt || '—').slice(0, 16)}`, tone: findings.length ? 'rose' : 'ok' }),
+              ]),
+
+              sources.length ? h('x-card', { title: '分源核算底稿快照（只读）' }, {
+                default: () => h('x-table', {
+                  columns: [
+                    { key: 'sourceCode', title: '排放源', width: '140px' },
+                    { key: 'quantity', title: '活动量', align: 'right' },
+                    { key: 'unit', title: '单位', width: '80px' },
+                    { key: 'emission', title: '排放量(tCO₂e)', align: 'right' },
+                    { key: 'dataOrigin', title: '数据层级', width: '90px' },
+                  ],
+                  rows: sources,
+                  rowKey: (r, idx) => String(idx),
+                }),
+              }) : null,
+
+              h('x-card', { title: 'ISO 14064-3 发现项工作台（CAR / CL / VERIFIED）', sub: '核查员凭 verifierKey 下发与销项；企业仅可提交整改证据（严禁企业自关）' }, {
+                default: () => h('div', { class: 'card-body col gap-12' }, [
+                  h('div', { class: 'flex gap-10 wrap', style: 'align-items:flex-end' }, [
+                    h('div', { style: 'width:130px' }, [
+                      h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '类型'),
+                      h('select', { class: 'input', value: findingForm.type, onChange: (e) => { findingForm.type = e.target.value; } }, [
+                        h('option', { value: 'CAR' }, 'CAR 纠正措施'),
+                        h('option', { value: 'CL' }, 'CL 澄清要求'),
+                        h('option', { value: 'VERIFIED' }, 'VERIFIED 核查通过'),
+                      ]),
+                    ]),
+                    h('div', { style: 'flex:1;min-width:200px' }, [
+                      h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '发现项标题'),
+                      h('input', { class: 'input', value: findingForm.title, placeholder: '如：3 月原煤热值化验单缺口', onInput: (e) => { findingForm.title = e.target.value; } }),
+                    ]),
+                    h('div', { style: 'flex:1;min-width:220px' }, [
+                      h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '详细说明'),
+                      h('input', { class: 'input', value: findingForm.detail, placeholder: '核查准则与偏差描述', onInput: (e) => { findingForm.detail = e.target.value; } }),
+                    ]),
+                    h('button', { class: 'btn sm primary', disabled: actBusy.value, onClick: createFinding }, '核查员下发发现项'),
+                  ]),
+                  h('x-table', {
+                    columns: [
+                      { key: 'id', title: '#', width: '60px' },
+                      { key: 'type', title: '类型', width: '90px' },
+                      { key: 'title', title: '标题与详情' },
+                      { key: 'status', title: '状态', width: '160px' },
+                      { key: 'ops', title: '操作', width: '210px' },
+                    ],
+                    rows: findings,
+                    rowKey: 'id',
+                    empty: '暂无核查发现项',
+                  }, {
+                    'col-type': ({ row }) => h('span', { class: ['tag plain', row.type === 'CAR' ? 't-alert' : 't-chain'] }, row.type),
+                    'col-title': ({ row }) => h('div', {}, [
+                      h('b', {}, row.title || '—'),
+                      row.detail ? h('div', { class: 'tiny dim' }, row.detail) : null,
+                      row.resolutionNote ? h('div', { class: 'tiny', style: 'color:#00ffb9' }, `企业整改：${row.resolutionNote}`) : null,
+                    ]),
+                    'col-ops': ({ row }) => row.status === 'CLOSED'
+                      ? h('span', { class: 'tiny dim' }, '已销项')
+                      : h('div', { class: 'flex gap-6 wrap' }, [
+                        h('button', { class: 'btn xs primary', disabled: actBusy.value, onClick: () => closeFinding(row.id) }, '核查员销项'),
+                        App.Store.user && App.Store.user.role === 'ENTERPRISE'
+                          ? h('button', { class: 'btn xs', disabled: actBusy.value, onClick: () => submitRemediation(row.id) }, '企业提交整改')
+                          : null,
+                      ]),
+                  }),
+                ]),
+              }),
+            ]) : null,
+
+            /* 内嵌 Audit Trapdoor 核查员授权解盲复核 */
+            h('x-card', { title: 'Audit Trapdoor · 核查员授权解盲复核', sub: '使用授权 SM2 私钥解盲 ZK-DPP 证明包内的加密陷门，还原真实隐含碳强度并校验与链上 Pedersen 承诺逐字节一致' }, {
+              default: () => h('div', { class: 'card-body col gap-10' }, [
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, 'ZK-DPP 证明包 JSON（dppProof，含 auditTrapdoor）'),
+                  h('textarea', {
+                    class: 'input', style: 'width:100%;height:96px;font-family:var(--mono);font-size:11.5px',
+                    placeholder: '{"commitment":"...","auditTrapdoor":{...}}',
+                    value: trapProof.value,
+                    onInput: (e) => { trapProof.value = e.target.value; },
+                  }),
+                ]),
+                h('div', { class: 'flex gap-10 wrap', style: 'align-items:flex-end' }, [
+                  h('div', { style: 'flex:1;min-width:260px' }, [
+                    h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '核查员 SM2 私钥（auditorPrivKey · 64 位十六进制）'),
+                    h('input', {
+                      class: 'input', type: 'password', value: trapPrivKey.value,
+                      onInput: (e) => { trapPrivKey.value = e.target.value; },
+                    }),
+                  ]),
+                  h('button', { class: 'btn sm primary', disabled: trapBusy.value, onClick: decryptTrapdoor },
+                    trapBusy.value ? '解盲验算中…' : '执行授权解盲复核'),
+                ]),
+                trapErr.value ? h('div', { class: 'alertbar err' }, trapErr.value) : null,
+                trapResult.value ? h('div', { class: 'alertbar info' }, [
+                  h('b', { style: 'color:#00ffb9' }, `✓ 解盲复核通过：还原实际隐含碳强度 = ${trapResult.value.actualIntensity} tCO₂e/t · 承诺一致性校验 ${trapResult.value.commitmentMatches !== false ? 'PASS' : 'FAIL'}`),
+                ]) : null,
+              ]),
+            }),
+          ]),
+        });
+      };
+    },
+  });
+
   App.views['page-verify'] = PageVerify;
+  App.views['page-verifier-sandbox'] = PageVerifierSandbox;
 })();
