@@ -1566,7 +1566,7 @@
                   type: 'number', step: '0.01', min: '0', max: '1', value: paidQuotaShare.value, placeholder: '默认 0.05（仅实付有偿配额可抵扣）',
                   onInput: (e) => { paidQuotaShare.value = e.target.value; },
                 })]),
-                h('div', {}, [h('label', {}, '中碳登清缴凭证哈希（cetsClearanceHash · 选填）'), h('input', {
+                h('div', {}, [h('label', {}, '中碳登清缴哈希（可选）'), h('input', {
                   value: cetsClearanceHash.value, placeholder: 'SM3 / SHA-256 清缴回执摘要',
                   onInput: (e) => { cetsClearanceHash.value = e.target.value; },
                 })]),

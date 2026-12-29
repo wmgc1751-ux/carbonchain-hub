@@ -1241,7 +1241,7 @@
         try {
           const list = await App.API.request('GET', '/zk/dpp/list', { page: 1, size: 1 }, { noAuth: true }).catch(() => null);
           const first = list && list.items && list.items[0];
-          const sampleId = (first && first.dppId) || 'DPP-DEMO-7208';
+          const sampleId = (first && first.dppId) || 'DPP202612290445202625';
           await runVerify(sampleId);
         } catch (e) {
           loading.value = false;
