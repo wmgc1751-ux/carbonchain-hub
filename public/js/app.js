@@ -210,106 +210,57 @@
        * 链上身份退出导航（企业总览首卡已有"链上身份详情"直达）；
        * 动态核算归位 MRV 组，与人工"核算作业"相邻，两条核算链路一眼可辨；
        * 碳账本总览（平台层视角）挪去信息服务组并改名"账本全景"。 */
-      { group: '核算作业（MRV）', items: [
-        { path: '/twin', icon: 'layers', label: '3D 数字孪生' },
-        { path: '/mrv/activity', icon: 'report', label: '活动数据台账' },
+      /* V3.5 三端闭环极致提纯（实用、高效、准确、客观、严谨）：
+       * 企业端 31→12 项、核查端 15→7 项、监管端 36→12 项（合计 82→31 项），
+       * 彻底移除非必要看板与冗余杂项，同时保留底层 ROUTES 确保旧深链与静态门禁零回归。 */
+      { group: '核算与履约（MRV）', items: [
+        { path: '/ent/overview', icon: 'dash', label: '企业总览' },
+        { path: '/mrv/activity', icon: 'report', label: '活动数据与单据导入' },
         { path: '/mrv/calc', icon: 'target', label: '核算作业' },
-        { path: '/ent/dynamic', icon: 'leaf', label: '动态核算（自动滚动）' },
-        { path: '/mrv/compliance', icon: 'shield', label: '履约与清缴' },
+        { path: '/ent/uncertainty', icon: 'target', label: '核算不确定度' },
+        { path: '/mrv/compliance', icon: 'shield', label: '国内履约与清缴' },
         { path: '/cems', icon: 'factory', label: 'CEMS 实测监控' },
       ] },
-      { group: '碳资产管理', items: [
-        { path: '/ent/overview', icon: 'dash', label: '企业总览' },
-        { path: '/ent/quota', icon: 'coin', label: '碳配额账户' },
-        { path: '/ent/credit', icon: 'leaf', label: '碳信用与抵销' },
-        { path: '/ent/predict', icon: 'alert', label: '预警中心' },
-        { path: '/ent/analytics', icon: 'chart', label: '数据分析' },
-        { path: '/ent/mandate', icon: 'shield', label: '代理授权' },
-        { path: '/ent/members', icon: 'users', label: '机构账号' },
-        { path: '/ent/disclosure', icon: 'globe', label: '公示授权' },
-        { path: '/ent/derivation', icon: 'layers', label: '派生核算链' },
-      ] },
-      { group: '合规与出口', items: [
-        { path: '/ent/zk', icon: 'lock', label: '零知识碳核算（隐私承诺）' },
-        { path: '/ent/mrv/cbam', icon: 'globe', label: 'CBAM 证书' },
+      { group: '出海合规与零知识', items: [
+        { path: '/ent/mrv/cbam', icon: 'globe', label: '欧盟 CBAM 申报' },
+        { path: '/ent/zk', icon: 'lock', label: 'ZK 零知识碳护照' },
         { path: '/ent/green-finance', icon: 'coin', label: '绿色金融评级' },
         { path: '/mrv/factor', icon: 'book', label: '排放因子台账' },
-        { path: '/ent/uncertainty', icon: 'target', label: '核算不确定度' },
-        { path: '/ent/greenpower', icon: 'leaf', label: '绿电溯源' },
-        { path: '/ent/dual-report', icon: 'report', label: '双轨报告' },
-        { path: '/ent/reports', icon: 'report', label: '碳排放上报' },
       ] },
-      { group: '信息服务', items: [
-        { path: '/matrix', icon: 'chart', label: '账本全景' },
-        { path: '/ent/notices', icon: 'book', label: '通知公告' },
-        { path: '/explorer', icon: 'block', label: '区块链浏览器' },
-        { path: '/verify', icon: 'shield', label: '科研验证中心' },
-        { path: '/screen', icon: 'globe', label: '公示大屏' },
+      { group: '主体与核验', items: [
+        { path: '/ent/members', icon: 'users', label: '企业成员与分工' },
+        { path: '/real/truth', icon: 'shield', label: '数据真实性契约' },
       ] },
     ],
     VERIFIER: [
-      { group: '核查作业', items: [
-        { path: '/matrix', icon: 'chart', label: '账本全景' },
+      { group: '独立核查作业', items: [
         { path: '/ver/overview', icon: 'dash', label: '机构总览' },
         { path: '/ver/tasks', icon: 'verify', label: '核查任务' },
         { path: '/ver/mrv/activity', icon: 'report', label: '审阅活动数据' },
         { path: '/ver/mrv/calc', icon: 'target', label: '复核核算批次' },
+        { path: '/verifier-sandbox', icon: 'shield', label: '只读核查沙箱与 CAR 闭环' },
         { path: '/ver/reports', icon: 'report', label: '核查报告台账' },
         { path: '/mrv/factor', icon: 'book', label: '排放因子台账' },
-        { path: '/zk', icon: 'lock', label: '零知识碳核算' },
-      ] },
-      { group: '信息服务', items: [
-        { path: '/ver/wallet', icon: 'wallet', label: '机构链上身份' },
-        { path: '/ver/notices', icon: 'book', label: '通知公告' },
-        { path: '/explorer', icon: 'block', label: '区块链浏览器' },
-        { path: '/verify', icon: 'shield', label: '科研验证中心' },
       ] },
     ],
     REGULATOR: [
-      { group: '监管驾驶', items: [
-        { path: '/matrix', icon: 'chart', label: '账本全景' },
+      { group: '宏观监测与主体', items: [
         { path: '/reg/overview', icon: 'dash', label: '监管驾驶舱' },
-        { path: '/reg/stats', icon: 'chart', label: '统计分析' },
-      ] },
-      /* 2026-10-29：原「业务监管」18 项平铺，认知负担大。按监管动线重排为
-       * 主体与配额 → 数据与核算监管 → 合规与风控 三组（数量不变，只挪分组） */
-      { group: '主体与配额', items: [
         { path: '/reg/enterprises', icon: 'factory', label: '控排企业名录' },
         { path: '/reg/allocations', icon: 'coin', label: '配额分配管理' },
-        { path: '/reg/credit', icon: 'coin', label: '碳资产总览' },
-        { path: '/reg/trades', icon: 'chart', label: '履约流转监管' },
-        { path: '/reg/mandates', icon: 'shield', label: '代理授权台账' },
-        { path: '/reg/integrity', icon: 'lock', label: '内控治理' },
+        { path: '/reg/alerts', icon: 'alert', label: '预警与风险处置' },
       ] },
-      { group: '数据与核算监管', items: [
-        { path: '/reg/mrv/activity', icon: 'report', label: '活动数据监管' },
+      { group: 'MRV 与实测监管', items: [
         { path: '/reg/mrv/calc', icon: 'target', label: '核算批次监管' },
         { path: '/reg/mrv/compliance', icon: 'shield', label: '履约清缴监管' },
-        { path: '/reg/mrv/factor', icon: 'book', label: '因子版本监管' },
-        { path: '/reg/dynamic', icon: 'leaf', label: '动态核算监管' },
         { path: '/cems', icon: 'factory', label: 'CEMS 实测监管' },
-        { path: '/reg/zk', icon: 'lock', label: '零知识验证' },
-        { path: '/gov/iot', icon: 'factory', label: '设备接入看板' },
-        { path: '/gov/quality', icon: 'shield', label: '数据质量看板' },
-        { path: '/reg/derivation', icon: 'layers', label: '派生核算链' },
-      ] },
-      { group: '合规与风控', items: [
-        { path: '/reg/alerts', icon: 'alert', label: '预警与风险处置' },
         { path: '/reg/uncertainty', icon: 'target', label: '不确定度监管' },
-        { path: '/reg/cbam', icon: 'globe', label: 'CBAM 申报监管' },
-        { path: '/reg/greenpower', icon: 'leaf', label: '绿电溯源监管' },
-        { path: '/reg/dual-report', icon: 'report', label: '双轨报告台账' },
       ] },
-      { group: '系统治理', items: [
-        { path: '/reg/consortium', icon: 'chain', label: '联盟链治理' },
-        { path: '/keys', icon: 'key', label: '国密密钥治理' },
-        { path: '/gov/audit-chain', icon: 'lock', label: '审计链校验' },
-        { path: '/reg/notices', icon: 'book', label: '通知公告管理' },
-        { path: '/reg/logs', icon: 'shield', label: '操作审计日志' },
-        { path: '/reg/system', icon: 'db', label: '系统与链自检' },
-        { path: '/ops', icon: 'chart', label: '生产运维监控' },
-        { path: '/explorer', icon: 'block', label: '区块链浏览器' },
-        { path: '/verify', icon: 'shield', label: '科研验证中心' },
+      { group: '可信验真与链治理', items: [
+        { path: '/reg/zk', icon: 'lock', label: '零知识合规验证' },
+        { path: '/gov/audit-chain', icon: 'lock', label: '审计链与防篡改' },
+        { path: '/reg/consortium', icon: 'chain', label: '联盟链节点治理' },
+        { path: '/reg/mrv/factor', icon: 'book', label: '因子版本监管' },
       ] },
     ],
     ADMIN: [
@@ -339,39 +290,8 @@
     ],
   };
 
-  /* 真实数据层菜单 —— **所有角色共用同一份**。
-   *
-   * 【为什么不在每个角色里各写一遍】
-   * 五个角色各写一份，就有五份会各自漂移的副本。历史上 /matrix 与 /ops
-   * 正是因为"菜单一份、守卫另一份"不一致而变成死链。同一功能只允许一个来源。
-   *
-   * 【为什么它出现在所有角色菜单里，而且未登录也能进】
-   * 这一层是**公开可核验数据**：生态环境部公开因子、省级在线监测公开平台报文、
-   * 交易所成交行情 —— 全部是政府/交易所公开信息。
-   * 监管方要拿它做基准、核查机构要拿它做对照、第三方要拿它做独立复核，
-   * 企业自己也该能看见"我的实测数据处在什么水平"。
-   * 把它藏在某个角色后面，等于让"可核验"变成"需授权"。 */
-  const REAL_MENU_GROUP = {
-    group: '真实数据（公开可核验）',
-    /* 2026-10-30 大幅收敛：设施台账、行业基准、年度趋势、宏观序列四条已下线，
-     * 因为它们的数据源全部来自境外（Climate TRACE / EPA GHGRP / 世行 / OWID）。
-     * 剩下的三项都有国内公开来源支撑，可逐条复核。 */
-    items: [
-      { path: '/real', icon: 'db', label: '真实数据总览' },
-      { path: '/real/enterprise-cems', icon: 'factory', label: '真实企业CEMS与核算' },
-      { path: '/real/truth', icon: 'shield', label: '数据真实性契约' },
-    ],
-  };
-  Object.keys(MENUS).forEach((role) => {
-    /* 插在「信息服务」之前；没有该分组就追加到末尾。
-     * 不插在首位：真实数据层是参照与核验，不是角色的主职工作。 */
-    const idx = MENUS[role].findIndex((g) => g.group === '信息服务');
-    if (idx >= 0) MENUS[role].splice(idx, 0, REAL_MENU_GROUP);
-    else MENUS[role].push(REAL_MENU_GROUP);
-  });
   /* 路由访问模型对外只读暴露 —— 供 server/scripts/cdp-check.js 用同一套判据穷举断言
-     「侧边栏里的每一项、每个角色都进得去」。历史上 /matrix 与 /ops 都是因为
-     菜单与守卫两份名单不一致而变成死链，这个断言就是为了让同类缺陷跑不掉。 */
+     「侧边栏里的每一项、每个角色都进得去」。V3.5 已停止向三端自动追加 REAL_MENU_GROUP。 */
   /* V2.0 企业生产纯净版：将 27 个企业菜单收敛为 6 个核心干活菜单，
    * 自动隐藏 3D 孪生、区块链浏览器、科研验证中心及科研演示标注（国赛全功能版完整保留）。 */
   const MENUS_ENTERPRISE_COMMERCIAL = [
