@@ -198,10 +198,19 @@ router.post('/logout', authRequired, wrap(async (req, res) => {
  *     才可登录；驳回即删除注册记录。监管/交易/管理角色仍不开放公开注册，
  *     只能由 ADMIN 创建 —— 这条底线不动。 */
 router.post('/register', registerLimiter, wrap(async (req, res) => {
+  /* V3.4 私有化准入控制：ALLOW_PUBLIC_REGISTER=false 时彻底关闭公开自注册 */
+  if (String(process.env.ALLOW_PUBLIC_REGISTER || '').toLowerCase() === 'false') {
+    return fail(res, '当前部署环境已关闭公开自主注册，请联系租户管理员分配账号', 403);
+  }
   const b = req.body || {};
   const role = b.role === 'VERIFIER' ? 'VERIFIER' : 'ENTERPRISE';
   if (b.role && b.role !== 'VERIFIER' && b.role !== 'ENTERPRISE') {
     return fail(res, '该角色不开放自主注册，请联系平台管理员', 403);
+  }
+  /* V3.4 一核三发行版注册角色强校验 */
+  const regEdition = getEdition();
+  if (!isRoleAllowedInEdition(role, regEdition)) {
+    return fail(res, `当前发行版（EDITION=${regEdition}）不支持自主注册「${ROLE_CN[role] || role}」账号`, 403);
   }
   const username = String(b.username || '').trim();
   const password = String(b.password || '');

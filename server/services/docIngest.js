@@ -79,6 +79,7 @@ async function invokeOcrAdapter({ rawBuf, fileName, mimeType, sourceSha256 }) {
       sourceSha256,
       contentBase64: rawBuf.toString('base64'),
     }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!resp.ok) {
     throw makeErr(`外部 OCR 服务返回 HTTP ${resp.status}`, 502);
@@ -186,12 +187,12 @@ function extractZipEntries(buf) {
 function parseSharedStringsXml(xml) {
   if (!xml) return [];
   const out = [];
-  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  const siRe = /<(?:[a-zA-Z0-9_]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?si>/g;
   let m;
   while ((m = siRe.exec(xml)) !== null) {
     const inner = m[1];
     const parts = [];
-    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    const tRe = /<(?:[a-zA-Z0-9_]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?t>/g;
     let tm;
     while ((tm = tRe.exec(inner)) !== null) {
       parts.push(xmlUnescape(tm[1]));
@@ -213,11 +214,11 @@ function colRefToIndex(ref) {
 function parseWorksheetXml(xml, sharedStrings) {
   const rows = [];
   if (!xml) return rows;
-  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  const rowRe = /<(?:[a-zA-Z0-9_]+:)?row\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?row>/g;
   let rm;
   while ((rm = rowRe.exec(xml)) !== null) {
     const rowArr = [];
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    const cellRe = /<(?:[a-zA-Z0-9_]+:)?c\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?c>/g;
     let cm;
     let autoCol = 0;
     while ((cm = cellRe.exec(rm[1])) !== null) {
@@ -232,12 +233,12 @@ function parseWorksheetXml(xml, sharedStrings) {
       let val = '';
       if (cellType === 'inlineStr') {
         const parts = [];
-        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        const tRe = /<(?:[a-zA-Z0-9_]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?t>/g;
         let tm;
         while ((tm = tRe.exec(body)) !== null) parts.push(xmlUnescape(tm[1]));
         val = parts.join('');
       } else {
-        const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+        const vMatch = body.match(/<(?:[a-zA-Z0-9_]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?v>/);
         const raw = vMatch ? xmlUnescape(vMatch[1]) : '';
         if (cellType === 's') {
           const idx = Number(raw);
@@ -261,7 +262,7 @@ function parseXlsxWorkbook(rawBuf) {
   const relsXml = entries.get('xl/_rels/workbook.xml.rels') || '';
 
   const relMap = new Map();
-  const relRe = /<Relationship\b([^>]*)\/?>/g;
+  const relRe = /<(?:[a-zA-Z0-9_]+:)?Relationship\b([^>]*)\/?>/g;
   let relM;
   while ((relM = relRe.exec(relsXml)) !== null) {
     const a = relM[1];
@@ -274,7 +275,7 @@ function parseXlsxWorkbook(rawBuf) {
   }
 
   const sheetSpecs = [];
-  const shRe = /<sheet\b([^>]*)\/?>/g;
+  const shRe = /<(?:[a-zA-Z0-9_]+:)?sheet\b([^>]*)\/?>/g;
   let shM;
   let seq = 1;
   while ((shM = shRe.exec(wbXml)) !== null) {

@@ -156,6 +156,7 @@
       const docCommitBusy = ref(false);
       const docBatchBusy = ref(false);
       const docBatchRes = ref(null);
+      const docBatchCommitted = ref(false);
       const docSamples = ref([]);
       const docParsed = ref(null);
       const docCommitRes = ref(null);
@@ -197,7 +198,7 @@
       }
 
       async function parseDocPayload(payload, opts = {}) {
-        docBusy.value = true; docErr.value = ''; docCommitRes.value = null;
+        docBusy.value = true; docErr.value = ''; docCommitRes.value = null; docBatchRes.value = null; docBatchCommitted.value = false;
         const reqBody = Object.assign({}, payload, {
           factorVersion: opts.factorVersion || docFactorVersion.value,
         });
@@ -332,6 +333,7 @@
             fileSha256: docParsed.value.sourceSha256 || docDraft.sourceSha256,
           });
           docBatchRes.value = r;
+          docBatchCommitted.value = true;
           App.notify.ok(`批量入账完成：成功 ${r.committedCount || 0} 条，失败 ${r.failedCount || 0} 条`);
           await load();
         } catch (e) {
@@ -675,9 +677,9 @@
                       canCommitDoc.value && bs.validRows > 0
                         ? h('button', {
                           class: 'btn sm primary',
-                          disabled: docBatchBusy.value,
+                          disabled: docBatchBusy.value || docBatchCommitted.value,
                           onClick: commitBatchDoc,
-                        }, docBatchBusy.value ? '正在批量入账…' : `一键批量入账全部有效行（${bs.validRows} 条）`)
+                        }, docBatchCommitted.value ? '✓ 本批次已批量入账' : (docBatchBusy.value ? '正在批量入账…' : `一键批量入账全部有效行（${bs.validRows} 条）`))
                         : null,
                     ]) : null,
                     (dp.cleanedWarnings && dp.cleanedWarnings.length)
@@ -1429,6 +1431,8 @@
       const busy = ref(false);
       const exportBusy = ref(false);
       const lastXsdValidation = ref(null);
+      const checklistOpen = ref(false);
+      const checklistOnlyFail = ref(false);
       const factorTable = ref(null);
 
       const PRODUCTS = [
@@ -1668,34 +1672,54 @@
                     }, `${s.year}: ${(s.factor * 100).toFixed(1)}%`))),
                 ]) : null,
               lastXsdValidation.value && Array.isArray(lastXsdValidation.value.checklist) && lastXsdValidation.value.checklist.length
-                ? h('div', { style: 'margin-top:16px;border-top:1px solid var(--hair);padding-top:14px' }, [
-                  h('div', { class: 'flex between wrap gap-8 mb-8', style: 'align-items:center' }, [
-                    h('b', { style: 'font-size:13px;color:var(--tx-0)' },
-                      `EU 2023/1773 规则结构体检表（${lastXsdValidation.value.checklist.filter((x) => x.passed || x.ok || x.status === 'PASS').length}/${lastXsdValidation.value.checklist.length} 项通过）`),
-                    h('span', { class: ['hh-badge', lastXsdValidation.value.valid ? 'hh-badge--ok' : 'hh-badge--tamper'] },
-                      lastXsdValidation.value.valid ? '结构完整性预检 PASS（非欧盟官方 XSD 引擎）' : '存在缺失项'),
-                  ]),
-                  h('x-table', {
-                    columns: [
-                      { key: 'ruleId', title: 'RuleID', width: '110px' },
-                      { key: 'category', title: '分类', width: '110px' },
-                      { key: 'field', title: '核验字段', width: '160px' },
-                      { key: 'status', title: '状态', width: '88px' },
-                      { key: 'detail', title: '检查明细' },
-                    ],
-                    rows: lastXsdValidation.value.checklist,
-                    rowKey: (row, idx) => String(row.ruleId || row.id || idx),
-                  }, {
-                    'col-ruleId': ({ row }) => h('span', { class: 'mono tiny' }, row.ruleId || row.id || '—'),
-                    'col-category': ({ row }) => h('span', { class: 'tiny dim' }, row.category || 'Schema'),
-                    'col-field': ({ row }) => h('span', { class: 'mono tiny' }, row.field || row.xpath || '—'),
-                    'col-status': ({ row }) => {
-                      const pass = row.passed !== undefined ? !!row.passed : (row.ok !== undefined ? !!row.ok : row.status === 'PASS');
-                      return h('span', { class: ['hh-badge', pass ? 'hh-badge--ok' : 'hh-badge--tamper'] }, pass ? 'PASS' : 'FAIL');
-                    },
-                    'col-detail': ({ row }) => h('span', { class: 'tiny' }, row.detail || row.message || row.value || '—'),
-                  }),
-                ]) : null,
+                ? (() => {
+                  const allList = lastXsdValidation.value.checklist;
+                  const isItemPass = (x) => (x.passed !== undefined ? !!x.passed : (x.ok !== undefined ? !!x.ok : x.status === 'PASS'));
+                  const passCount = allList.filter(isItemPass).length;
+                  const failCount = allList.length - passCount;
+                  const visibleRows = checklistOnlyFail.value ? allList.filter((x) => !isItemPass(x)) : allList;
+                  return h('div', { style: 'margin-top:16px;border-top:1px solid var(--hair);padding-top:14px' }, [
+                    h('div', { class: 'flex between wrap gap-8 mb-8', style: 'align-items:center' }, [
+                      h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                        h('b', { style: 'font-size:13px;color:var(--tx-0)' },
+                          `EU 2023/1773 规则结构体检表（${passCount}/${allList.length} 项通过）`),
+                        h('span', { class: ['hh-badge', lastXsdValidation.value.valid ? 'hh-badge--ok' : 'hh-badge--tamper'] },
+                          lastXsdValidation.value.valid ? '结构完整性预检 PASS（非欧盟官方 XSD 引擎）' : `存在 ${failCount} 项异常`),
+                      ]),
+                      h('div', { class: 'flex gap-6' }, [
+                        h('button', {
+                          class: ['btn xs', checklistOnlyFail.value && 'primary'],
+                          onClick: () => { checklistOnlyFail.value = !checklistOnlyFail.value; checklistOpen.value = true; },
+                        }, checklistOnlyFail.value ? '显示全部项' : `仅看异常项 (${failCount})`),
+                        h('button', {
+                          class: 'btn xs',
+                          onClick: () => { checklistOpen.value = !checklistOpen.value; },
+                        }, checklistOpen.value ? '收起明细' : `展开全部 ${allList.length} 项`),
+                      ]),
+                    ]),
+                    checklistOpen.value ? h('x-table', {
+                      columns: [
+                        { key: 'ruleId', title: 'RuleID', width: '110px' },
+                        { key: 'category', title: '分类', width: '110px' },
+                        { key: 'field', title: '核验字段', width: '160px' },
+                        { key: 'status', title: '状态', width: '88px' },
+                        { key: 'detail', title: '检查明细' },
+                      ],
+                      rows: visibleRows,
+                      rowKey: (row, idx) => String(row.ruleId || row.id || idx),
+                      empty: '当前无异常项，全部规则均已通过',
+                    }, {
+                      'col-ruleId': ({ row }) => h('span', { class: 'mono tiny' }, row.ruleId || row.id || '—'),
+                      'col-category': ({ row }) => h('span', { class: 'tiny dim' }, row.category || 'Schema'),
+                      'col-field': ({ row }) => h('span', { class: 'mono tiny' }, row.field || row.xpath || '—'),
+                      'col-status': ({ row }) => {
+                        const pass = isItemPass(row);
+                        return h('span', { class: ['hh-badge', pass ? 'hh-badge--ok' : 'hh-badge--tamper'] }, pass ? 'PASS' : 'FAIL');
+                      },
+                      'col-detail': ({ row }) => h('span', { class: 'tiny' }, row.detail || row.message || row.value || '—'),
+                    }) : null,
+                  ]);
+                })() : null,
             ]),
           });
 

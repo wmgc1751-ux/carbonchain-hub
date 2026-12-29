@@ -1481,10 +1481,12 @@ body.ent-commercial .research-only {
   --radius: 0px;
 }
 
-html, body {
-  background-color: #000028 !important;
-  background-image: none !important;
-  color: #ffffff;
+@media screen {
+  html, body {
+    background-color: #000028 !important;
+    background-image: none !important;
+    color: #ffffff;
+  }
 }
 
 /* 60px 吸顶毛玻璃顶栏（Siemens Xcelerator 像素级 1:1） */
@@ -1640,10 +1642,12 @@ html, body {
 .nav-item, .nav-search, .zk-tab, .mrv-wf, .cmdk {
   border-radius: 0px !important;
 }
-.card, .kpi, .node-card, .hh-dpp-card {
-  background: #23233c !important;
-  border: 1px solid hsla(0, 0%, 100%, .16) !important;
-  box-shadow: none !important;
+@media screen {
+  .card, .kpi, .node-card, .hh-dpp-card {
+    background: #23233c !important;
+    border: 1px solid hsla(0, 0%, 100%, .16) !important;
+    box-shadow: none !important;
+  }
 }
 .card-head {
   border-bottom: 1px solid hsla(0, 0%, 100%, .12) !important;
@@ -2466,7 +2470,16 @@ html, body {
   .xcel-hero h1 { font-size: 28px; line-height: 36px; }
   .xcel-adv-grid, .xcel-grid-4, .xcel-footer-grid { grid-template-columns: 1fr; }
   .xcel-sticky-tabs { overflow-x: auto; }
-  .xcel-sticky-tab { font-size: 14px; padding-left: 12px; }
+  .xcel-sticky-tab { flex: 0 0 auto; white-space: nowrap; font-size: 14px; padding: 0 14px; }
+}
+
+/* V3.4: Toast 防遮挡顶栏与穿透点击 */
+.toasts {
+  top: 72px !important;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
 }
 /* V3.2 细节清零：侧栏搜索不与 ⌘K 重叠、表单对齐、CBAM select 不裁切、留资抽屉与案例弹窗 */
 .nav-search { position: relative; }
@@ -2484,7 +2497,7 @@ html, body {
 .xcel-modal-mask {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-drawer, 9600);
   background: rgba(0, 0, 28, .72);
   backdrop-filter: blur(4px);
   display: flex;
@@ -2518,7 +2531,17 @@ html, body {
 }
 
 @media print {
+  html, body { background: #ffffff !important; color: #000028 !important; }
+  .card, .kpi, .node-card, .hh-dpp-card, .hh-cbam-print, .content, .main, .shell {
+    background: #ffffff !important;
+    color: #000028 !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+  .card-head h3, .kpi .val, .kpi .lbl, .intl-kv dt, .intl-kv dd, .hh-cbam-delta, .tiny, .dim {
+    color: #0f172a !important;
+  }
   .dpp-en-shell { background: #ffffff !important; color: #000028 !important; padding: 0 !important; }
-  .dpp-en-shell .no-print { display: none !important; }
+  .dpp-en-shell .no-print, .no-print { display: none !important; }
   .dpp-en-brief-sheet { display: block !important; border: 0 !important; padding: 0 !important; margin: 0 !important; }
 }

@@ -1080,6 +1080,19 @@ async function main() {
       && derHex.endsWith('0101ff')
       && badRootRejected === true,
       `DER ${derBuf.length} 字节，含 SHA-256 OID + 32B MerkleRoot + certReq=TRUE`);
+
+    /* L7⑧ RFC 3161 PKIStatus 校验（HP-V3.4-CHAIN）：拒绝把 rejection(2) 误标为 WITNESSED */
+    const mkResp = (st) => Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, st]);
+    const st0 = anchorBatch.parseRfc3161PkiStatus(mkResp(0));
+    const st1 = anchorBatch.parseRfc3161PkiStatus(mkResp(1));
+    const st2 = anchorBatch.parseRfc3161PkiStatus(mkResp(2));
+    const stBad = anchorBatch.parseRfc3161PkiStatus(Buffer.from([0x01, 0x02]));
+    push('⭐ L7⑧ RFC 3161 PKIStatus 校验：granted(0)/grantedWithMods(1) 放行，rejection(2) 与损坏 DER 100% 拒收',
+      st0.validDer && st0.granted && st0.pkiStatus === 0
+      && st1.validDer && st1.granted && st1.pkiStatus === 1
+      && st2.validDer && !st2.granted && st2.pkiStatus === 2
+      && !stBad.validDer && !stBad.granted,
+      `0=${st0.statusName}, 1=${st1.statusName}, 2=${st2.statusName}(blocked)`);
   }
 
   /* ================= 汇总 ================= */

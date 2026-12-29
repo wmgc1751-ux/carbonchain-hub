@@ -320,6 +320,10 @@
           leadErr.value = '请填写企业名称、联系人姓名与联系电话';
           return;
         }
+        if (!/^[0-9+\-\s()]{7,20}$/.test(leadForm.phone.trim())) {
+          leadErr.value = '请输入有效的手机或座机号码（7–20 位数字）';
+          return;
+        }
         leadBusy.value = true; leadErr.value = '';
         try {
           const sku = selectedSku.value;
@@ -392,11 +396,21 @@
       }
 
       function openAiConsultant() {
-        if (window.__cchCopilotOpen) window.__cchCopilotOpen('');
-        else App.notify.info('登录进入工作台即可使用 AI 碳合规顾问');
+        openLeadDrawer('DEMO');
       }
 
+      function onEscClose(e) {
+        if (e.key === 'Escape') {
+          if (leadOpen.value) leadOpen.value = false;
+          if (activeCase.value) activeCase.value = null;
+        }
+      }
+      Vue.watch([leadOpen, activeCase], ([l, c]) => {
+        document.body.style.overflow = (l || c) ? 'hidden' : '';
+      });
+
       onMounted(async () => {
+        window.addEventListener('keydown', onEscClose);
         try {
           const [d, c] = await Promise.all([
             App.API.request('GET', '/public/dashboard', null, { noAuth: true }).catch(() => null),
@@ -424,7 +438,11 @@
         }
       });
 
-      onUnmounted(() => { if (observer) observer.disconnect(); });
+      onUnmounted(() => {
+        if (observer) observer.disconnect();
+        window.removeEventListener('keydown', onEscClose);
+        document.body.style.overflow = '';
+      });
 
       return () => {
         const k = (dash.value && dash.value.kpi) || {};

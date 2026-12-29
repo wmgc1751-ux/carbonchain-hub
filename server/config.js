@@ -40,11 +40,19 @@ const path = require('path');
  * DB_SSL=no-verify       开启但不校验证书（部分免费实例不提供 CA，TiDB Cloud Serverless 常见）
  * 未设置 / false         关闭（本地 MySQL 默认）
  */
-function dbSsl() {
-  const v = String(process.env.DB_SSL || '').toLowerCase();
+function parseSsl(raw) {
+  const v = String(raw || '').trim().toLowerCase();
   if (['no-verify', 'noverify', 'insecure'].includes(v)) return { rejectUnauthorized: false };
   if (['true', '1', 'yes', 'require', 'required'].includes(v)) return { rejectUnauthorized: true };
   return undefined;
+}
+
+function dbSsl() {
+  return parseSsl(process.env.DB_SSL);
+}
+
+function ledgerDbSsl() {
+  return parseSsl(process.env.LEDGER_DB_SSL !== undefined ? process.env.LEDGER_DB_SSL : process.env.DB_SSL);
 }
 
 /**
@@ -135,7 +143,7 @@ module.exports = {
     connectionLimit: 7,
     timezone: 'Z',
     dateStrings: ['DATE', 'DATETIME'],
-    ssl: dbSsl(),
+    ssl: ledgerDbSsl(),
   },
 
   /* ---- 认证 ---- */
@@ -166,7 +174,12 @@ module.exports = {
     realSchema: path.resolve(__dirname, '..', 'db', '05_schema_real.sql'),
     /* 账本库（链上 5 表）单独一份 DDL；业务库 schema 只保留指向它的只读视图 */
     ledgerSchema: path.resolve(__dirname, '..', 'db', '00_schema_ledger.sql'),
-    keystore: path.resolve(__dirname, 'keystore.json'),
+    /* V3.4：优先读 KEYSTORE_FILE（或 KEYSTORE_DIR + keystore.json），对齐 Docker 独立挂载卷 */
+    keystore: process.env.KEYSTORE_FILE
+      ? path.resolve(process.env.KEYSTORE_FILE)
+      : (process.env.KEYSTORE_DIR
+        ? path.resolve(process.env.KEYSTORE_DIR, 'keystore.json')
+        : path.resolve(__dirname, 'keystore.json')),
   },
 
   /* ---- 业务参数 ---- */

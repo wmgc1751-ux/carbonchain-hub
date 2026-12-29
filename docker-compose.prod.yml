@@ -94,6 +94,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?请设置至少 32 位强随机 JWT_SECRET}
       KEYSTORE_SECRET: ${KEYSTORE_SECRET:?请设置至少 24 位强随机 KEYSTORE_SECRET}
       KEYSTORE_MASTER_SEED: ${KEYSTORE_MASTER_SEED:?请设置至少 32 位强随机 KEYSTORE_MASTER_SEED}
+      KEYSTORE_FILE: /app/server/blockchain/.keys/keystore.json
+      SM2_KEYSTORE_FILE: /app/server/blockchain/.keys/sm2-keystore.json
       HJ212_PW: ${HJ212_PW:?请设置 HJ212_PW}
       MINI_ANCHOR_TOKEN: ${MINI_ANCHOR_TOKEN:?请设置 MINI_ANCHOR_TOKEN}
       # 等保三级与商业闭环可选扩展：OIDC/SSO、Syslog/SIEM、RFC 3161 TSA、企微/飞书推单、合规 OCR

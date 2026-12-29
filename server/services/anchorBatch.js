@@ -111,6 +111,69 @@ function buildRfc3161TimeStampReq(merkleRootHex, opts = {}) {
   return derWrap(0x30, [version, msgImprint, nonceField, certReqTrue]);
 }
 
+/** 读取 DER TLV 头：{ tag, length, headerLen, valueStart, valueEnd } */
+function readDerTlv(buf, offset) {
+  if (!Buffer.isBuffer(buf) || offset + 2 > buf.length) return null;
+  const tag = buf[offset];
+  let lenByte = buf[offset + 1];
+  let length = 0;
+  let headerLen = 2;
+  if ((lenByte & 0x80) === 0) {
+    length = lenByte;
+  } else {
+    const numOctets = lenByte & 0x7f;
+    if (numOctets === 0 || numOctets > 4 || offset + 2 + numOctets > buf.length) return null;
+    for (let i = 0; i < numOctets; i++) {
+      length = (length << 8) | buf[offset + 2 + i];
+    }
+    headerLen = 2 + numOctets;
+  }
+  const valueStart = offset + headerLen;
+  const valueEnd = valueStart + length;
+  if (valueEnd > buf.length) return null;
+  return { tag, length, headerLen, valueStart, valueEnd };
+}
+
+/**
+ * 解析 RFC 3161 TimeStampResp 中的 ASN.1 PKIStatus（HP-V3.4-CHAIN）：
+ *   TimeStampResp ::= SEQUENCE { status PKIStatusInfo, timeStampToken ContentInfo OPTIONAL }
+ *   PKIStatusInfo ::= SEQUENCE { status INTEGER (0=granted, 1=grantedWithMods, 2=rejection, ...), ... }
+ * 严格拒绝把 rejection(2) 或非法 DER 误标为 WITNESSED。
+ */
+function parseRfc3161PkiStatus(derBuf) {
+  const STATUS_NAMES = {
+    0: 'granted',
+    1: 'grantedWithMods',
+    2: 'rejection',
+    3: 'waiting',
+    4: 'revocationWarning',
+    5: 'revocationNotification',
+  };
+  const outer = readDerTlv(derBuf, 0);
+  if (!outer || outer.tag !== 0x30) {
+    return { validDer: false, granted: false, pkiStatus: null, statusName: 'INVALID_OUTER_SEQUENCE' };
+  }
+  const statusInfo = readDerTlv(derBuf, outer.valueStart);
+  if (!statusInfo || statusInfo.tag !== 0x30 || statusInfo.valueEnd > outer.valueEnd) {
+    return { validDer: false, granted: false, pkiStatus: null, statusName: 'INVALID_PKI_STATUS_INFO' };
+  }
+  const statusInt = readDerTlv(derBuf, statusInfo.valueStart);
+  if (!statusInt || statusInt.tag !== 0x02 || statusInt.length < 1 || statusInt.length > 4 || statusInt.valueEnd > statusInfo.valueEnd) {
+    return { validDer: false, granted: false, pkiStatus: null, statusName: 'INVALID_PKI_STATUS_INT' };
+  }
+  let val = 0;
+  for (let i = statusInt.valueStart; i < statusInt.valueEnd; i++) {
+    val = (val << 8) | derBuf[i];
+  }
+  const granted = val === 0 || val === 1;
+  return {
+    validDer: true,
+    granted,
+    pkiStatus: val,
+    statusName: STATUS_NAMES[val] || `unknown(${val})`,
+  };
+}
+
 function getExternalWitnessConfig() {
   const url = String(process.env.EXTERNAL_WITNESS_TSA_URL || '').trim();
   const token = String(process.env.EXTERNAL_WITNESS_TSA_TOKEN || '').trim();
@@ -191,18 +254,20 @@ async function publishExternalWitness(payload) {
       });
       const respBuf = Buffer.from(await resp.arrayBuffer());
       const tsaReceiptSha256 = crypto.createHash('sha256').update(respBuf).digest('hex');
-      const isDerSeq = respBuf.length >= 2 && respBuf[0] === 0x30;
-      if (!resp.ok || !isDerSeq) {
+      const pki = parseRfc3161PkiStatus(respBuf);
+      if (!resp.ok || !pki.validDer || !pki.granted) {
         result = {
           witnessMode: 'external-tsa-fallback',
           configured: true,
           protocol: 'RFC3161',
-          status: resp.ok ? 'INVALID_DER_REPLY' : 'HTTP_ERROR',
+          status: !resp.ok ? 'HTTP_ERROR' : (!pki.validDer ? 'INVALID_DER_REPLY' : 'TSA_REJECTED'),
           httpStatus: resp.status,
+          pkiStatus: pki.pkiStatus,
+          pkiStatusName: pki.statusName,
           merkleRoot: payload.merkleRoot,
           tsaReceiptSha256,
           receiptBytes: respBuf.length,
-          note: '本地联盟链锚定已成功，外部 RFC 3161 TSA 返回非标准 DER 或非 2xx，待异步重试',
+          note: `本地联盟链锚定已成功，外部 RFC 3161 TSA 未授予有效时间戳（pkiStatus=${pki.statusName}），拒绝误标为 WITNESSED`,
         };
       } else {
         result = {
@@ -210,6 +275,8 @@ async function publishExternalWitness(payload) {
           configured: true,
           protocol: 'RFC3161',
           status: 'WITNESSED',
+          pkiStatus: pki.pkiStatus,
+          pkiStatusName: pki.statusName,
           merkleRoot: payload.merkleRoot,
           tsaReceiptSha256,
           receiptBytes: respBuf.length,
@@ -557,6 +624,7 @@ async function stats() {
 module.exports = {
   ANCHOR_ALGO,
   buildRfc3161TimeStampReq,
+  parseRfc3161PkiStatus,
   getExternalWitnessConfig,
   publishExternalWitness,
   getWitnessReceipt,

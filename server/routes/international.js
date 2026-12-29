@@ -20,11 +20,20 @@ const I = require('../services/international');
 const CBAM = require('../services/cbam');
 const GF = require('../services/greenFinance');
 const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rate-limit');
 
 const router = express.Router();
 
+/* V3.4 免登录银行尽调限流：单 IP 60 次/分钟，防枚举 BNK 尽调码 */
+const bankViewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyFn: (req) => `bnk|${req.ip}`,
+  message: '银行尽调视图访问过于频繁（单 IP 每分钟最多 60 次），请稍后再试',
+});
+
 /* 免登录只读：银行风控 7 天尽调视图（必须置于 router.use(authRequired) 之前，HP-V3.2-02） */
-router.get('/intl/green-finance/bank-view/:code', wrap(async (req, res) => {
+router.get('/intl/green-finance/bank-view/:code', bankViewLimiter, wrap(async (req, res) => {
   try {
     const r = await GF.getBankViewByCode(req.params.code);
     ok(res, r);

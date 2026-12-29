@@ -114,10 +114,17 @@ function assertVerifierKey(tok, providedKey) {
   if (!got) {
     throw makeErr('缺少核查员专属密钥 verifierKey 或认领凭据 claimReceipt，禁止未授权创建或关闭核查发现项（严禁企业自关 CAR）', 403);
   }
+  /* V3.4 权责彻底隔离：一旦核查员完成公钥认领（claimedAt 非空），立即废止原企业侧 verifierKey，
+   * 仅认可核查员独立持有的 claimReceipt，彻底堵死企业用旧密钥自关 CAR。 */
+  if (tok && tok.claimedAt) {
+    if (!safeTimingEqual(tok.claimReceipt, got)) {
+      throw makeErr('该核查邀请码已由第三方核查员认领绑定，原 verifierKey 已自动废止，仅核查员可凭 claimReceipt 操作（403）', 403);
+    }
+    return;
+  }
   const matchOriginal = safeTimingEqual(tok && tok.verifierKey, got);
-  const matchClaim = safeTimingEqual(tok && tok.claimReceipt, got);
-  if (!matchOriginal && !matchClaim) {
-    throw makeErr('核查员专属密钥 verifierKey / claimReceipt 不匹配，拒绝操作（403）', 403);
+  if (!matchOriginal) {
+    throw makeErr('核查员专属密钥 verifierKey 不匹配，拒绝操作（403）', 403);
   }
 }
 
@@ -641,7 +648,10 @@ async function verifyVerifierKey(rawCode, verifierKey) {
   /* 兼容仅传 verifierKey / claimReceipt（未传 code）的调用场景：常时间比对内存态，再查数据库 */
   for (const tok of memTokens.values()) {
     if (tok.status !== 'ACTIVE' || Date.now() > Date.parse(tok.expiresAt)) continue;
-    if (safeTimingEqual(tok.verifierKey, key) || safeTimingEqual(tok.claimReceipt, key)) {
+    const matched = tok.claimedAt
+      ? safeTimingEqual(tok.claimReceipt, key)
+      : safeTimingEqual(tok.verifierKey, key);
+    if (matched) {
       return {
         valid: true,
         status: 200,
@@ -656,7 +666,7 @@ async function verifyVerifierKey(rawCode, verifierKey) {
   if (await ensureSchema()) {
     try {
       const row = await db.one(
-        "SELECT access_code, verifier_key, claim_receipt, ent_id, verifier_org, status, expires_at FROM verifier_sandbox_token WHERE (verifier_key = ? OR claim_receipt = ?) AND status = 'ACTIVE' LIMIT 1",
+        "SELECT access_code, verifier_key, claim_receipt, claimed_at, ent_id, verifier_org, status, expires_at FROM verifier_sandbox_token WHERE (verifier_key = ? OR claim_receipt = ?) AND status = 'ACTIVE' LIMIT 1",
         [key, key]
       );
       if (row) {
@@ -664,7 +674,10 @@ async function verifyVerifierKey(rawCode, verifierKey) {
         if (Date.now() > expMs) {
           return { valid: false, status: 410, reason: '该核查员密钥已过期' };
         }
-        if (safeTimingEqual(row.verifier_key, key) || safeTimingEqual(row.claim_receipt, key)) {
+        const matched = row.claimed_at
+          ? safeTimingEqual(row.claim_receipt, key)
+          : safeTimingEqual(row.verifier_key, key);
+        if (matched) {
           return {
             valid: true,
             status: 200,

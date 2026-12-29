@@ -198,6 +198,9 @@
          * 判据：当前路由是否在匿名可访问的白名单内。在白名单内 ⇒ 不跳转，
          * 只让这次请求失败（调用方自己 catch 并降级）。
          * 不在白名单 ⇒ 说明用户访问的是需要登录的页面，正常跳登录。 */
+        if (Store.loggedOutByUser) {
+          return null;
+        }
         setSession('', null);
         const openRoutes = (global.App && global.App.routeAccess && global.App.routeAccess.OPEN_ROUTES) || [];
         const cur = (global.App && global.App.Router && global.App.Router.path) || '/';

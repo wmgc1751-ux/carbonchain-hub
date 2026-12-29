@@ -21,19 +21,19 @@
   ]);
 
   const LAYER_STYLE = {
-    REAL: { bg: '#e8f5e9', fg: '#1b5e20', label: '实测' },
-    DERIVED: { bg: '#e3f2fd', fg: '#0d47a1', label: '可逆换算' },
-    MODELED: { bg: '#fff3e0', fg: '#e65100', label: '含假设' },
+    REAL: { bg: 'rgba(0,255,185,.14)', fg: '#00ffb9', bd: 'rgba(0,255,185,.35)', label: '实测' },
+    DERIVED: { bg: 'rgba(0,204,204,.14)', fg: '#00cccc', bd: 'rgba(0,204,204,.35)', label: '可逆换算' },
+    MODELED: { bg: 'rgba(245,165,36,.16)', fg: '#fcd34d', bd: 'rgba(245,165,36,.35)', label: '含假设' },
   };
   const CONFIDENCE_STYLE = {
-    HIGH: { bg: '#e8f5e9', fg: '#1b5e20' },
-    MEDIUM: { bg: '#fff8e1', fg: '#f57f17' },
-    LOW: { bg: '#ffebee', fg: '#b71c1c' },
+    HIGH: { bg: 'rgba(0,255,185,.14)', fg: '#00ffb9', bd: 'rgba(0,255,185,.35)' },
+    MEDIUM: { bg: 'rgba(245,165,36,.16)', fg: '#fcd34d', bd: 'rgba(245,165,36,.35)' },
+    LOW: { bg: 'rgba(244,63,94,.16)', fg: '#fda4af', bd: 'rgba(244,63,94,.35)' },
   };
   const badge = (map, key, text) => {
-    const s = map[key] || { bg: '#eceff1', fg: '#37474f' };
+    const s = map[key] || { bg: 'rgba(255,255,255,.08)', fg: '#ccccd4', bd: 'rgba(255,255,255,.18)' };
     return h('span', {
-      style: `display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;`
+      style: `display:inline-block;padding:2px 8px;border-radius:0;font-size:11px;border:1px solid ${s.bd};`
         + `background:${s.bg};color:${s.fg};margin-right:4px;white-space:nowrap`,
     }, text || key);
   };

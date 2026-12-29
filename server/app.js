@@ -73,11 +73,13 @@ app.use((req, res, next) => {
   if (req.path === '/api/metrics') return next();
   const t0 = Date.now();
   res.on('finish', () => {
-    const route = (req.route && req.route.path) || req.baseUrl || req.path.split('?')[0];
     const ms = Date.now() - t0;
     METRICS.requests += 1;
     if (res.statusCode >= 500) METRICS.errors += 1;
-    const key = req.method + ' ' + (req.baseUrl || '/api') + route;
+    /* V3.4 防 OOM：仅记录命中合法 Express req.route 的路由，未命中统一归为 UNMATCHED，防止 404 路径扫描撑爆内存 */
+    const key = (req.route && req.route.path)
+      ? `${req.method} ${req.baseUrl || '/api'}${req.route.path}`
+      : `${req.method} UNMATCHED`;
     const cur = METRICS.byRoute.get(key) || { n: 0, err: 0, ms: 0 };
     cur.n += 1; cur.ms += ms;
     if (res.statusCode >= 500) cur.err += 1;

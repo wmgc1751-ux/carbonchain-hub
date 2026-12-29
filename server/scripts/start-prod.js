@@ -19,9 +19,28 @@
 'use strict';
 
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const mysql = require('mysql2/promise');
 const config = require('../config');
+const { getEdition } = require('../middleware/editionGuard');
+
+/** V3.4 异步子进程执行器（绝不阻塞事件循环与 /api/health 健康检查） */
+function spawnAsync(scriptPath) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [scriptPath], {
+      stdio: 'inherit',
+      env: process.env,
+      cwd: path.resolve(__dirname, '..', '..'),
+    });
+    child.on('error', (err) => {
+      console.error(`⚠ 子进程启动失败 (${path.basename(scriptPath)}):`, err.message);
+      resolve({ status: 1, error: err });
+    });
+    child.on('close', (code) => {
+      resolve({ status: code === null ? 1 : code, error: null });
+    });
+  });
+}
 
 /* 新版结构标志：PoA 区块头签名字段 + 若干新版才有的业务表。
  * 任一项缺失即判定"结构不是最新版" → 需要初始化。
@@ -170,9 +189,9 @@ async function main() {
       if (latest) {
         console.log('✔ 数据库结构已是最新版，跳过初始化（端口已就绪，初始化不阻塞访问）');
       } else {
-        console.log('▶ 检测到数据库结构落后，执行增量迁移（后台执行，不阻塞端口、不清库）…');
-        const okMigrate = runMigrate();
-        if (okMigrate) console.log('✔ 增量迁移完成（已补齐缺失表与种子）');
+        console.log('▶ 检测到数据库结构落后，执行增量迁移（后台异步执行，不阻塞端口、不清库）…');
+        const rMig = await spawnAsync(path.join(__dirname, 'migrate-db.js'));
+        if (rMig.status === 0) console.log('✔ 增量迁移完成（已补齐缺失表与种子）');
         else {
           console.error('⚠ 增量迁移未成功完成。服务仍将运行，但部分功能可能不可用；');
           console.error('   请检查上方日志中的具体报错（常见原因：数据库连接失败 / 建表权限不足）。');
@@ -180,23 +199,22 @@ async function main() {
       }
       /* 补齐 06~16 增量表结构与列（如 sys_user.post / user_post_dict），幂等跳过已有对象 */
       const cloudMig = path.join(__dirname, 'migrate-cloud-schemas.js');
-      const r2 = spawnSync(process.execPath, [cloudMig], {
-        stdio: 'inherit',
-        env: process.env,
-        cwd: path.resolve(__dirname, '..', '..'),
-      });
+      const r2 = await spawnAsync(cloudMig);
       if (r2.status === 0) console.log('✔ 云端增量结构（06~16）已对齐');
       else console.error('⚠ 云端增量结构（06~16）未完全成功，status=', r2.status);
 
-      /* 幂等补齐保定 4 企与沧州核查审核席（本地已有 ent_zjbd 秒跳过，不影响既有数据） */
-      const pilotSeed = path.join(__dirname, 'seed-pilot-demo.js');
-      const r3 = spawnSync(process.execPath, [pilotSeed], {
-        stdio: 'inherit',
-        env: process.env,
-        cwd: path.resolve(__dirname, '..', '..'),
-      });
-      if (r3.status === 0) console.log('✔ 保定 4 企 + 8 演示账号基线已就绪');
-      else console.error('⚠ 保定试点演示种子未完全成功，status=', r3.status);
+      /* V3.4 商用红线：仅在 EDITION=sandbox 或显式 SEED_PILOT_DEMO=true 时灌入保定演示种子，
+       * 严禁向企业/政企私有化生产库写入演示账号与弱口令。 */
+      const edition = getEdition();
+      const allowSeed = edition === 'sandbox' || String(process.env.SEED_PILOT_DEMO || '').toLowerCase() === 'true';
+      if (allowSeed) {
+        const pilotSeed = path.join(__dirname, 'seed-pilot-demo.js');
+        const r3 = await spawnAsync(pilotSeed);
+        if (r3.status === 0) console.log('✔ 保定 4 企 + 8 演示账号基线已就绪');
+        else console.error('⚠ 保定试点演示种子未完全成功，status=', r3.status);
+      } else {
+        console.log(`✔ 当前发行版 EDITION=${edition}（商用私有化模式），已跳过演示种子灌入`);
+      }
     } catch (e) {
       console.error('⚠ 数据库自检异常（不影响服务）：', e && e.message ? e.message : e);
     }

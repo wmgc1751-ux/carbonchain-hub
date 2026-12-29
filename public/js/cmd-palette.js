@@ -34,10 +34,15 @@
 
   function reset() { q.value = ''; sel.value = 0; }
 
-  function openPalette() {
-    if (open.value) return;
-    reset();
-    open.value = true;
+  function openPalette(initialQuery) {
+    if (!open.value) {
+      reset();
+      open.value = true;
+    }
+    if (typeof initialQuery === 'string' && initialQuery.trim()) {
+      q.value = initialQuery.trim();
+      sel.value = 0;
+    }
     nextTick(() => { if (inputEl.value) inputEl.value.focus(); });
   }
 

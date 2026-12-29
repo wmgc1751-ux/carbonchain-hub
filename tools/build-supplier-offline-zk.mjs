@@ -150,12 +150,33 @@ const HTML = `<!DOCTYPE html>
   }
   .status-ok { border-color: var(--accent-mint); color: var(--accent-mint); }
   .status-err { border-color: var(--danger); color: var(--danger); }
+  .progress-wrap {
+    margin-top: 10px; display: none;
+  }
+  .progress-wrap.active { display: block; }
+  .progress-track {
+    width: 100%; height: 8px; background: var(--bg-input); border: 1px solid var(--border-subtle); overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; width: 0%; background: var(--accent-cyan); transition: width 0.12s linear;
+  }
+  .progress-label {
+    margin-top: 4px; font-size: 12px; color: var(--accent-mint); font-weight: 700;
+  }
   .footer {
     margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border-subtle);
-    font-size: 12px; color: var(--text-muted); display: flex; justify-content: space-between;
+    font-size: 12px; color: var(--text-muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   }
   @media (max-width: 900px) {
     .hero, .grid-2, .form-row, .kpi-strip { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .topbar { height: auto; padding: 12px 16px; flex-wrap: wrap; gap: 8px; }
+    .topbar svg { max-width: 100%; height: auto; }
+    .topbar-right { width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+    .container { padding: 18px 14px 40px; }
+    .card, .hero-main, .hero-highlight { padding: 16px; }
+    .footer { flex-direction: column; gap: 6px; }
   }
 </style>
 </head>
@@ -267,6 +288,10 @@ const HTML = `<!DOCTYPE html>
         <button id="btnDownloadPub" class="btn-secondary" disabled>导出 dpp-bundle.json</button>
         <button id="btnDownloadPriv" class="btn-secondary" disabled>留存 private-witness.json</button>
       </div>
+      <div id="singleProgressWrap" class="progress-wrap">
+        <div class="progress-track"><div id="singleProgressFill" class="progress-fill"></div></div>
+        <div id="singleProgressLabel" class="progress-label">准备中…</div>
+      </div>
       <div id="statusBox" class="status-bar">等待输入：点击「本地生成双 IPA 承诺包」开始纯浏览器离线运算。</div>
     </div>
 
@@ -306,6 +331,10 @@ const HTML = `<!DOCTYPE html>
         <button id="btnCsvExportPub" class="btn-secondary" disabled>导出 dpp-bundles.json</button>
         <button id="btnCsvExportPriv" class="btn-secondary" disabled>留存 private-witnesses.json</button>
       </div>
+    </div>
+    <div id="csvProgressWrap" class="progress-wrap">
+      <div class="progress-track"><div id="csvProgressFill" class="progress-fill"></div></div>
+      <div id="csvProgressLabel" class="progress-label">等待批量计算…</div>
     </div>
     <div id="csvStatusBox" class="status-bar">尚未选择 CSV 文件。</div>
   </section>
@@ -844,9 +873,69 @@ const HTML = `<!DOCTYPE html>
     el.className = 'status-bar ' + (ok ? 'status-ok' : 'status-err');
   }
 
-  $('btnGenerate').addEventListener('click', () => {
+  function nextTick() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  function setProgress(prefix, pct, label, active = true) {
+    const wrap = $(prefix + 'ProgressWrap');
+    const fill = $(prefix + 'ProgressFill');
+    const txt = $(prefix + 'ProgressLabel');
+    if (wrap) wrap.className = 'progress-wrap' + (active ? ' active' : '');
+    if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (txt) txt.textContent = label;
+  }
+
+  /** RFC 4180 标准状态机 CSV 解析器（支持引号内逗号、"" 转义与引号内换行） */
+  function parseCsvRfc4180(rawText) {
+    const text = String(rawText || '').replace(/^\\uFEFF/, '');
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (i + 1 < text.length && text[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field.trim());
+        field = '';
+      } else if (ch === '\\r' || ch === '\\n') {
+        if (ch === '\\r' && i + 1 < text.length && text[i + 1] === '\\n') i++;
+        row.push(field.trim());
+        if (row.some((cell) => cell.length > 0)) rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+    if (field.length > 0 || row.length > 0) {
+      row.push(field.trim());
+      if (row.some((cell) => cell.length > 0)) rows.push(row);
+    }
+    return rows;
+  }
+
+  $('btnGenerate').addEventListener('click', async () => {
+    const btn = $('btnGenerate');
+    btn.disabled = true;
     try {
       const t0 = performance.now();
+      setProgress('single', 15, '正在异步生成 SM2-Pedersen 承诺与双 32-bit Bulletproofs v2 IPA…', true);
+      setStatus('statusBox', '⏳ 正在本地计算双 32 位 Bulletproofs v2 IPA 范围证明，请稍候…', true);
+      await nextTick();
       const { bundle, witness, leaked } = buildOneBundle({
         supplierId: $('supplierId').value,
         cnCode: $('cnCode').value,
@@ -859,6 +948,7 @@ const HTML = `<!DOCTYPE html>
         docId: $('docId').value,
         docSm3Hash: uploadedDocSm3,
       });
+      setProgress('single', 100, '✔ 双 32-bit Bulletproofs v2 IPA 范围证明生成完成', true);
       lastBundle = bundle;
       lastWitness = witness;
       const ms = Math.round(performance.now() - t0);
@@ -871,7 +961,10 @@ const HTML = `<!DOCTYPE html>
       $('btnDownloadPriv').disabled = false;
       setStatus('statusBox', '✔ 已纯离线生成双 32 位 Bulletproofs v2 IPA + SM3 承诺包（耗时 ' + ms + ' ms）。', !leaked);
     } catch (e) {
+      setProgress('single', 0, '', false);
       setStatus('statusBox', '✘ 生成失败：' + e.message, false);
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -898,12 +991,12 @@ const HTML = `<!DOCTYPE html>
   $('btnDownloadPub').addEventListener('click', () => lastBundle && downloadFile('dpp-bundle.json', JSON.stringify(lastBundle, null, 2), 'application/json;charset=utf-8'));
   $('btnDownloadPriv').addEventListener('click', () => lastWitness && downloadFile('private-witness.json', JSON.stringify(lastWitness, null, 2), 'application/json;charset=utf-8'));
 
-  /* CSV 模板下载与批量解析 */
+  /* CSV 模板下载与 RFC 4180 批量解析 */
   $('btnCsvTemplate').addEventListener('click', () => {
     const tpl = [
       'supplierId,cnCode,productName,batchNo,quantityTon,thresholdIntensity,embeddedIntensity,sourceType,docId',
-      'SUP-CRUDE-01,72071100,Crude Steel Billet,BATCH-2026-Q4-A,1.050,1.6000,1.1200,CNAS_REPORT,CNAS-2026-001',
-      'SUP-ALLOY-02,72022100,Ferrosilicon Alloy,BATCH-2026-Q4-B,0.080,0.8000,0.4500,TAX_INVOICE,INV-2026-002',
+      'SUP-CRUDE-01,72071100,"Crude Steel Billet, Grade ""A""",BATCH-2026-Q4-A,1.050,1.6000,1.1200,CNAS_REPORT,CNAS-2026-001',
+      'SUP-ALLOY-02,72022100,"Ferrosilicon Alloy, 75%",BATCH-2026-Q4-B,0.080,0.8000,0.4500,TAX_INVOICE,INV-2026-002',
     ].join('\\n');
     downloadFile('supplier-zk-batch-template.csv', '\\uFEFF' + tpl, 'text/csv;charset=utf-8');
   });
@@ -911,36 +1004,42 @@ const HTML = `<!DOCTYPE html>
   $('csvFile').addEventListener('change', async (ev) => {
     const f = ev.target.files && ev.target.files[0];
     if (!f) { csvRows = []; $('btnCsvRun').disabled = true; return; }
-    const text = (await f.text()).replace(/^\\uFEFF/, '');
-    const lines = text.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
-    if (lines.length < 2) {
+    const matrix = parseCsvRfc4180(await f.text());
+    if (matrix.length < 2) {
       setStatus('csvStatusBox', '✘ CSV 至少需要表头 + 1 行数据。', false);
       return;
     }
-    const headers = lines[0].split(',').map((h) => h.trim());
-    csvRows = lines.slice(1).map((line) => {
-      const cols = line.split(',').map((c) => c.trim());
+    const headers = matrix[0];
+    csvRows = matrix.slice(1).map((cols) => {
       const obj = {};
       headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
       return obj;
     });
     $('btnCsvRun').disabled = false;
-    setStatus('csvStatusBox', '已解析 CSV 共 ' + csvRows.length + ' 条供应商记录，点击「批量生成双 IPA 承诺包」开始离线计算。', true);
+    setStatus('csvStatusBox', '已通过 RFC 4180 解析器读取 ' + csvRows.length + ' 条供应商记录，点击「批量生成双 IPA 承诺包」开始异步离线计算。', true);
   });
 
-  $('btnCsvRun').addEventListener('click', () => {
+  $('btnCsvRun').addEventListener('click', async () => {
+    const btnRun = $('btnCsvRun');
+    btnRun.disabled = true;
+    $('btnCsvExportPub').disabled = true;
+    $('btnCsvExportPriv').disabled = true;
     try {
       const t0 = performance.now();
       const pubList = [];
       const privList = [];
       let leakCount = 0;
-      for (const row of csvRows) {
-        const res = buildOneBundle(row);
+      const total = csvRows.length;
+      for (let i = 0; i < total; i++) {
+        setProgress('csv', Math.round((i / total) * 100), '正在异步计算第 ' + (i + 1) + ' / ' + total + ' 条（双 32-bit Bulletproofs v2 IPA）…', true);
+        await nextTick();
+        const res = buildOneBundle(csvRows[i]);
         verifyOneBundle(res.bundle);
         pubList.push(res.bundle);
         privList.push(res.witness);
         if (res.leaked) leakCount++;
       }
+      setProgress('csv', 100, '✔ 全部 ' + total + ' / ' + total + ' 条批量计算并自验完成', true);
       csvBundles = pubList;
       csvWitnesses = privList;
       const ms = Math.round(performance.now() - t0);
@@ -948,7 +1047,10 @@ const HTML = `<!DOCTYPE html>
       $('btnCsvExportPriv').disabled = false;
       setStatus('csvStatusBox', '✔ 批量完成 ' + pubList.length + ' 笔双 32 位 Bulletproofs v2 IPA 生成并全部通过自验（耗时 ' + ms + ' ms，泄漏数=' + leakCount + '），可导出 dpp-bundles.json。', leakCount === 0);
     } catch (e) {
+      setProgress('csv', 0, '', false);
       setStatus('csvStatusBox', '✘ 批量生成失败：' + e.message, false);
+    } finally {
+      btnRun.disabled = false;
     }
   });
 
@@ -971,6 +1073,7 @@ const checks = [
   ['含 Siemens Xcelerator 工业配色令牌（#000028 / #00af8e / #00e6dc）', HTML.includes('#000028') && HTML.includes('#00af8e') && HTML.includes('#00e6dc')],
   ['含国密 SM3 标准向量与完整 32 位 Bulletproofs v2 IPA 内核', HTML.includes('66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0') && HTML.includes('carbonchain-hub/bulletproof/v2') && HTML.includes('bpVerify')],
   ['含 CSV 批量导入与 dpp-bundles.json 导出能力', HTML.includes('dpp-bundles.json') && HTML.includes('supplier-zk-batch-template.csv')],
+  ['含 RFC 4180 CSV 解析器、异步进度条与 <=720px 手机端折行', HTML.includes('parseCsvRfc4180') && HTML.includes('csvProgressFill') && HTML.includes('max-width: 720px')],
 ];
 let allOk = true;
 for (const [name, ok] of checks) {

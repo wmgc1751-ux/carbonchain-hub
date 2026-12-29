@@ -474,9 +474,12 @@
           };
           rd.readAsText(f, 'utf-8');
         }))).then((arr) => {
-          const valid = arr.filter(Boolean);
+          const valid = arr
+            .filter(Boolean)
+            .flatMap((x) => (Array.isArray(x) ? x : (Array.isArray(x.bundles) ? x.bundles : [x])))
+            .filter((x) => x && typeof x === 'object');
           precJson.value = JSON.stringify(valid, null, 2);
-          App.notify.ok(`已加载 ${valid.length} 份供应商 dpp-bundle.json`);
+          App.notify.ok(`已加载并展平 ${valid.length} 份供应商 dpp-bundle.json`);
         });
         e.target.value = '';
       }
@@ -1554,6 +1557,16 @@
         return raw ? `Verified Industrial Producer (CN · #${r.entId || '1'})` : 'Verified Industrial Producer';
       }
 
+      function mapEnError(raw) {
+        const msg = String(raw || '').trim();
+        if (!msg) return 'Passport record not found or verification failed.';
+        if (!/[\u4e00-\u9fff]/.test(msg)) return msg;
+        if (/不存在|404|未找到/.test(msg)) return 'Passport ID not found on the authority ledger. Please check the ID or click "Load Sample Passport".';
+        if (/网络|超时|503|不可达/.test(msg)) return 'Authority verification service is temporarily unreachable. Please retry in a moment.';
+        if (/权限|401|403/.test(msg)) return 'Access denied for this verification request.';
+        return 'Verification failed. Please verify the Passport ID format and try again.';
+      }
+
       async function runVerify(target) {
         const clean = String(target !== undefined ? target : inputId.value || '').replace(/^CCH:DPP:/i, '').trim();
         if (!clean) {
@@ -1571,7 +1584,7 @@
           verifiedAt.value = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
         } catch (e) {
           result.value = null;
-          errorMsg.value = (e && e.message) ? String(e.message) : 'Passport record not found or verification failed.';
+          errorMsg.value = mapEnError(e && e.message);
         } finally {
           loading.value = false;
         }
@@ -1661,7 +1674,7 @@
                   h('span', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Carbon Intensity Compliance Band (Zero-Knowledge Range)'),
                   h('span', {
                     class: 'dpp-en-mono',
-                    style: `font-size:14px;font-weight:700;color:${r.thresholdOk ? '#047857' : '#b91c1c'}`,
+                    style: `font-size:14px;font-weight:700;color:${r.thresholdOk ? '#00ffb9' : '#fda4af'}`,
                   }, r.thresholdOk
                     ? `COMPLIANT · Embedded SEE ≤ ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t`
                     : `NON-COMPLIANT · > ${fmtNum(r.thresholdIntensity, 3)} tCO₂e/t`),
@@ -1672,7 +1685,7 @@
                     style: r.thresholdOk ? 'width:76%' : 'width:100%',
                   }),
                 ]),
-                h('div', { style: 'display:flex;justify-content:space-between;font-size:11.5px;color:#64748b' }, [
+                h('div', { style: 'display:flex;justify-content:space-between;font-size:11.5px;color:#ccccd4' }, [
                   h('span', {}, '0.000 tCO₂e/t'),
                   h('span', {}, 'Actual factory unit consumption is cryptographically concealed'),
                   h('span', { class: 'dpp-en-mono' }, `Benchmark: ${fmtNum(r.thresholdIntensity, 3)}`),
@@ -1710,13 +1723,18 @@
                 ]),
               ]),
 
-              /* Cryptographic Verification Panel */
-              h('div', { style: 'padding:18px 20px;display:flex;flex-direction:column;gap:12px' }, [
-                h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' }, [
-                  h('div', {}, [
-                    h('div', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Cryptographic Proof Verification'),
-                    h('div', { class: 'dpp-en-mono', style: 'font-size:12px;color:#ccccd4;margin-top:3px' },
-                      `Pedersen Commitment: ${r.commitment ? String(r.commitment).slice(0, 32) + '…' : '—'}`),
+              /* Cryptographic Verification Panel (with always-visible scannable QR code) */
+              h('div', { style: 'padding:18px 20px;display:flex;flex-direction:column;gap:14px' }, [
+                h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap' }, [
+                  h('div', { style: 'display:flex;align-items:center;gap:14px;flex:1;min-width:260px' }, [
+                    renderInlineQrSvg(`${location.origin}${location.pathname}#/zk/dpp/en/${encodeURIComponent(r.dppId || inputId.value || '')}`),
+                    h('div', {}, [
+                      h('div', { class: 'dpp-en-lbl', style: 'margin:0' }, 'Cryptographic Proof & Scannable QR'),
+                      h('div', { class: 'dpp-en-mono', style: 'font-size:12px;color:#ccccd4;margin-top:4px;word-break:break-all' },
+                        `Pedersen Commitment: ${r.commitment ? String(r.commitment).slice(0, 32) + '…' : '—'}`),
+                      h('div', { style: 'font-size:11.5px;color:#ccccd4;margin-top:4px' },
+                        'Scan with any mobile camera or WeChat Mini-Program to independently verify on-chain.'),
+                    ]),
                   ]),
                   h('button', {
                     class: 'dpp-en-btn',
@@ -1725,20 +1743,20 @@
                   }, loading.value ? 'Verifying Proof…' : 'Re-Verify Bulletproofs v2 IPA (SM3)'),
                 ]),
 
-                h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;font-size:12px' }, [
-                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
-                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Bulletproofs v2 IPA (SM3)'),
-                    h('div', { style: `font-weight:700;margin-top:2px;color:${r.proofValid ? '#047857' : '#b91c1c'}` },
+                h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;font-size:12px' }, [
+                  h('div', { style: 'padding:11px 13px;background:#141436;border:1px solid #262648' }, [
+                    h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Bulletproofs v2 IPA (SM3)'),
+                    h('div', { style: `font-weight:700;margin-top:4px;color:${r.proofValid ? '#00ffb9' : '#fda4af'}` },
                       r.proofValid ? 'PASS · Mathematically Valid' : 'FAIL'),
                   ]),
-                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
-                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Consortium Ledger Anchor'),
-                    h('div', { style: `font-weight:700;margin-top:2px;color:${r.chainAnchored ? '#047857' : '#b91c1c'}` },
+                  h('div', { style: 'padding:11px 13px;background:#141436;border:1px solid #262648' }, [
+                    h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Consortium Ledger Anchor'),
+                    h('div', { style: `font-weight:700;margin-top:4px;color:${r.chainAnchored ? '#00ffb9' : '#fda4af'}` },
                       r.chainAnchored ? `PASS · Block #${ch.blockIndex ?? '—'}` : 'NOT FOUND'),
                   ]),
-                  h('div', { style: 'padding:9px 11px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0' }, [
-                    h('div', { style: 'color:#64748b;font-size:11px' }, 'Verification Latency'),
-                    h('div', { class: 'dpp-en-mono', style: 'font-weight:700;margin-top:2px;color:#0f172a' },
+                  h('div', { style: 'padding:11px 13px;background:#141436;border:1px solid #262648' }, [
+                    h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Verification Latency'),
+                    h('div', { class: 'dpp-en-mono', style: 'font-weight:700;margin-top:4px;color:#ffffff' },
                       verifyMs.value ? `${verifyMs.value} ms · ${verifiedAt.value}` : 'Ready'),
                   ]),
                 ]),

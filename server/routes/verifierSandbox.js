@@ -12,9 +12,18 @@
 
 const express = require('express');
 const { authRequired, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rate-limit');
 const sandbox = require('../services/verifierSandbox');
 
 const router = express.Router();
+
+/* V3.4 免登录核查沙箱接口限流：单 IP 60 次/分钟，防暴力枚举核查码 */
+const publicSandboxLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyFn: (req) => `vsb|${req.ip}`,
+  message: '核查沙箱访问过于频繁（单 IP 每分钟最多 60 次），请稍后再试',
+});
 
 /** 企业/管理员生成临时只读核查访问码 */
 router.post('/tokens', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'REGULATOR'), wrap(async (req, res) => {
@@ -40,7 +49,7 @@ router.post('/tokens', authRequired, requireRole('ENTERPRISE', 'ADMIN', 'REGULAT
 }));
 
 /** 核查员凭码免常规账号只读查看 5% 实质性阈值、不确定度与分源底稿 */
-router.get('/dossier/:code', wrap(async (req, res) => {
+router.get('/dossier/:code', publicSandboxLimiter, wrap(async (req, res) => {
   try {
     const r = await sandbox.getDossier(req.params.code);
     ok(res, r);
@@ -50,7 +59,7 @@ router.get('/dossier/:code', wrap(async (req, res) => {
 }));
 
 /** V3.3 Top 3：核查员免登录自持 SM2 公钥认领邀请码（防覆盖，返回独立 claimReceipt） */
-router.post('/claim/:code', wrap(async (req, res) => {
+router.post('/claim/:code', publicSandboxLimiter, wrap(async (req, res) => {
   const b = req.body || {};
   try {
     const r = await sandbox.claimToken(req.params.code, {
@@ -66,7 +75,7 @@ router.post('/claim/:code', wrap(async (req, res) => {
 }));
 
 /** V3.3 Top 3：一键导出 ISO 14064-3 CAR 核查底稿（免登录只读，支持 ?download=1） */
-router.get('/export-dossier/:code', wrap(async (req, res) => {
+router.get('/export-dossier/:code', publicSandboxLimiter, wrap(async (req, res) => {
   try {
     const r = await sandbox.exportCarDossier(req.params.code);
     const asDownload = String(req.query.download || '').toLowerCase() === '1' || String(req.query.download || '').toLowerCase() === 'true';
@@ -82,7 +91,7 @@ router.get('/export-dossier/:code', wrap(async (req, res) => {
 }));
 
 /** 核查员凭 verifierKey / claimReceipt 提交 CAR/CL/VERIFIED 发现项或复核销项关闭（严禁企业自关） */
-router.post('/findings/:code', wrap(async (req, res) => {
+router.post('/findings/:code', publicSandboxLimiter, wrap(async (req, res) => {
   const b = req.body || {};
   const verifierKey = b.verifierKey || b.claimReceipt || req.headers['x-verifier-key'] || req.headers['x-claim-receipt'] || '';
   try {

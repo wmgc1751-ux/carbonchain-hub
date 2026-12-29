@@ -460,6 +460,10 @@
         localStorage.setItem(ENT_MODE_KEY, 'research');
         return 'research';
       }
+      /* V3.4: 严格执行 ?mode > ?edition > localStorage > health 优先级 */
+      const urlEd = getUrlEdition();
+      if (urlEd === 'enterprise') return 'commercial';
+      if (urlEd === 'sandbox') return 'research';
       const saved = localStorage.getItem(ENT_MODE_KEY);
       if (saved === 'commercial' || saved === 'research') return saved;
       return editionState.value === 'enterprise' ? 'commercial' : 'research';
@@ -482,7 +486,7 @@
    *    企业角色自动切换至纯净版 7 菜单。 */
   async function syncDefaultUiModeFromHealth() {
     try {
-      const base = (App.API && App.API.BASE) ? String(App.API.BASE).replace(/\/$/, '') : '/api';
+      const base = (App.API && App.API.base) ? String(App.API.base).replace(/\/$/, '') : '/api';
       const resp = await fetch(base + '/health', { cache: 'no-store' });
       if (!resp || !resp.ok) return;
       const json = await resp.json();
@@ -491,7 +495,7 @@
       if (!urlEd && ['enterprise', 'sandbox', 'gov-park'].includes(srvEd)) {
         editionState.value = srvEd;
       }
-      if (getUrlEntMode()) return;
+      if (getUrlEntMode() || urlEd) return;
       let hasManual = false;
       try { hasManual = !!localStorage.getItem(ENT_MODE_KEY); } catch (e) { /* ignore */ }
       if (hasManual) return;
@@ -506,6 +510,7 @@
   App.routeAccess = { OPEN_ROUTES, STANDALONE_PREFIX, EXTRA_ALLOW, ROLE_HOME, ROLE_PREFIX, MENUS, MENUS_ENTERPRISE_COMMERCIAL, ROUTES, canEnter };
 
   const CRUMB = {
+    '/': ['首页', '工业数字碳足迹 Offering'],
     '/ent/overview': ['企业端', '企业总览'], '/ent/reports': ['企业端', '碳排放上报'],
     '/ent/quota': ['企业端', '碳配额账户'],
     '/ent/analytics': ['企业端', '数据分析'], '/ent/wallet': ['企业端', '链上身份'],
@@ -783,9 +788,10 @@
 
       function toggleCommercialMode() {
         const next = !isCommercial.value;
+        const cnt = MENUS_ENTERPRISE_COMMERCIAL[0].items.length;
         App.setCommercialMode(next);
         App.notify.ok(next
-          ? '已切换至「生产工作台（纯净版）」：收敛为 6 个核心干活菜单，隐藏科研演示模块'
+          ? `已切换至「生产工作台（纯净版）」：收敛为 ${cnt} 个核心干活菜单，隐藏科研演示模块`
           : '已切换至「全功能科研演示版」：已恢复完整菜单与科研演示视图');
         if (next) {
           const allowed = MENUS_ENTERPRISE_COMMERCIAL[0].items.map((x) => x.path);
@@ -811,6 +817,8 @@
         if (Router.path.startsWith('/explorer/block')) return ['公开', '区块详情'];
         if (Router.path.startsWith('/explorer/tx')) return ['公开', '交易详情'];
         if (Router.path.startsWith('/notice/')) return ['公开', '公告详情'];
+        if (Router.path.startsWith('/verifier-sandbox/')) return ['公开', '核查员只读沙箱'];
+        if (Router.path.startsWith('/bank-oracle/')) return ['公开', '银行绿色金融只读尽调'];
         if (Router.path.startsWith('/zk/dpp/')) return ['Public', 'ZK-DPP Verification'];
         return CRUMB[Router.path] || ['', Router.path];
       });
@@ -933,7 +941,7 @@
         const tok = App.Store.token;
         setSession('', null);
         if (tok) {
-          fetch(((App.API && App.API.BASE) || '/api') + '/auth/logout', {
+          fetch(((App.API && App.API.base) || '/api') + '/auth/logout', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + tok },
           }).catch(() => {});
@@ -1006,6 +1014,7 @@
         if (e.key === '/' && App.flag('shell.cmdk') && App.palette
           && !(App.ux && App.ux.isTyping(e.target))) {
           e.preventDefault();
+          e.stopPropagation();
           App.palette.openPalette();
         }
       }
@@ -1077,7 +1086,7 @@
       function onTopSearch() {
         const q = topSearch.value.trim();
         if (App.palette && App.palette.openPalette) {
-          App.palette.openPalette();
+          App.palette.openPalette(q);
           return;
         }
         if (/cbam|欧盟/i.test(q)) App.go('/ent/mrv/cbam');
@@ -1238,7 +1247,7 @@
                       class: ['hh-mode-switch', !isCommercial.value && 'is-research'],
                       title: isCommercial.value
                         ? '当前：生产工作台（纯净版）· 点击切回全功能科研演示版'
-                        : '当前：全功能科研演示版 · 点击切换至 6 菜单生产工作台（纯净版）',
+                        : `当前：全功能科研演示版 · 点击切换至 ${MENUS_ENTERPRISE_COMMERCIAL[0].items.length} 菜单生产工作台（纯净版）`,
                       'aria-label': isCommercial.value ? '切换至全功能科研演示版' : '切换至生产工作台纯净版',
                       onClick: toggleCommercialMode,
                     }, [

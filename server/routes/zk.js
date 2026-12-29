@@ -24,11 +24,19 @@
 const crypto = require('crypto');
 const express = require('express');
 const { authRequired, authOptional, requireRole, writeLog, ok, fail, wrap } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rate-limit');
 const db = require('../db');
 const ZK = require('../services/zkCarbon');
 const C = require('../crypto/curve');
 
 const router = express.Router();
+
+/** 免登录 ZK-DPP 公开核验防刷限流（60 次/分钟/IP，HP-V3.4-CHAIN） */
+const dppVerifyLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: 'ZK-DPP 公开核验请求过于频繁，请 1 分钟后再试',
+});
 
 /** 解析目标企业：企业端强制自身 */
 function resolveEnt(req, explicit) {
@@ -697,8 +705,8 @@ router.get('/dpp/list', authRequired, wrap(async (req, res) => {
   ok(res, r);
 }));
 
-/** 公开核验 ZK-DPP 护照（免登录，海关/买家随时可实时重验 ZK 范围证明与链上锚定，并附带 W3C VC 2.0 JSON-LD 凭证壳） */
-router.get('/dpp/verify/:dppId', wrap(async (req, res) => {
+/** 公开核验 ZK-DPP 护照（免登录 + 60次/分钟/IP 限流，海关/买家随时可实时重验 ZK 范围证明与链上锚定，并附带 W3C VC 2.0 JSON-LD 凭证壳） */
+router.get('/dpp/verify/:dppId', dppVerifyLimiter, wrap(async (req, res) => {
   const r = await ZK.verifyDppPassport(req.params.dppId);
   if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.dppId} 不存在`, 404);
   ok(res, { ...r, w3cVc: ZK.toW3cVerifiableCredential(r) });
@@ -762,15 +770,18 @@ function safeEqualKey(a, b) {
 }
 
 /**
- * 核查员授权解盲陷门（可审计零知识）：
- * 仅允许 VERIFIER / ADMIN / REGULATOR 登录态，或携带合法 verifierKey 的核查员调用。
+ * 核查员授权解盲陷门（可审计零知识，HP-V3.4-CHAIN）：
+ * 严禁 ADMIN 越权旁路！仅允许 VERIFIER / REGULATOR 登录态，
+ * 或同时提供有效 sandboxCode 与 verifierKey / claimReceipt 的已认领核查员调用。
  * ⚠ 严禁将 auditorPrivKey 或解盲出的 blindActual 写入任何日志！
  */
 router.post('/dpp/decrypt-trapdoor', authOptional, wrap(async (req, res) => {
   const body = req.body || {};
   const role = req.user && req.user.role ? String(req.user.role).toUpperCase() : '';
-  const isPrivilegedRole = ['VERIFIER', 'ADMIN', 'REGULATOR'].includes(role);
-  const verifierKey = String(body.verifierKey || req.headers['x-verifier-key'] || '').trim();
+  const isPrivilegedRole = ['VERIFIER', 'REGULATOR'].includes(role);
+  const verifierKey = String(
+    body.verifierKey || body.claimReceipt || req.headers['x-verifier-key'] || req.headers['x-claim-receipt'] || ''
+  ).trim();
   const sandboxCode = String(body.sandboxCode || req.headers['x-sandbox-code'] || '').trim();
 
   let authorized = isPrivilegedRole;
@@ -795,7 +806,7 @@ router.post('/dpp/decrypt-trapdoor', authOptional, wrap(async (req, res) => {
     }
   }
   if (!authorized) {
-    return fail(res, '仅授权核查员/管理员，或同时提供有效 sandboxCode 与 verifierKey 的外部核查机构可调用解盲陷门', 403);
+    return fail(res, '仅授权核查员（VERIFIER/REGULATOR）或已认领沙箱核查员（需同时提供有效 sandboxCode 与 verifierKey/claimReceipt）可调用解盲陷门', 403);
   }
 
   let targetProof = body.dppProof || null;

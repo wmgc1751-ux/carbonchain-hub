@@ -1411,6 +1411,7 @@
       const err = ref('');
       const findingForm = Vue.reactive({ type: 'CAR', severity: 'MAJOR', title: '', detail: '' });
       const remForm = Vue.reactive({ findingId: '', resolutionNote: '', evidenceSha256: '' });
+      const remModal = ref(false);
       const actBusy = ref(false);
 
       /* Audit Trapdoor 解盲复核 */
@@ -1420,50 +1421,87 @@
       const trapErr = ref('');
       const trapBusy = ref(false);
 
-      /* Top 3: 核查员独立认领（浏览器本地生成高熵密钥对，私钥仅本地下载不上传） */
+      /* Top 3 + V3.4: 核查员独立认领（浏览器本地真 SM2 椭圆曲线标量乘 P = d·G，私钥强制本地下载不上传） */
       const claimForm = Vue.reactive({ verifierName: '', iso14065No: '' });
       const claimKeyPair = ref(null);
+      const claimKeyDownloaded = ref(false);
       const claimRes = ref(null);
       const claimBusy = ref(false);
       const claimErr = ref('');
 
+      function sm2PubFromPrivHex(privHex) {
+        const P = 0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFFn;
+        const A = 0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFCn;
+        const N = 0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123n;
+        const GX = 0x32C4AE2C1F1981195F9904466A39C9948FE30BBFF2660BE1715A4589334C74C7n;
+        const GY = 0xBC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0n;
+        const mod = (a) => ((a % P) + P) % P;
+        const modInv = (a) => {
+          let t = 0n, newT = 1n, r = P, newR = mod(a);
+          while (newR !== 0n) {
+            const q = r / newR;
+            [t, newT] = [newT, t - q * newT];
+            [r, newR] = [newR, r - q * newR];
+          }
+          return mod(t);
+        };
+        const add = (p1, p2) => {
+          if (!p1) return p2;
+          if (!p2) return p1;
+          const [x1, y1] = p1, [x2, y2] = p2;
+          if (x1 === x2 && y1 !== y2) return null;
+          let lam;
+          if (x1 === x2 && y1 === y2) lam = mod((3n * x1 * x1 + A) * modInv(2n * y1));
+          else lam = mod((y2 - y1) * modInv(x2 - x1));
+          const x3 = mod(lam * lam - x1 - x2);
+          const y3 = mod(lam * (x1 - x3) - y1);
+          return [x3, y3];
+        };
+        let d = BigInt('0x' + privHex) % (N - 1n);
+        if (d < 1n) d = 1n;
+        let R = null, Q = [GX, GY];
+        while (d > 0n) {
+          if (d & 1n) R = add(R, Q);
+          Q = add(Q, Q);
+          d >>= 1n;
+        }
+        return '04' + R[0].toString(16).padStart(64, '0') + R[1].toString(16).padStart(64, '0');
+      }
+
       function genLocalKeyPair() {
         const privBytes = new Uint8Array(32);
-        const pubBytes = new Uint8Array(32);
         if (window.crypto && window.crypto.getRandomValues) {
           window.crypto.getRandomValues(privBytes);
-          window.crypto.getRandomValues(pubBytes);
         } else {
-          for (let i = 0; i < 32; i++) {
-            privBytes[i] = Math.floor(Math.random() * 256);
-            pubBytes[i] = Math.floor(Math.random() * 256);
-          }
+          for (let i = 0; i < 32; i++) privBytes[i] = Math.floor(Math.random() * 256);
         }
-        const toHex = (arr) => Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
-        const privateKey = toHex(privBytes);
-        const publicKey = '04' + toHex(pubBytes) + toHex(privBytes.map((b, i) => (b ^ pubBytes[i]) & 0xff));
-        claimKeyPair.value = { privateKey, publicKey, createdAt: new Date().toISOString() };
-        App.notify.ok('已在浏览器本地生成高熵密钥对，请务必下载私钥离线保管（绝不上传）');
+        const privateKey = Array.from(privBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const publicKey = sm2PubFromPrivHex(privateKey);
+        claimKeyPair.value = { privateKey, publicKey, curve: 'SM2', createdAt: new Date().toISOString() };
+        claimKeyDownloaded.value = false;
+        App.notify.ok('已在浏览器本地生成标准 SM2 椭圆曲线密钥对（P = d·G），请先下载私钥离线保管');
       }
 
       function downloadClaimPrivKey() {
         if (!claimKeyPair.value) return;
         const blob = new Blob([JSON.stringify({
           code: codeInput.value,
+          curve: 'SM2 (GB/T 32918.5)',
           verifierName: claimForm.verifierName,
           iso14065No: claimForm.iso14065No,
           privateKey: claimKeyPair.value.privateKey,
           publicKey: claimKeyPair.value.publicKey,
-          warning: '核查员本地私钥，平台绝不保存，请离线妥善保管。',
+          warning: '核查员本地 SM2 私钥，平台绝不保存，请离线妥善保管。',
         }, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `verifier-privkey-${codeInput.value || 'sandbox'}.json`;
+        a.download = `verifier-sm2-privkey-${codeInput.value || 'sandbox'}.json`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        claimKeyDownloaded.value = true;
       }
 
       async function submitVerifierClaim() {
@@ -1474,6 +1512,11 @@
           return;
         }
         if (!claimKeyPair.value) genLocalKeyPair();
+        if (!claimKeyDownloaded.value) {
+          downloadClaimPrivKey();
+          const okGo = await App.confirm('已为您强制触发本地 SM2 私钥文件下载（平台绝不保存私钥）。\n\n请确认私钥文件已妥善留存本地，再继续提交公钥完成独立认领？');
+          if (!okGo) return;
+        }
         claimBusy.value = true;
         try {
           const r = await App.API.request('POST', '/verifier-sandbox/claim/' + encodeURIComponent(codeInput.value.trim()), {
@@ -1483,7 +1526,7 @@
           }, { noAuth: true });
           claimRes.value = r;
           if (r && r.verifierKey) verifierKey.value = r.verifierKey;
-          App.notify.ok('核查员独立认领成功，公钥已绑定至本核查沙箱');
+          App.notify.ok('核查员独立认领成功，合法 SM2 公钥已绑定至本核查沙箱');
           await loadDossier();
         } catch (e) {
           claimErr.value = (e && e.message) || '核查员独立认领失败';
@@ -1495,7 +1538,7 @@
       function exportCarDossier() {
         const c = String(codeInput.value || '').trim();
         if (!c) { App.notify.err('请先输入核查访问码'); return; }
-        const base = (App.API && App.API.BASE) ? String(App.API.BASE).replace(/\/$/, '') : '/api';
+        const base = (App.API && App.API.base) ? String(App.API.base).replace(/\/$/, '') : '/api';
         window.open(`${base}/verifier-sandbox/export-dossier/${encodeURIComponent(c)}?download=1`, '_blank', 'noopener');
       }
 
@@ -1555,16 +1598,26 @@
         finally { actBusy.value = false; }
       }
 
-      async function submitRemediation(findingId) {
+      function openRemediationModal(findingId) {
         if (!App.Store.user) { App.notify.err('提交整改证据需要企业账号登录态'); return; }
+        remForm.findingId = String(findingId || '');
+        remForm.resolutionNote = '';
+        remForm.evidenceSha256 = '';
+        remModal.value = true;
+      }
+
+      async function submitRemediation() {
+        if (!App.Store.user) { App.notify.err('提交整改证据需要企业账号登录态'); return; }
+        if (!remForm.resolutionNote.trim()) { App.notify.err('请填写整改说明'); return; }
         actBusy.value = true;
         try {
           await App.API.post('/verifier-sandbox/remediate/' + encodeURIComponent(codeInput.value), {
-            findingId,
-            resolutionNote: remForm.resolutionNote || '已核对原始台账并补充佐证凭证',
-            evidenceSha256: remForm.evidenceSha256 || undefined,
+            findingId: remForm.findingId,
+            resolutionNote: remForm.resolutionNote.trim(),
+            evidenceSha256: remForm.evidenceSha256.trim() || undefined,
           });
           App.notify.ok('整改证据已提交，状态变更为待核查员复核销项');
+          remModal.value = false;
           remForm.resolutionNote = ''; remForm.evidenceSha256 = '';
           await loadDossier();
         } catch (e) { App.notify.err(e.message || '提交整改失败'); }
@@ -1709,7 +1762,7 @@
                       : h('div', { class: 'flex gap-6 wrap' }, [
                         h('button', { class: 'btn xs primary', disabled: actBusy.value, onClick: () => closeFinding(row.findingNo || row.id) }, '核查员销项'),
                         App.Store.user && App.Store.user.role === 'ENTERPRISE'
-                          ? h('button', { class: 'btn xs', disabled: actBusy.value, onClick: () => submitRemediation(row.findingNo || row.id) }, '企业提交整改')
+                          ? h('button', { class: 'btn xs', disabled: actBusy.value, onClick: () => openRemediationModal(row.findingNo || row.id) }, '企业提交整改')
                           : null,
                       ]),
                   }),
@@ -1771,6 +1824,40 @@
                   h('b', { style: 'color:#00ffb9' }, `✓ 解盲复核通过：还原实际隐含碳强度 = ${trapResult.value.actualIntensity} tCO₂e/t · 承诺一致性校验 ${trapResult.value.commitmentMatches !== false ? 'PASS' : 'FAIL'}`),
                 ]) : null,
               ]),
+            }),
+
+            /* V3.4 企业 CAR 整改证据提交弹窗 */
+            h('x-modal', {
+              modelValue: remModal.value,
+              title: `提交 CAR 整改证据 · ${remForm.findingId}`,
+              width: '540px',
+              'onUpdate:modelValue': (v) => { remModal.value = v; },
+            }, {
+              default: () => h('div', { class: 'col gap-12' }, [
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '整改说明（resolutionNote）*'),
+                  h('textarea', {
+                    class: 'input',
+                    style: 'width:100%;height:92px',
+                    placeholder: '请说明针对该 CAR/CL 的数据核对、凭证补录与修正动作',
+                    value: remForm.resolutionNote,
+                    onInput: (e) => { remForm.resolutionNote = e.target.value; },
+                  }),
+                ]),
+                h('div', {}, [
+                  h('label', { class: 'tiny dim', style: 'display:block;margin-bottom:4px' }, '整改佐证原件 SHA-256 哈希（evidenceSha256 · 选填）'),
+                  h('input', {
+                    class: 'input mono',
+                    placeholder: '64 位十六进制原件指纹（与 FILE_ANCHOR 对应）',
+                    value: remForm.evidenceSha256,
+                    onInput: (e) => { remForm.evidenceSha256 = e.target.value; },
+                  }),
+                ]),
+              ]),
+              footer: () => [
+                h('button', { class: 'btn sm', onClick: () => { remModal.value = false; } }, '取消'),
+                h('button', { class: 'btn sm primary', disabled: actBusy.value, onClick: submitRemediation }, actBusy.value ? '提交中…' : '提交整改并等待核查员销项'),
+              ],
             }),
           ]),
         });

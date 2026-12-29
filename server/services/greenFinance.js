@@ -225,7 +225,11 @@ async function evaluateEnterpriseOracle(entId, opts = {}) {
     ledgerAnchored = !!(batch && batch.chain_tx_id && Number(batch.chain_block_index) > 0);
   } catch (e) {
     if (e.status === 404) throw e;
-    dataSource = 'offline-fallback';
+    /* V3.4 诚实红线：银行尽调或数据库查询异常时，直接返回 503 服务不可用，
+     * 严禁静默降级返回伪 L5 / BB 评级误导金融机构风控决策。 */
+    const err503 = new Error('碳数据风控数据库暂时不可用，无法生成有效置信评级，请稍后重试');
+    err503.status = 503;
+    throw err503;
   }
 
   const rating = computeOracleRating({
