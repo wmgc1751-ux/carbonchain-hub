@@ -1204,6 +1204,85 @@ async function main() {
         if (origExtUrl === undefined) delete process.env.EXTERNAL_WITNESS_TSA_URL; else process.env.EXTERNAL_WITNESS_TSA_URL = origExtUrl;
       }
     }
+
+    /* L7⑪ 边缘签名数采防篡改与 Factor Pack SM3 完整性闭环（HP-V3.7-CHAIN） */
+    {
+      const edgeAtt = require('../server/blockchain/edge-attestation');
+      const devKey = edgeAtt.generateEdgeDeviceKeyPair();
+      const nowMs = Date.now();
+      const payload = {
+        deviceId: 'GW-CEMS-STEEL-01',
+        entId: 101,
+        period: '2026-12',
+        timestamp: new Date(nowMs - 15000).toISOString(),
+        protocol: 'HJ212',
+        metrics: { co2FlowKgPerH: 4820.5, stackTempC: 142.3, o2Pct: 6.4 },
+      };
+      // 使用 64-hex 私钥签名，验证 PEM 与未压缩点公钥双态均可通过
+      const signed = edgeAtt.signEdgePayload(payload, devKey.privateKeyHex);
+      const vrOkPem = edgeAtt.verifyEdgePayloadSignature({
+        payload, signature: signed.signature, publicKey: devKey.publicKey, nowMs,
+      });
+      const vrOkHex = edgeAtt.verifyEdgePayloadSignature({
+        payload, signature: signed.signature, publicKey: devKey.publicKeyHex, nowMs,
+      });
+      // 篡改单个指标数值 → 必须 100% 拒收
+      const tamperedPayload = { ...payload, metrics: { ...payload.metrics, co2FlowKgPerH: 4819.5 } };
+      const vrTampered = edgeAtt.verifyEdgePayloadSignature({
+        payload: tamperedPayload, signature: signed.signature, publicKey: devKey.publicKey, nowMs,
+      });
+      // 超时重放（>300s）→ 必须 100% 拒收
+      const stalePayload = { ...payload, timestamp: new Date(nowMs - 600000).toISOString() };
+      const staleSigned = edgeAtt.signEdgePayload(stalePayload, devKey.privateKey);
+      const vrReplay = edgeAtt.verifyEdgePayloadSignature({
+        payload: stalePayload, signature: staleSigned.signature, publicKey: devKey.publicKey, nowMs, maxSkewSec: 300,
+      });
+      // 伪造签名 → 必须 100% 拒收
+      const fakeSig = signed.signature.slice(0, -2) + (signed.signature.endsWith('aa') ? 'bb' : 'aa');
+      const vrFakeSig = edgeAtt.verifyEdgePayloadSignature({
+        payload, signature: fakeSig, publicKey: devKey.publicKey, nowMs,
+      });
+
+      // Factor Pack SM3 完整性：乱序输入哈希一致 + 篡改因子值 100% 必败
+      const packA = {
+        packId: 'CN-GRID-MEE-2025-47',
+        version: 'v2026.2',
+        sourceDoc: '生态环境部公告 2025年第47号',
+        effectiveFrom: '2026-01-01',
+        factors: [
+          { code: 'POWER_GRID', value: 0.5306, unit: 'tCO2/MWh' },
+          { code: 'COAL_RAW', value: 1.9003, unit: 'tCO2/t' },
+        ],
+      };
+      const packB = { ...packA, factors: [...packA.factors].reverse() };
+      const hashA = edgeAtt.computeFactorPackHash(packA);
+      const hashB = edgeAtt.computeFactorPackHash(packB);
+      const fpOk = edgeAtt.verifyFactorPackIntegrity(packB, hashA);
+      const packTampered = {
+        ...packA,
+        factors: [
+          { code: 'POWER_GRID', value: 0.5000, unit: 'tCO2/MWh' },
+          { code: 'COAL_RAW', value: 1.9003, unit: 'tCO2/t' },
+        ],
+      };
+      const fpBad = edgeAtt.verifyFactorPackIntegrity(packTampered, hashA);
+
+      const l711Pass = vrOkPem.verified === true
+        && vrOkHex.verified === true
+        && /^[0-9a-f]{64}$/.test(vrOkPem.payloadHash)
+        && /^[0-9a-f]{64}$/.test(vrOkPem.attestationHash)
+        && vrTampered.verified === false
+        && vrReplay.verified === false && String(vrReplay.reason || '').includes('防重放')
+        && vrFakeSig.verified === false
+        && /^[0-9a-f]{64}$/.test(hashA)
+        && hashA === hashB
+        && fpOk.ok === true
+        && fpBad.ok === false;
+
+      push('⭐ L7⑪ 边缘 SM2 签名数采防篡改/防重放 + Factor Pack SM3 完整性闭环',
+        l711Pass,
+        `edgeAtt=${vrOkPem.attestationHash ? vrOkPem.attestationHash.slice(0, 12) + '…' : 'N/A'}, factorPack=${hashA.slice(0, 12)}…`);
+    }
   }
 
   /* ================= 汇总 ================= */

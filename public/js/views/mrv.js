@@ -157,6 +157,86 @@
       const docBatchBusy = ref(false);
       const docBatchRes = ref(null);
       const docBatchCommitted = ref(false);
+      /* V3.7 模块 A：可插拔因子包管理（Factor Packs） */
+      const fpOpen = ref(false);
+      const fpList = ref([]);
+      const fpLoading = ref(false);
+      const fpImportOpen = ref(false);
+      const fpImportText = ref('');
+      const fpImportName = ref('企业自定义因子包-2026');
+      const fpImportSource = ref('CLCD / 企业实测化验');
+      const fpImportBusy = ref(false);
+      const fpImportRes = ref(null);
+      const fpImportErr = ref('');
+      const fpRowErrors = ref([]);
+      const fpActivating = ref('');
+
+      async function loadFactorPacks() {
+        fpLoading.value = true;
+        try {
+          const r = await App.API.get('/factor-packs');
+          fpList.value = Array.isArray(r) ? r : ((r && (r.items || r.packs || r.rows)) || []);
+        } catch (e) { fpList.value = []; }
+        finally { fpLoading.value = false; }
+      }
+
+      function onFpFileUpload(e) {
+        const file = e && e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        const rd = new FileReader();
+        rd.onload = () => { fpImportText.value = String(rd.result || ''); };
+        rd.readAsText(file, 'utf-8');
+        e.target.value = '';
+      }
+
+      async function submitFactorPackImport() {
+        fpImportErr.value = ''; fpImportRes.value = null; fpRowErrors.value = [];
+        const raw = fpImportText.value.trim();
+        if (!raw) { fpImportErr.value = '请粘贴或上传 CLCD/CPCD/Ecoinvent 格式的 JSON 或 CSV 因子内容'; return; }
+        fpImportBusy.value = true;
+        try {
+          let payload = { name: fpImportName.value.trim() || '自定义因子包', sourceRef: fpImportSource.value.trim() || '企业自定义导入' };
+          if (raw.startsWith('{') || raw.startsWith('[')) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) payload.factors = parsed;
+            else payload = Object.assign(payload, parsed);
+          } else {
+            payload.csvText = raw;
+            payload.format = 'csv';
+          }
+          const r = await App.API.post('/factor-packs/import', payload);
+          fpImportRes.value = r;
+          if (r && Array.isArray(r.rowErrors)) fpRowErrors.value = r.rowErrors;
+          App.notify.ok(`自定义因子包已导入（SM3 指纹：${String((r && r.factorPackHash) || '').slice(0, 16)}…）`);
+          await loadFactorPacks();
+        } catch (e) {
+          fpImportErr.value = (e && e.message) || '导入自定义因子包失败';
+          if (e && e.data && Array.isArray(e.data.rowErrors)) fpRowErrors.value = e.data.rowErrors;
+        } finally { fpImportBusy.value = false; }
+      }
+
+      async function activateFactorPack(packId) {
+        if (!packId) return;
+        fpActivating.value = packId;
+        try {
+          await App.API.post('/factor-packs/' + encodeURIComponent(packId) + '/activate', {});
+          App.notify.ok(`已将因子包 ${packId} 设为新批次默认（历史已核查批次保持原版本冻结）`);
+          await loadFactorPacks();
+        } catch (e) { App.notify.err(e.message || '激活因子包失败'); }
+        finally { fpActivating.value = ''; }
+      }
+
+      /* V3.7 模块 B：边缘签名数采接入（Webhook / MQTT / OPC-UA） */
+      const edgeLogs = ref([]);
+      const edgeLoading = ref(false);
+      async function loadEdgeLogs() {
+        edgeLoading.value = true;
+        try {
+          const r = await App.API.get('/edge/ingest-logs', { limit: 20 });
+          edgeLogs.value = Array.isArray(r) ? r : ((r && (r.items || r.logs || r.rows)) || []);
+        } catch (e) { edgeLogs.value = []; }
+        finally { edgeLoading.value = false; }
+      }
       const docSamples = ref([]);
       const docParsed = ref(null);
       const docCommitRes = ref(null);
@@ -410,6 +490,8 @@
         await load();
         if (canParseDoc.value) {
           ocrStatus.value = await App.API.get('/mrv/ingest-doc/ocr-status').catch(() => ({ ocrAvailable: false, mode: 'unconfigured' }));
+          loadFactorPacks();
+          loadEdgeLogs();
         }
       });
       watch(() => picker.entId.value, load);
@@ -868,7 +950,131 @@
             ]),
           }) : null;
 
-          return h('div', {}, [kpis, docIngestCard, srcTable, formCard, detailTable]);
+          /* V3.7 模块 A：可插拔因子包管理（Factor Packs，内嵌于工作台，不新增侧边栏菜单） */
+          const BUILTIN_PACK_FALLBACK = [
+            { packId: 'v2026.1-MEE2024', name: 'MEE 2024 0.5703 [历史批次冻结]', version: 'v2026.1', sourceRef: '环办气候函〔2023〕43号', factorCount: 14, factorPackHash: 'builtin-frozen-05703', isActive: false, builtin: true },
+            { packId: 'v2026.2-MEE47', name: 'MEE 2025-47 0.5306 [当前新批次生效]', version: 'v2026.2-MEE47', sourceRef: '生态环境部 2025 年第 47 号公告', factorCount: 14, factorPackHash: 'builtin-active-05306', isActive: true, builtin: true },
+            { packId: 'eu-cbam-default-2026', name: 'EU CBAM 默认值因子包', version: 'EU-2023/1773', sourceRef: 'Regulation (EU) 2023/1773 / JRC', factorCount: 12, factorPackHash: 'builtin-cbam-jrc', isActive: false, builtin: true },
+          ];
+          const displayPacks = fpList.value.length ? fpList.value : BUILTIN_PACK_FALLBACK;
+          const factorPacksCard = canParseDoc.value ? h('x-card', {
+            title: '可插拔因子包管理（Factor Packs · 存量冻结 / 增量生效）',
+            sub: '内置 MEE 2024 (0.5703 历史冻结)、MEE 2025-47 (0.5306 新批次生效) 与 EU CBAM 默认值，支持导入 CLCD/CPCD/Ecoinvent 自定义因子包',
+            class: 'mt-16',
+          }, {
+            actions: () => [
+              h('button', { class: 'btn sm', onClick: loadFactorPacks, disabled: fpLoading.value }, fpLoading.value ? '刷新中…' : '刷新因子包'),
+              canCommitDoc.value ? h('button', { class: 'btn sm primary', onClick: () => { fpImportOpen.value = !fpImportOpen.value; } },
+                fpImportOpen.value ? '收起导入面板' : '导入自定义因子包 (JSON/CSV)') : null,
+            ],
+            default: () => h('div', { class: 'card-body col gap-12' }, [
+              fpImportOpen.value ? h('div', { style: 'padding:14px;background:#141436;border:1px solid #262648;display:flex;flex-direction:column;gap:10px' }, [
+                h('div', { class: 'mrv-form', style: 'margin-bottom:0' }, [
+                  h('div', {}, [h('label', {}, '因子包名称'), h('input', { value: fpImportName.value, onInput: (e) => { fpImportName.value = e.target.value; } })]),
+                  h('div', {}, [h('label', {}, '出处文件号 / 数据库来源'), h('input', { value: fpImportSource.value, onInput: (e) => { fpImportSource.value = e.target.value; } })]),
+                  h('div', { style: 'display:flex;align-items:flex-end' }, [
+                    h('label', { class: 'btn sm', style: 'cursor:pointer;margin:0' }, [
+                      '上传 JSON / CSV 文件',
+                      h('input', { type: 'file', accept: '.json,.csv,.txt', style: 'display:none', onChange: onFpFileUpload }),
+                    ]),
+                  ]),
+                ]),
+                h('textarea', {
+                  class: 'input mono',
+                  style: 'width:100%;height:96px;font-size:11.5px',
+                  placeholder: '粘贴 JSON（如 [{"code":"POWER","ef":0.5306,"unit":"tCO2/MWh"}]）或 CSV（code,name,ef,unit）',
+                  value: fpImportText.value,
+                  onInput: (e) => { fpImportText.value = e.target.value; },
+                }),
+                h('div', { class: 'flex gap-8 wrap', style: 'align-items:center' }, [
+                  h('button', { class: 'btn sm primary', disabled: fpImportBusy.value, onClick: submitFactorPackImport },
+                    fpImportBusy.value ? '校验并计算 SM3 指纹…' : '提交导入并计算 SM3 完整性哈希'),
+                  h('span', { class: 'tiny dim' }, 'POST /api/factor-packs/import · 自动校验字段合法性与 SM3 摘要'),
+                ]),
+                fpImportErr.value ? h('div', { class: 'mrv-bad' }, fpImportErr.value) : null,
+                fpImportRes.value ? h('div', { class: 'mrv-ok' }, `✓ 导入成功：packId=${fpImportRes.value.packId || '—'} · SM3 指纹=${String(fpImportRes.value.factorPackHash || '—').slice(0, 24)}…`) : null,
+                fpRowErrors.value.length ? h('div', { class: 'mrv-bad' }, `校验报错（${fpRowErrors.value.length} 项）：` + fpRowErrors.value.map((x) => `第${x.row || '?'}行 ${x.reason || x.message}`).join('；')) : null,
+              ]) : null,
+
+              h('x-table', {
+                columns: [
+                  { key: 'name', title: '因子包名称' },
+                  { key: 'version', title: '版本', width: '125px' },
+                  { key: 'sourceRef', title: '出处文件号' },
+                  { key: 'factorCount', title: '因子数', align: 'right', width: '76px' },
+                  { key: 'hash', title: 'SM3 完整性哈希', width: '150px' },
+                  { key: 'ops', title: '状态 / 操作', width: '140px' },
+                ],
+                rows: displayPacks,
+                rowKey: (r, idx) => String(r.packId || r.id || idx),
+              }, {
+                'col-version': ({ row }) => h('span', { class: 'mono tiny' }, row.version || row.packId || '—'),
+                'col-factorCount': ({ row }) => h('span', { class: 'mono' }, String(row.factorCount ?? (Array.isArray(row.factors) ? row.factors.length : '—'))),
+                'col-hash': ({ row }) => h('span', { class: 'mono tiny dim' }, row.factorPackHash ? String(row.factorPackHash).slice(0, 16) : '—'),
+                'col-ops': ({ row }) => row.isActive
+                  ? h('span', { class: 'hh-badge hh-badge--ok' }, '当前新批次默认')
+                  : (canCommitDoc.value
+                    ? h('button', {
+                      class: 'btn xs primary',
+                      disabled: fpActivating.value === (row.packId || row.id),
+                      onClick: () => activateFactorPack(row.packId || row.id),
+                    }, fpActivating.value === (row.packId || row.id) ? '切换中…' : '设为新批次默认')
+                    : h('span', { class: 'tiny dim' }, '已归档/备选')),
+              }),
+            ]),
+          }) : null;
+
+          /* V3.7 模块 B：边缘签名数采接入（Webhook / MQTT / OPC-UA） */
+          const edgeIngestCard = canParseDoc.value ? h('x-card', {
+            title: '边缘签名数采接入（Webhook / MQTT / OPC-UA）',
+            sub: '支持工业网关与 SCADA/PLC 通过国密 SM2 签名 + ±300s 时间窗防重放直推实测指标至平台',
+            class: 'mt-16',
+          }, {
+            actions: () => [
+              h('button', { class: 'btn sm', onClick: loadEdgeLogs, disabled: edgeLoading.value }, edgeLoading.value ? '刷新中…' : '刷新推送记录'),
+            ],
+            default: () => h('div', { class: 'card-body col gap-12' }, [
+              h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;background:#141436;border:1px solid #262648;padding:12px 14px;font-size:12px' }, [
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, '标准边缘接入端点（支持 Webhook / MQTT 桥 / OPC-UA）'),
+                  h('div', { class: 'mono', style: 'color:#00ffb9;margin-top:4px;cursor:pointer', onClick: () => App.copyText('POST /api/edge/webhook/ingest') }, 'POST /api/edge/webhook/ingest'),
+                ]),
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, '安全防伪与防重放机制'),
+                  h('div', { style: 'color:#ffffff;margin-top:4px' }, '国密 SM2 报文签名验签 + ±300s 时间窗 + Nonce 防重放'),
+                ]),
+                h('div', {}, [
+                  h('div', { class: 'tiny dim' }, '一键联调模拟网关命令'),
+                  h('div', { class: 'mono', style: 'color:#00cccc;margin-top:4px;cursor:pointer', onClick: () => App.copyText('node tools/edge-gateway-sim.mjs') }, 'node tools/edge-gateway-sim.mjs'),
+                ]),
+              ]),
+              h('x-table', {
+                columns: [
+                  { key: 'deviceId', title: '设备 ID', width: '150px' },
+                  { key: 'protocol', title: '协议', width: '96px' },
+                  { key: 'metricCount', title: '指标数', align: 'right', width: '76px' },
+                  { key: 'sigValid', title: 'SM2 验签', width: '110px' },
+                  { key: 'digest', title: '存证摘要' },
+                  { key: 'receivedAt', title: '推送时间', width: '155px' },
+                ],
+                rows: edgeLogs.value,
+                rowKey: (r, idx) => String(r.id || r.ingestId || idx),
+                empty: '暂无边缘设备推送记录（可运行 node tools/edge-gateway-sim.mjs 发起一键模拟推送）',
+              }, {
+                'col-deviceId': ({ row }) => h('span', { class: 'mono tiny' }, row.deviceId || '—'),
+                'col-protocol': ({ row }) => h('span', { class: 'tag plain t-chain' }, row.protocol || 'WEBHOOK'),
+                'col-metricCount': ({ row }) => h('span', { class: 'mono' }, String(row.metricCount ?? (Array.isArray(row.metrics) ? row.metrics.length : 1))),
+                'col-sigValid': ({ row }) => {
+                  const ok = row.sigValid !== false && row.signatureValid !== false && row.verified !== false;
+                  return h('span', { class: ['hh-badge', ok ? 'hh-badge--ok' : 'hh-badge--tamper'] }, ok ? 'SM2 验签 PASS' : '验签失败');
+                },
+                'col-digest': ({ row }) => h('span', { class: 'mono tiny dim' }, String(row.payloadDigest || row.digest || row.txId || '—').slice(0, 22) + (row.payloadDigest || row.digest || row.txId ? '…' : '')),
+                'col-receivedAt': ({ row }) => h('span', { class: 'tiny dim mono' }, String(row.receivedAt || row.createdAt || '—').slice(0, 19)),
+              }),
+            ]),
+          }) : null;
+
+          return h('div', {}, [kpis, docIngestCard, srcTable, formCard, detailTable, factorPacksCard, edgeIngestCard]);
         },
       });
     },

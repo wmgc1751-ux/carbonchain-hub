@@ -1,0 +1,31 @@
+# =====================================================================
+#  碳链通 CarbonChain Hub —— 工厂边缘签名数采 Sidecar 模板（V3.7）
+#  用途：零侵入并联工厂现有电表集抄 / MES / MQTT / OPC-UA 网关，
+#       在边缘侧完成国密 SM2 签名后推送至 /api/edge/webhook/ingest，
+#       从源头阻断 Garbage-In 与中间人篡改。
+#  启动示例：
+#    HUB_EDGE_URL=http://127.0.0.1:8300/api/edge/webhook/ingest \
+#    docker compose -f docker-compose.edge-sidecar.yml up -d
+# =====================================================================
+services:
+  cch-edge-sidecar:
+    image: node:22-alpine
+    container_name: cch-edge-sidecar
+    restart: unless-stopped
+    read_only: true
+    user: "node"
+    security_opt:
+      - no-new-privileges:true
+    working_dir: /app
+    volumes:
+      - ./tools/edge-gateway-sim.mjs:/app/edge-gateway-sim.mjs:ro
+      - ./server/blockchain/edge-attestation.js:/app/server/blockchain/edge-attestation.js:ro
+      - ./server/crypto:/app/server/crypto:ro
+      - ./node_modules:/app/node_modules:ro
+    environment:
+      HUB_EDGE_URL: ${HUB_EDGE_URL:-http://host.docker.internal:8300/api/edge/webhook/ingest}
+      EDGE_DEVICE_ID: ${EDGE_DEVICE_ID:-EDGE-METER-01}
+      EDGE_PROTOCOL: ${EDGE_PROTOCOL:-mqtt-bridge}
+      EDGE_ENT_ID: ${EDGE_ENT_ID:-1}
+      EDGE_INTERVAL_MS: ${EDGE_INTERVAL_MS:-60000}
+    command: ["node", "/app/edge-gateway-sim.mjs", "--loop"]

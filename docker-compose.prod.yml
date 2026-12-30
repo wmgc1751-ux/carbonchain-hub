@@ -112,6 +112,7 @@ services:
       TLCP_GATEWAY_ENABLED: ${TLCP_GATEWAY_ENABLED:-false}
       OCR_API_ENDPOINT: ${OCR_API_ENDPOINT:-}
       OCR_API_KEY: ${OCR_API_KEY:-}
+      EDGE_INGEST_REPLAY_WINDOW_SEC: ${EDGE_INGEST_REPLAY_WINDOW_SEC:-300}
       CEMS_INTERVAL_MS: ${CEMS_INTERVAL_MS:-86400000}
     volumes:
       - keystore-data:/app/server/blockchain/.keys

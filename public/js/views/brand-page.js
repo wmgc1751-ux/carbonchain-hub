@@ -780,6 +780,48 @@
                   ]))),
                 ]),
 
+                /* ── V3.7 核查机构生态合作 & 2.8 万 CBAM 极速 PoC 10 日交付 SLA ── */
+                h('section', { class: 'xcel-sec', id: 'sec-eco-sla' }, [
+                  h('h2', { class: 'xcel-sec-title' }, '核查机构生态合作 & 2.8 万 CBAM 极速 PoC 交付模式'),
+                  h('div', { class: 'xcel-value-grid' }, [
+                    /* 左侧：CNAS 第三方核查机构渠道共生 */
+                    h('div', { style: 'background:#23233c;border:1px solid hsla(0,0%,100%,.16);border-top:3px solid #00cccc;padding:24px;display:flex;flex-direction:column;justify-content:space-between;gap:14px' }, [
+                      h('div', {}, [
+                        h('div', { style: 'font-family:var(--mono);font-size:12px;color:#00ffb9;letter-spacing:.06em;margin-bottom:6px' }, 'CNAS / ISO 14065 ECOSYSTEM CO-OPERATION'),
+                        h('h3', { style: 'margin:0 0 12px;font-size:21px;line-height:30px;color:#ffffff' }, 'CNAS 第三方核查机构渠道共生'),
+                        h('ul', { style: 'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:10px;font-size:14.5px;line-height:23px;color:rgba(255,255,255,.84)' }, [
+                          h('li', {}, '免登录 VSB- 只读核查沙盒永久免费开放：持牌核查员无需注册账号，凭 7 天访问码直接审阅 5% 实质性阈值、分源底稿与不确定度快照。'),
+                          h('li', {}, '严格 ISO 14065 独立性防火墙：零商业返佣导流、核查员浏览器本地自生 SM2 密钥对独立认领（私钥永不上传），CAR 发现项仅核查员可销项，严禁企业自关。'),
+                          h('li', {}, '联合防篡改二维码核查报告：导出 CAR 闭环核查底稿（JSON）与带标准 ISO/IEC 18004 QR 码的英文背书简报，支持全球买家扫码独立复核。'),
+                        ]),
+                      ]),
+                      h('div', { class: 'flex gap-12 wrap' }, [
+                        h('button', { class: 'xcel-hero-btn outline', style: 'height:40px;font-size:14px;padding:0 18px', onClick: () => App.go('/verifier-sandbox') }, '体验免登录核查沙箱 →'),
+                      ]),
+                    ]),
+
+                    /* 右侧：2.8 万 CBAM 省税预检 PoC 10 日标准交付 SLA */
+                    h('div', { style: 'background:#00af8e;color:#000028;padding:24px;display:flex;flex-direction:column;justify-content:space-between;gap:14px' }, [
+                      h('div', {}, [
+                        h('div', { style: 'font-family:var(--mono);font-size:12px;font-weight:700;color:#000028;letter-spacing:.06em;margin-bottom:6px' }, 'STANDARD 10-DAY POC SLA · 100% ANNUAL DEDUCTION'),
+                        h('h3', { style: 'margin:0 0 12px;font-size:21px;line-height:30px;color:#000028;font-weight:800' }, '2.8 万 CBAM 省税预检 PoC · 10 日标准交付 SLA'),
+                        h('ul', { style: 'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:10px;font-size:14.5px;line-height:23px;color:#000028' }, [
+                          h('li', {}, [h('b', {}, 'T+1（数据接入）：'), '导入用友/金蝶/SAP 多 Sheet .xlsx 脏表或向供应商分发零安装离线算碳器，自动完成异常离群标红与原件 SHA-256 锚定。']),
+                          h('li', {}, [h('b', {}, 'T+5（合规体检与省税测算）：'), '完成 31 项 EU 2023/1773 TAXUD 结构预检、Annex II 边界校准与欧盟默认值 vs 实测值省税对比 [测算示例，不替代法定核查]。']),
+                          h('li', {}, [h('b', {}, 'T+10（全套交付物出件）：'), '交付欧盟官方 XML/ZIP 证据包 + WBCSD PACT v2.1 JSON + W3C VC 2.0 英文碳护照 + 银行绿色金融预言机评级；180 天内转年单 2.8 万 100% 全额抵扣。']),
+                        ]),
+                      ]),
+                      h('div', { class: 'flex gap-12 wrap' }, [
+                        h('button', {
+                          class: 'xcel-hero-btn',
+                          style: 'height:40px;font-size:14px;padding:0 18px;background:#000028;color:#00ffb9;border:1px solid #000028',
+                          onClick: () => openLeadDrawer('PURCHASE', 'cbam'),
+                        }, '预约 10 日 PoC 标准交付 →'),
+                      ]),
+                    ]),
+                  ]),
+                ]),
+
                 /* ── 底部独立「需要更多信息？」联系我们横幅 ── */
                 h('section', { class: 'xcel-sec', id: 'sec-contact', style: 'margin-bottom:0' }, [
                   h('div', { class: 'xcel-contact-banner' }, [

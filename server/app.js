@@ -216,6 +216,10 @@ app.use('/api/keys', require('./routes/keymgmt'));
 app.use('/api/uncertainty', require('./routes/uncertainty'));
 /* MRV 生产作业流：活动数据台账 / 核算批次 / 因子台账 / 数据质量 */
 app.use('/api/mrv', require('./routes/mrv'));
+/* V3.7 可插拔 Factor Pack 因子包引擎（内置官方基准 + 自定义导入 + 版本隔离激活） */
+app.use('/api/factor-packs', require('./routes/factorPacks'));
+/* V3.7 边缘签名数采接入端（Webhook / MQTT / OPC-UA SM2 验签防重放） */
+app.use('/api/edge', require('./routes/edgeIngest'));
 /* 商业闭环：资金结算账户 / 履约清缴 / 碳信用注销 / CBAM 证书 */
 app.use('/api/settlement', require('./routes/settlement'));
 /* 零知识碳核算：隐私承诺 / 范围证明 / 同态聚合 / 授权披露
