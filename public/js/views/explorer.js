@@ -1170,8 +1170,21 @@
             const t = d.value.tx, v = d.value.verify, m = d.value.merkle;
             const isRedacted = !!(d.value.payloadRedacted || d.value.payload === null || d.value.payload === undefined);
             const redactedReason = d.value.payloadRedactedReason || '匿名访客视图已隐藏业务明文快照，链上 payloadHash 与数字签名仍完整公开，可供第三方独立核验。';
+            const witnessMode = d.value.witnessMode || (d.value.block && d.value.block.witnessMode) || (t && t.witnessMode) || 'local-only';
+            const isDualWitness = witnessMode === 'rfc3161-tsa';
             return [
-              h('div', { class: 'flex gap-12 mb-16 wrap' }, [
+              h('div', { class: 'flex gap-12 mb-16 wrap', style: 'align-items:center' }, [
+                h('span', {
+                  class: ['hh-badge', isDualWitness ? 'hh-badge--ok' : 'hh-badge--degraded'],
+                  title: isDualWitness
+                    ? '本笔存证已通过 L3 双库物理隔离与外置 RFC 3161 可信时间戳权威（TSA）双重见证'
+                    : '当前为 L3 物理隔离本地见证模式，已具备外置 RFC 3161 TSA 双重见证接入能力',
+                }, [
+                  h('span', { class: 'hh-pulse' }),
+                  isDualWitness
+                    ? 'L3 物理隔离 + RFC 3161 TSA 双重见证'
+                    : 'L3 物理隔离 · 本地模式（外置 TSA 协议就绪）',
+                ]),
                 h('x-readout', { pass: v.signatureValid, label: 'ECDSA 数字签名验签', detail: v.signatureValid ? 'secp256k1 验签通过' : '验签失败' }),
                 h('x-readout', {
                   pass: isRedacted ? v.payloadIntact !== false : v.payloadIntact,

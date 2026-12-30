@@ -525,6 +525,7 @@ router.post('/ingest-doc/parse', authRequired, requireRole('ENTERPRISE', 'VERIFI
       sheetName: b.sheetName,
       sheetIndex: b.sheetIndex,
       factorVersion: b.factorVersion,
+      erpTemplate: b.erpTemplate,
     });
     ok(res, r);
   } catch (e) {

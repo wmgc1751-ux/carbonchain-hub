@@ -32,6 +32,14 @@ const bankViewLimiter = rateLimit({
   message: '银行尽调视图访问过于频繁（单 IP 每分钟最多 60 次），请稍后再试',
 });
 
+/* 免登录公开：CBAM 六大法定行业高频 CN 编码默认值下拉清单（HP-V3.6-BE） */
+router.get('/intl/cbam/cn-codes', wrap(async (req, res) => {
+  ok(res, CBAM.listCnCodes({ sector: req.query.sector, q: req.query.q }));
+}));
+router.get('/cbam/cn-codes', wrap(async (req, res) => {
+  ok(res, CBAM.listCnCodes({ sector: req.query.sector, q: req.query.q }));
+}));
+
 /* 免登录只读：银行风控 7 天尽调视图（必须置于 router.use(authRequired) 之前，HP-V3.2-02） */
 router.get('/intl/green-finance/bank-view/:code', bankViewLimiter, wrap(async (req, res) => {
   try {

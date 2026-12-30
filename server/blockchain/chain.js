@@ -1313,6 +1313,18 @@ class Blockchain {
       activeNodes,
       poaBlocks,
       crypto: 'SHA-256 / secp256k1-ECDSA / Merkle Tree',
+      ...(() => {
+        const ws = rfc3161Witness.getWitnessStatus();
+        return {
+          witness: ws,
+          witnessMode: ws.witnessMode,
+          tsaConfigured: ws.tsaConfigured,
+          tsaUrl: ws.tsaUrl,
+          tsaStatus: ws.tsaStatus,
+          tsaReceiptHash: ws.tsaReceiptHash,
+          anchoredAt: ws.anchoredAt,
+        };
+      })(),
     };
   }
 }
@@ -1326,4 +1338,11 @@ function safeParse(s) {
   } catch (e) { return null; }
 }
 
-module.exports = { Blockchain, GENESIS_PREV_HASH };
+const rfc3161Witness = require('./rfc3161-witness');
+
+module.exports = {
+  Blockchain,
+  GENESIS_PREV_HASH,
+  getWitnessStatus: rfc3161Witness.getWitnessStatus,
+  anchorMerkleRootWithTsa: rfc3161Witness.anchorMerkleRootWithTsa,
+};

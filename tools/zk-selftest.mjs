@@ -1115,6 +1115,95 @@ async function main() {
       if (origProv === undefined) delete process.env.KEYSTORE_PROVIDER; else process.env.KEYSTORE_PROVIDER = origProv;
       if (origLib === undefined) delete process.env.HSM_PKCS11_LIB; else process.env.HSM_PKCS11_LIB = origLib;
     }
+
+    /* L7⑩ 外部 RFC 3161 TSA 双重见证通道（HP-V3.6-CHAIN）：未配置诚实 local-only + 本地 HTTP DER 闭环 + 异常拒绝 */
+    {
+      const http = require('http');
+      const rfc3161 = require('../server/blockchain/rfc3161-witness');
+      const chainMod = require('../server/blockchain/chain');
+      const origUrl = process.env.TSA_ENDPOINT_URL;
+      const origExtUrl = process.env.EXTERNAL_WITNESS_TSA_URL;
+      rfc3161.resetWitnessStatusForTest();
+      delete process.env.TSA_ENDPOINT_URL;
+      delete process.env.EXTERNAL_WITNESS_TSA_URL;
+
+      const unconfiguredRes = await rfc3161.anchorMerkleRootWithTsa('a'.repeat(64));
+      const unconfiguredStatus = chainMod.getWitnessStatus();
+
+      let mockMode = 'granted';
+      let lastContentType = '';
+      let lastReqFirstByte = 0;
+      const server = http.createServer((req, res) => {
+        lastContentType = String(req.headers['content-type'] || '');
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks);
+          lastReqFirstByte = body.length ? body[0] : 0;
+          if (mockMode === 'granted') {
+            res.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+            res.end(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00]));
+          } else if (mockMode === 'rejection') {
+            res.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+            res.end(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02]));
+          } else if (mockMode === 'bad-der') {
+            res.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+            res.end(Buffer.from('NOT_A_DER_REPLY', 'utf8'));
+          } else {
+            res.writeHead(503);
+            res.end('TSA Unavailable');
+          }
+        });
+      });
+
+      try {
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const { port } = server.address();
+        const tsaUrl = `http://127.0.0.1:${port}/tsr`;
+        process.env.TSA_ENDPOINT_URL = tsaUrl;
+
+        mockMode = 'granted';
+        const okRes = await rfc3161.anchorMerkleRootWithTsa('b'.repeat(64));
+        const okStatus = chainMod.getWitnessStatus();
+
+        mockMode = 'rejection';
+        const rejRes = await rfc3161.anchorMerkleRootWithTsa('c'.repeat(64));
+
+        mockMode = 'bad-der';
+        const badDerRes = await rfc3161.anchorMerkleRootWithTsa('d'.repeat(64));
+
+        mockMode = 'http-503';
+        const err503Res = await rfc3161.anchorMerkleRootWithTsa('e'.repeat(64));
+
+        const l710Pass = unconfiguredRes.witnessMode === 'local-only'
+          && unconfiguredRes.tsaConfigured === false
+          && unconfiguredStatus.witnessMode === 'local-only'
+          && lastContentType === 'application/timestamp-query'
+          && lastReqFirstByte === 0x30
+          && okRes.witnessMode === 'rfc3161-tsa'
+          && okRes.tsaStatus === 'granted'
+          && /^[0-9a-f]{64}$/.test(String(okRes.tsaReceiptHash || ''))
+          && Boolean(okRes.anchoredAt)
+          && okStatus.witnessMode === 'rfc3161-tsa'
+          && okStatus.tsaReceiptHash === okRes.tsaReceiptHash
+          && rejRes.witnessMode === 'local-only'
+          && rejRes.tsaReceiptHash === null
+          && String(rejRes.tsaReason || '').includes('rejection')
+          && badDerRes.witnessMode === 'local-only'
+          && badDerRes.tsaReceiptHash === null
+          && err503Res.witnessMode === 'local-only'
+          && err503Res.tsaReceiptHash === null;
+
+        push('⭐ L7⑩ 外部 RFC 3161 TSA 双重见证闭环：未配置 local-only / HTTP DER 授信 / rejection 与异常 100% 诚实降级',
+          l710Pass,
+          `granted->${okRes.witnessMode}(${String(okRes.tsaReceiptHash || '').slice(0, 12)}…), rejection/badDER/503->local-only`);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        rfc3161.resetWitnessStatusForTest();
+        if (origUrl === undefined) delete process.env.TSA_ENDPOINT_URL; else process.env.TSA_ENDPOINT_URL = origUrl;
+        if (origExtUrl === undefined) delete process.env.EXTERNAL_WITNESS_TSA_URL; else process.env.EXTERNAL_WITNESS_TSA_URL = origExtUrl;
+      }
+    }
   }
 
   /* ================= 汇总 ================= */

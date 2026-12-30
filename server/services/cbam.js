@@ -130,17 +130,18 @@ function cbamFactorSchedule() {
  * 数值取自 EU ETS 产品基准（2021-2025 期），并按 CN Code 归类到我国主要出口品类。
  */
 const PRODUCT_BENCHMARKS = {
-  /* 钢铁：热轧板卷等，CN 7208-7212 */
+  /* 钢铁：热轧板卷、棒材型钢与下游结构件/紧固件，CN 7208-7216, 7308, 7318 */
   STEEL_HRC: { cn: '热轧板卷', cnCodes: ['7208', '7209', '7210', '7211', '7212'], benchmark: 1.370, unit: 't 粗钢' },
   STEEL_SECTION: { cn: '型钢/棒材', cnCodes: ['7213', '7214', '7215', '7216'], benchmark: 1.370, unit: 't 粗钢' },
-  /* 铝：未锻轧铝，CN 7601 */
+  STEEL_DOWNSTREAM: { cn: '钢铁结构件/紧固件', cnCodes: ['7308', '7318'], benchmark: 1.370, unit: 't 钢制品' },
+  /* 铝：未锻轧铝与型材板带，CN 7601, 7604-7609 */
   ALU_UNWROUGHT: { cn: '未锻轧铝', cnCodes: ['7601'], benchmark: 1.464, unit: 't 铝' },
-  ALU_PRODUCT: { cn: '铝制品', cnCodes: ['7604', '7605', '7606', '7607', '7608', '7609'], benchmark: 1.464, unit: 't 铝' },
+  ALU_PRODUCT: { cn: '铝型材/板带制品', cnCodes: ['7604', '7605', '7606', '7607', '7608', '7609'], benchmark: 1.464, unit: 't 铝' },
   /* 水泥：熟料与水泥，CN 2523 */
   CEMENT_CLINKER: { cn: '水泥熟料', cnCodes: ['252310'], benchmark: 0.849, unit: 't 熟料' },
-  CEMENT: { cn: '硅酸盐水泥', cnCodes: ['252321', '252329'], benchmark: 0.849, unit: 't 水泥' },
-  /* 化肥：氮肥，CN 2808/2814/3102 */
-  FERTILIZER_N: { cn: '氮肥', cnCodes: ['28080000', '28141000', '28142000', '3102'], benchmark: 1.238, unit: 't 氨' },
+  CEMENT: { cn: '硅酸盐水泥', cnCodes: ['252321', '252329', '2523'], benchmark: 0.849, unit: 't 水泥' },
+  /* 化肥：硝酸/合成氨/氮肥/复合肥，CN 2808/2814/3102/3105 */
+  FERTILIZER_N: { cn: '化肥（硝酸/合成氨/氮肥/复合肥）', cnCodes: ['28080000', '2808', '28141000', '28142000', '2814', '3102', '3105'], benchmark: 1.238, unit: 't 化肥' },
   /* 电力：CN 2716 */
   ELECTRICITY: { cn: '电力', cnCodes: ['2716'], benchmark: 0, unit: 'MWh',
     note: '电力无免费配额，全部排放需购买证书' },
@@ -155,10 +156,67 @@ const PRODUCT_BENCHMARKS = {
  *   · 水泥、化肥、电力：按法规允许计入 Scope 1 + Scope 2 间接排放并支持绿电抵扣。
  */
 const ANNEX_II_SCOPE1_ONLY = new Set([
-  'STEEL_HRC', 'STEEL_SECTION',
+  'STEEL_HRC', 'STEEL_SECTION', 'STEEL_DOWNSTREAM',
   'ALU_UNWROUGHT', 'ALU_PRODUCT',
   'HYDROGEN',
 ]);
+
+/**
+ * V3.6 CBAM 六大法定行业高频 CN 编码默认值映射表（HP-V3.6-BE）。
+ * 出处：Implementing Regulation (EU) 2023/1773 过渡期缺省值 & EU JRC Technical Report (2023)。
+ */
+const CBAM_CN_CODES = Object.freeze([
+  { cnCode: '7208', sector: 'IRON_STEEL', sectorCn: '钢铁及下游制品', productKey: 'STEEL_HRC', nameCn: '热轧铁或非合金钢板卷', nameEn: 'Hot-rolled flat-rolled iron/steel products', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 1.85, defaultIndirectSee: 0.25, indirectIncludedInCbam: false, euBenchmark: 1.370, source: 'EU (2023/1773) / JRC Default Values Table (Iron & Steel)' },
+  { cnCode: '7214', sector: 'IRON_STEEL', sectorCn: '钢铁及下游制品', productKey: 'STEEL_SECTION', nameCn: '热轧铁或非合金钢棒材/型钢', nameEn: 'Hot-rolled bars and rods of iron/non-alloy steel', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 1.80, defaultIndirectSee: 0.24, indirectIncludedInCbam: false, euBenchmark: 1.370, source: 'EU (2023/1773) / JRC Default Values Table (Iron & Steel)' },
+  { cnCode: '7308', sector: 'IRON_STEEL', sectorCn: '钢铁及下游制品', productKey: 'STEEL_DOWNSTREAM', nameCn: '钢铁结构件（塔架/桥梁/厂房构件）', nameEn: 'Structures and parts of structures of iron or steel', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 1.98, defaultIndirectSee: 0.28, indirectIncludedInCbam: false, euBenchmark: 1.370, source: 'EU (2023/1773) / JRC Default Values Table (Downstream Steel)' },
+  { cnCode: '7318', sector: 'IRON_STEEL', sectorCn: '钢铁及下游制品', productKey: 'STEEL_DOWNSTREAM', nameCn: '钢铁紧固件（螺钉/螺栓/螺母/垫圈）', nameEn: 'Screws, bolts, nuts, coach screws and washers of iron/steel', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 2.12, defaultIndirectSee: 0.32, indirectIncludedInCbam: false, euBenchmark: 1.370, source: 'EU (2023/1773) / JRC Default Values Table (Steel Fasteners)' },
+  { cnCode: '7601', sector: 'ALUMINIUM', sectorCn: '铝及型材', productKey: 'ALU_UNWROUGHT', nameCn: '未锻轧铝（原铝锭）', nameEn: 'Unwrought aluminium', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 1.65, defaultIndirectSee: 10.55, indirectIncludedInCbam: false, euBenchmark: 1.464, source: 'EU (2023/1773) / JRC Default Values Table (Primary Aluminium)' },
+  { cnCode: '7604', sector: 'ALUMINIUM', sectorCn: '铝及型材', productKey: 'ALU_PRODUCT', nameCn: '铝条、杆、型材及异型材', nameEn: 'Aluminium bars, rods and profiles', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 1.95, defaultIndirectSee: 10.80, indirectIncludedInCbam: false, euBenchmark: 1.464, source: 'EU (2023/1773) / JRC Default Values Table (Aluminium Profiles)' },
+  { cnCode: '7606', sector: 'ALUMINIUM', sectorCn: '铝及型材', productKey: 'ALU_PRODUCT', nameCn: '铝板、片及带（厚度 > 0.2mm）', nameEn: 'Aluminium plates, sheets and strip', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 2.05, defaultIndirectSee: 10.90, indirectIncludedInCbam: false, euBenchmark: 1.464, source: 'EU (2023/1773) / JRC Default Values Table (Aluminium Sheets)' },
+  { cnCode: '2523', sector: 'CEMENT', sectorCn: '水泥', productKey: 'CEMENT', nameCn: '硅酸盐水泥及水泥熟料', nameEn: 'Portland cement, aluminous cement and clinker', unit: 't', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 0.76, defaultIndirectSee: 0.09, indirectIncludedInCbam: true, euBenchmark: 0.849, source: 'EU (2023/1773) / JRC Default Values Table (Cement & Clinker)' },
+  { cnCode: '2808', sector: 'FERTILIZERS', sectorCn: '化肥', productKey: 'FERTILIZER_N', nameCn: '硝酸及磺硝酸', nameEn: 'Nitric acid; sulphonitric acids', unit: 't', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 1.52, defaultIndirectSee: 0.06, indirectIncludedInCbam: true, euBenchmark: 1.238, source: 'EU (2023/1773) / JRC Default Values Table (Nitric Acid)' },
+  { cnCode: '2814', sector: 'FERTILIZERS', sectorCn: '化肥', productKey: 'FERTILIZER_N', nameCn: '无水氨及氨水溶液（合成氨）', nameEn: 'Ammonia, anhydrous or in aqueous solution', unit: 't', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 2.15, defaultIndirectSee: 0.12, indirectIncludedInCbam: true, euBenchmark: 1.238, source: 'EU (2023/1773) / JRC Default Values Table (Ammonia)' },
+  { cnCode: '3102', sector: 'FERTILIZERS', sectorCn: '化肥', productKey: 'FERTILIZER_N', nameCn: '矿物氮肥及化学氮肥（尿素等）', nameEn: 'Mineral or chemical fertilisers, nitrogenous', unit: 't', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 2.42, defaultIndirectSee: 0.18, indirectIncludedInCbam: true, euBenchmark: 1.238, source: 'EU (2023/1773) / JRC Default Values Table (Nitrogenous Fertilisers)' },
+  { cnCode: '3105', sector: 'FERTILIZERS', sectorCn: '化肥', productKey: 'FERTILIZER_N', nameCn: '含氮/磷/钾复合矿物化肥', nameEn: 'Mineral or chemical fertilisers containing N/P/K', unit: 't', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 1.88, defaultIndirectSee: 0.15, indirectIncludedInCbam: true, euBenchmark: 1.238, source: 'EU (2023/1773) / JRC Default Values Table (NPK Fertilisers)' },
+  { cnCode: '2716', sector: 'ELECTRICITY', sectorCn: '电力', productKey: 'ELECTRICITY', nameCn: '跨境电力', nameEn: 'Electrical energy', unit: 'MWh', scopeRule: 'SCOPE_1_AND_2', defaultDirectSee: 0.70, defaultIndirectSee: 0, indirectIncludedInCbam: true, euBenchmark: 0, source: 'EU (2023/1773) / JRC Default Values Table (Electricity)' },
+  { cnCode: '28041000', sector: 'HYDROGEN', sectorCn: '氢能', productKey: 'HYDROGEN', nameCn: '氢气', nameEn: 'Hydrogen', unit: 't', scopeRule: 'SCOPE_1_ONLY', defaultDirectSee: 9.00, defaultIndirectSee: 1.40, indirectIncludedInCbam: false, euBenchmark: 0, source: 'EU (2023/1773) / JRC Default Values Table (Hydrogen)' },
+]);
+
+function listCnCodes(opts = {}) {
+  const sectorFilter = String(opts.sector || '').trim().toUpperCase();
+  const q = String(opts.q || '').trim().toLowerCase();
+  const items = CBAM_CN_CODES
+    .filter((item) => {
+      if (sectorFilter && item.sector !== sectorFilter) return false;
+      if (q) {
+        const hay = `${item.cnCode} ${item.nameCn} ${item.nameEn} ${item.sectorCn}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .map((item) => ({
+      ...item,
+      defaultCbamSee: Number((item.defaultDirectSee + (item.indirectIncludedInCbam ? item.defaultIndirectSee : 0)).toFixed(4)),
+      paidQuotaShareDefault: DEFAULT_PAID_QUOTA_SHARE,
+      cbamPhaseIn2026: 0.025,
+      freeAllocSchedule2026to2034: DEFAULT_FACTOR_SCHEDULE,
+    }));
+
+  return {
+    total: items.length,
+    sectors: [
+      { code: 'IRON_STEEL', nameCn: '钢铁及下游制品' },
+      { code: 'ALUMINIUM', nameCn: '铝及型材' },
+      { code: 'CEMENT', nameCn: '水泥' },
+      { code: 'FERTILIZERS', nameCn: '化肥' },
+      { code: 'ELECTRICITY', nameCn: '电力' },
+      { code: 'HYDROGEN', nameCn: '氢能' },
+    ],
+    freeAllocSchedule2026to2034: DEFAULT_FACTOR_SCHEDULE,
+    paidQuotaShareDefault: DEFAULT_PAID_QUOTA_SHARE,
+    items,
+  };
+}
 
 function isAnnexIIScope1Only(productKey) {
   return ANNEX_II_SCOPE1_ONLY.has(String(productKey || '').toUpperCase());
@@ -850,8 +908,9 @@ async function selfTest() {
  * ================================================================================== */
 
 const EU_DEFAULT_PUNITIVE = {
-  STEEL_HRC:      { baseDefaultIntensity: 1.85,  defaultIntensity: 2.035,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 钢铁热轧缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
-  STEEL_SECTION:  { baseDefaultIntensity: 1.80,  defaultIntensity: 1.980,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 型钢缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  STEEL_HRC:        { baseDefaultIntensity: 1.85,  defaultIntensity: 2.035,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 钢铁热轧缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  STEEL_SECTION:    { baseDefaultIntensity: 1.80,  defaultIntensity: 1.980,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 型钢缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
+  STEEL_DOWNSTREAM: { baseDefaultIntensity: 2.05,  defaultIntensity: 2.255,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 钢铁结构件/紧固件缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
   ALU_UNWROUGHT:  { baseDefaultIntensity: 12.20, defaultIntensity: 13.420, markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 电解铝缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
   ALU_PRODUCT:    { baseDefaultIntensity: 12.50, defaultIntensity: 13.750, markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 铝制品缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
   CEMENT_CLINKER: { baseDefaultIntensity: 0.92,  defaultIntensity: 1.012,  markupSchedule: { 2026: 10, 2027: 20, '2028+': 30 }, ref: 'EU CBAM Omnibus 水泥熟料缺省基数 × 阶梯惩罚（2026 +10% / 2027 +20% / 2028+ +30%）' },
@@ -1732,11 +1791,11 @@ async function exportCommunicationTemplate(p = {}) {
 }
 
 module.exports = {
-  DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS, EU_DEFAULT_PUNITIVE,
+  DEFAULT_FACTOR_SCHEDULE, PRODUCT_BENCHMARKS, EU_DEFAULT_PUNITIVE, CBAM_CN_CODES,
   DEFAULT_PAID_QUOTA_SHARE, resolvePaidQuotaShare,
   isAnnexIIScope1Only, omnibusMarkupPct,
   validateCbamXmlSchema, buildZipBuffer,
-  cbamFactor, cbamFactorSchedule, findProduct, listProducts,
+  cbamFactor, cbamFactorSchedule, findProduct, listProducts, listCnCodes,
   resolvePrices, resolveEmbedded, calculateCertificate, issueCertificate,
   computeSavingsReport, generateSavingsReport,
   exportCommunicationTemplate,

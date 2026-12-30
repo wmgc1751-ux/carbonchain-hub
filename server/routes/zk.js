@@ -27,6 +27,7 @@ const { authRequired, authOptional, requireRole, writeLog, ok, fail, wrap } = re
 const { rateLimit } = require('../middleware/rate-limit');
 const db = require('../db');
 const ZK = require('../services/zkCarbon');
+const PACT = require('../services/pactExport');
 const C = require('../crypto/curve');
 
 const router = express.Router();
@@ -710,6 +711,26 @@ router.get('/dpp/verify/:dppId', dppVerifyLimiter, wrap(async (req, res) => {
   const r = await ZK.verifyDppPassport(req.params.dppId);
   if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.dppId} 不存在`, 404);
   ok(res, { ...r, w3cVc: ZK.toW3cVerifiableCredential(r) });
+}));
+
+/** V3.6 WBCSD PACT Pathfinder v2.1.0 国际标准 ProductFootprint JSON 导出（免登录 + 60次/分钟/IP 限流，零明文泄露） */
+router.get('/dpp/:id/pact', dppVerifyLimiter, wrap(async (req, res) => {
+  const r = await ZK.verifyDppPassport(req.params.id);
+  if (!r) return fail(res, `ZK-DPP 碳护照 ${req.params.id} 不存在`, 404);
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const host = req.get('host');
+  const baseUrl = host ? `${proto}://${host}` : '';
+  const pactDoc = PACT.toPactPathfinderV2(r, { baseUrl });
+  const asDownload = String(req.query.download || '').toLowerCase() === '1' || String(req.query.download || '').toLowerCase() === 'true';
+  if (asDownload) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="PACT-v2.1.0-${r.dppId || req.params.id}.json"`);
+    return res.status(200).send(JSON.stringify(pactDoc, null, 2));
+  }
+  if (String(req.query.raw || '') === '1') {
+    return res.status(200).json(pactDoc);
+  }
+  ok(res, pactDoc);
 }));
 
 /* ==================================================================================

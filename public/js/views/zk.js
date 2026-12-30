@@ -1229,6 +1229,30 @@
       const verifyMs = ref(null);
       const verifiedAt = ref('');
       const showBrief = ref(false);
+      const pactBusy = ref(false);
+
+      async function exportPactV21Json() {
+        const r = result.value;
+        if (!r || !r.dppId) return;
+        pactBusy.value = true;
+        errorMsg.value = '';
+        try {
+          const pactData = await App.API.request('GET', '/zk/dpp/' + encodeURIComponent(r.dppId) + '/pact', null, { noAuth: true });
+          const blob = new Blob([JSON.stringify(pactData, null, 2)], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `ZK-DPP-${r.dppId}.pact-v2.1.json`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        } catch (e) {
+          errorMsg.value = mapEnError((e && e.message) || 'Failed to export WBCSD PACT v2.1 JSON.');
+        } finally {
+          pactBusy.value = false;
+        }
+      }
 
       function downloadComplianceBrief() {
         if (!result.value) return;
@@ -1625,6 +1649,13 @@
                   title: r ? 'Download W3C Verifiable Credential 2.0 (JSON-LD)' : 'Verify a passport first to export W3C VC 2.0',
                   onClick: exportW3cVcJsonLd,
                 }, 'Export W3C VC 2.0 (JSON-LD)'),
+                h('button', {
+                  class: 'dpp-en-btn ghost',
+                  style: 'height:34px;font-size:12px;padding:0 12px',
+                  disabled: !r || pactBusy.value,
+                  title: r ? 'Export WBCSD Pathfinder Framework PACT v2.1 Product Carbon Footprint JSON' : 'Verify a passport first to export PACT v2.1 JSON',
+                  onClick: exportPactV21Json,
+                }, pactBusy.value ? 'Exporting PACT…' : 'Export WBCSD PACT v2.1 JSON'),
               ]),
             ]),
 
@@ -1753,6 +1784,18 @@
                     h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Consortium Ledger Anchor'),
                     h('div', { style: `font-weight:700;margin-top:4px;color:${r.chainAnchored ? '#00ffb9' : '#fda4af'}` },
                       r.chainAnchored ? `PASS · Block #${ch.blockIndex ?? '—'}` : 'NOT FOUND'),
+                  ]),
+                  h('div', { style: 'padding:11px 13px;background:#141436;border:1px solid #262648' }, [
+                    h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Timestamp Witness Mode'),
+                    (() => {
+                      const wm = r.witnessMode || ch.witnessMode || 'local-only';
+                      const isDual = wm === 'rfc3161-tsa';
+                      return h('div', {
+                        style: `font-weight:700;margin-top:4px;color:${isDual ? '#00ffb9' : '#fcd34d'}`,
+                      }, isDual
+                        ? 'L3 Physical Isolation + RFC 3161 TSA Dual Witness'
+                        : 'L3 Physical Isolation · Local-Only (External TSA Ready)');
+                    })(),
                   ]),
                   h('div', { style: 'padding:11px 13px;background:#141436;border:1px solid #262648' }, [
                     h('div', { style: 'color:#ccccd4;font-size:11px' }, 'Verification Latency'),

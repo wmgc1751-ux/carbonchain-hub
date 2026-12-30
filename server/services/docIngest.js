@@ -301,12 +301,126 @@ function parseXlsxWorkbook(rawBuf) {
   });
 }
 
+/**
+ * V3.6 用友 / 金蝶 / SAP 标准 ERP 导出表头映射模板（HP-V3.6-BE）。
+ */
+const ERP_TEMPLATES = {
+  standard: {
+    key: 'standard',
+    label: '标准能源台账模板',
+    period: /核算期间|期间|账期|月份|会计期间|记账期间|凭证日期|单据日期|过账日期|业务日期|posting\s*date|document\s*date|fiscal\s*period|budat|period/i,
+    source: /排放源|燃料|能源|品种|类型|项目|物料名称|存货名称|物料描述|material\s*description|material|maktx|source|fuel/i,
+    qty: /消耗量|用电量|消耗数量|出库数量|实发数量|领料数量|数量|用量|活动数据|quantity|qty|menge|erfmg|amount|数值/i,
+    unit: /计量单位|基本单位|主计量单位|单位|base\s*unit|unit\s*of\s*entry|meins|erfme|unit/i,
+    voucher: /凭证号|单据号|单据编号|凭证字号|出库单号|领料单号|发票号|material\s*document|accounting\s*document|mblnr|belnr|voucher/i,
+  },
+  yonyou: {
+    key: 'yonyou',
+    label: '用友（YonSuite / U8）导出模板',
+    period: /会计期间|记账期间|凭证日期|单据日期|业务日期|核算期间|期间|period/i,
+    source: /存货名称|物料名称|能源品种|燃料名称|摘要|排放源|品种/i,
+    qty: /出库数量|消耗数量|主数量|数量|用电量|消耗量/i,
+    unit: /主计量单位|计量单位|单位|unit/i,
+    voucher: /凭证号|单据号|出库单号|发票号|单据编号/i,
+  },
+  kingdee: {
+    key: 'kingdee',
+    label: '金蝶（云星空 / K3）导出模板',
+    period: /会计年度期间|业务日期|过账日期|日期|核算期间|期间|period/i,
+    source: /物料名称|物料编码名称|能源名称|费用项目|排放源|品种/i,
+    qty: /实发数量|领料数量|消耗数量|基本单位数量|数量|消耗量/i,
+    unit: /基本单位|计量单位|单位|unit/i,
+    voucher: /单据编号|凭证字号|领料单号|单据号|凭证号/i,
+  },
+  sap: {
+    key: 'sap',
+    label: 'SAP（MM / FI）导出模板',
+    period: /posting\s*date|document\s*date|fiscal\s*period|budat|bldat|过账日期|凭证日期|核算期间|期间/i,
+    source: /material\s*description|material|maktx|matnr|energy\s*type|物料描述|物料名称|排放源/i,
+    qty: /quantity|qty\s*in\s*un\.?\s*of\s*entry|menge|erfmg|consumption|数量|消耗数量/i,
+    unit: /base\s*unit\s*of\s*measure|unit\s*of\s*entry|meins|erfme|unit|计量单位|单位/i,
+    voucher: /material\s*document|accounting\s*document|mblnr|belnr|document\s*no|物料凭证|凭证号/i,
+  },
+};
+
+function resolveErpTemplate(raw) {
+  const k = String(raw || 'standard').trim().toLowerCase();
+  return ERP_TEMPLATES[k] || ERP_TEMPLATES.standard;
+}
+
+/**
+ * V3.6 异常离群值检测：
+ *   1) 负值消耗量（疑似红字冲销或录入错误）；
+ *   2) 同类排放源单条消耗量较同组均值偏离超过 ±30%；
+ *   3) 极端量级异常（单条 > 1e7）。
+ */
+function detectOutlierWarnings(items) {
+  const warnings = [];
+  const groups = new Map();
+
+  for (const it of (items || [])) {
+    if (it.activityValue !== null && Number.isFinite(Number(it.activityValue)) && Number(it.activityValue) < 0) {
+      warnings.push({
+        row: it.rowIndex,
+        sheetName: it.sheetName || null,
+        field: 'quantity',
+        value: Number(it.activityValue),
+        baseline: 0,
+        deviationPct: -100,
+        reason: `第 ${it.rowIndex} 行消耗量为负值（${it.activityValue}），疑似 ERP 红字冲销单或录入错误`,
+      });
+      continue;
+    }
+    if (it.valid && it.code && Number.isFinite(Number(it.normalizedValue)) && Number(it.normalizedValue) > 0) {
+      const val = Number(it.normalizedValue);
+      if (val > 1e7) {
+        warnings.push({
+          row: it.rowIndex,
+          sheetName: it.sheetName || null,
+          field: 'quantity',
+          value: val,
+          baseline: 1e7,
+          deviationPct: Number((((val - 1e7) / 1e7) * 100).toFixed(2)),
+          reason: `第 ${it.rowIndex} 行消耗量（${val} ${it.normalizedUnit || ''}）超出常规单月极端量级上限，请核对是否误录单位`,
+        });
+      }
+      if (!groups.has(it.code)) groups.set(it.code, []);
+      groups.get(it.code).push(it);
+    }
+  }
+
+  for (const [code, list] of groups.entries()) {
+    if (list.length < 2) continue;
+    const mean = list.reduce((s, x) => s + Number(x.normalizedValue), 0) / list.length;
+    if (!(mean > 0)) continue;
+    for (const it of list) {
+      const val = Number(it.normalizedValue);
+      const devPct = Number((((val - mean) / mean) * 100).toFixed(2));
+      if (Math.abs(devPct) > 30) {
+        warnings.push({
+          row: it.rowIndex,
+          sheetName: it.sheetName || null,
+          field: 'quantity',
+          value: val,
+          baseline: Number(mean.toFixed(4)),
+          deviationPct: devPct,
+          reason: `第 ${it.rowIndex} 行 ${code} 消耗量（${val} ${it.normalizedUnit || ''}）较同类均值（${mean.toFixed(2)} ${it.normalizedUnit || ''}）偏离 ${devPct > 0 ? '+' : ''}${devPct}%，超过 ±30% 异常离群阈值`,
+        });
+      }
+    }
+  }
+
+  return warnings;
+}
+
 function parseSheetRowsToItems(sheet, opts = {}) {
   const rows = sheet.rows || [];
   const cleanedWarnings = [];
-  if (!rows.length) return { headers: [], items: [], cleanedWarnings };
+  if (!rows.length) return { headers: [], items: [], cleanedWarnings, rowErrors: [], outlierWarnings: [] };
 
-  // 1. 工业脏表容错（HP-V3-02）：最多向下扫描前 15 行，自动跳过前置标题/合并单元格说明行
+  const tpl = resolveErpTemplate(opts.erpTemplate);
+
+  // 1. 工业脏表容错（HP-V3-02 & HP-V3.6）：最多向下扫描前 15 行，自动跳过前置标题/合并单元格说明行
   let headerIdx = 0;
   let bestScore = -1;
   for (let i = 0; i < Math.min(15, rows.length); i++) {
@@ -314,11 +428,11 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     if (nonEmpty.length < 2) continue; // 单列大标题或合并说明行，直接跳过
     const joined = nonEmpty.join(' ');
     let score = 0;
-    if (/核算期间|期间|账期|月份|年度|period|year|month/i.test(joined)) score += 2;
-    if (/排放源|燃料|能源|品种|类型|项目|source|fuel/i.test(joined)) score += 2;
-    if (/消耗量|用电量|数量|用量|活动数据|quantity|amount|数值/i.test(joined)) score += 2;
-    if (/单位|unit/i.test(joined)) score += 1;
-    if (/凭证|单号|发票|化验|区域|电网/i.test(joined)) score += 1;
+    if (tpl.period.test(joined) || ERP_TEMPLATES.standard.period.test(joined)) score += 2;
+    if (tpl.source.test(joined) || ERP_TEMPLATES.standard.source.test(joined)) score += 2;
+    if (tpl.qty.test(joined) || ERP_TEMPLATES.standard.qty.test(joined)) score += 2;
+    if (tpl.unit.test(joined) || ERP_TEMPLATES.standard.unit.test(joined)) score += 1;
+    if (tpl.voucher.test(joined) || /化验|区域|电网/i.test(joined)) score += 1;
     if (score > bestScore && score >= 3) {
       bestScore = score;
       headerIdx = i;
@@ -382,16 +496,20 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     }
   }
 
-  const findCol = (re) => headers.findIndex((h) => re.test(h));
+  const findCol = (re, fallbackRe) => {
+    const idx = headers.findIndex((h) => re.test(h));
+    if (idx >= 0) return idx;
+    return fallbackRe ? headers.findIndex((h) => fallbackRe.test(h)) : -1;
+  };
 
-  const colPeriod = findCol(/核算期间|期间|账期|月份|period/i);
+  const colPeriod = findCol(tpl.period, ERP_TEMPLATES.standard.period);
   const colYear = findCol(/^年|年度|year/i);
   const colMonth = findCol(/^月|月份|month/i);
-  const colSource = findCol(/排放源|燃料|能源|品种|类型|项目|source|fuel/i);
-  const colQty = findCol(/消耗量|用电量|数量|用量|活动数据|quantity|amount|数值/i);
-  const colUnit = findCol(/单位|unit/i);
+  const colSource = findCol(tpl.source, ERP_TEMPLATES.standard.source);
+  const colQty = findCol(tpl.qty, ERP_TEMPLATES.standard.qty);
+  const colUnit = findCol(tpl.unit, ERP_TEMPLATES.standard.unit);
   const colRegion = findCol(/区域|电网|region/i);
-  const colVoucher = findCol(/凭证|单号|发票|voucher/i);
+  const colVoucher = findCol(tpl.voucher, ERP_TEMPLATES.standard.voucher);
   const colLab = findCol(/化验|质检|lab/i);
   const colNcv = findCol(/热值|发热量|ncv/i);
 
@@ -543,7 +661,8 @@ function parseSheetRowsToItems(sheet, opts = {}) {
     });
   }
 
-  return { headers, items, cleanedWarnings, rowErrors };
+  const outlierWarnings = detectOutlierWarnings(items);
+  return { headers, items, cleanedWarnings, rowErrors, outlierWarnings };
 }
 
 /**
@@ -798,6 +917,7 @@ async function parseDocument(p = {}) {
   const fileName = String(p.fileName || 'uploaded-document.txt').trim().slice(0, 120);
   const mimeType = String(p.mimeType || 'text/plain').trim().slice(0, 80);
   const factorVersion = p.factorVersion || M.DEFAULT_FACTOR_VERSION_NEW;
+  const erpTpl = resolveErpTemplate(p.erpTemplate);
   const hasBase64 = typeof p.contentBase64 === 'string' && p.contentBase64.trim().length > 0;
   const hasText = typeof p.contentText === 'string' && p.contentText.trim().length > 0;
   if (!hasBase64 && !hasText) {
@@ -827,7 +947,7 @@ async function parseDocument(p = {}) {
     const cleanedWarnings = [];
     const rowErrors = [];
     for (const sh of rawSheets) {
-      const parsed = parseSheetRowsToItems(sh, { factorVersion });
+      const parsed = parseSheetRowsToItems(sh, { factorVersion, erpTemplate: erpTpl.key });
       const selected = (!targetSheetName && !targetSheetIndex)
         || (targetSheetName && sh.name === targetSheetName)
         || (targetSheetIndex && sh.index === targetSheetIndex);
@@ -863,11 +983,15 @@ async function parseDocument(p = {}) {
       ? [`共解析 ${batchItems.length} 条记录，其中 ${invalidCount} 条存在字段缺口（已逐行标出，入账时可跳过或人工修正）`]
       : [];
 
+    const outlierWarnings = detectOutlierWarnings(batchItems);
+
     return {
       fileName,
       fileBytes,
       sourceSha256,
       extractorMode: 'xlsx-ooxml-native',
+      erpTemplate: erpTpl.key,
+      erpTemplateLabel: erpTpl.label,
       factorVersion,
       ocrAvailable: getOcrStatus().ocrAvailable,
       confidence: validItems.length > 0 ? 0.95 : 0.3,
@@ -878,12 +1002,14 @@ async function parseDocument(p = {}) {
         totalRows: batchItems.length,
         validRows: validItems.length,
         invalidRows: invalidCount,
+        outlierCount: outlierWarnings.length,
         totalEstimatedEmissionTco2: totalEstimatedTco2,
       },
       batchItems,
       cleanedWarnings,
       rowErrors,
       invalidRowCount: invalidCount,
+      outlierWarnings,
       /* 向下兼容单条字段：取首条有效记录填充 */
       period: primary ? primary.period : null,
       sourceType: primary ? primary.sourceType : null,
@@ -976,10 +1102,10 @@ async function parseDocument(p = {}) {
     const firstHeaderJoined = (csvRows[0] || []).join(' ');
     const isTabularCsv = csvRows.length >= 2
       && !/^字段\s+数值/.test(firstHeaderJoined)
-      && /(?:排放源|燃料|能源|品种|source|fuel)/i.test(firstHeaderJoined)
-      && /(?:消耗量|用电量|数量|用量|活动数据|quantity|amount)/i.test(firstHeaderJoined);
+      && (erpTpl.source.test(firstHeaderJoined) || ERP_TEMPLATES.standard.source.test(firstHeaderJoined))
+      && (erpTpl.qty.test(firstHeaderJoined) || ERP_TEMPLATES.standard.qty.test(firstHeaderJoined));
     if (isTabularCsv) {
-      const parsedCsv = parseSheetRowsToItems({ name: 'CSV', rows: csvRows }, { factorVersion });
+      const parsedCsv = parseSheetRowsToItems({ name: 'CSV', rows: csvRows }, { factorVersion, erpTemplate: erpTpl.key });
       const validItems = parsedCsv.items.filter((x) => x.valid);
       const invalidCount = parsedCsv.items.length - validItems.length;
       const primary = validItems[0] || parsedCsv.items[0] || null;
@@ -991,6 +1117,8 @@ async function parseDocument(p = {}) {
         fileBytes,
         sourceSha256,
         extractorMode: 'csv-tabular-rule',
+        erpTemplate: erpTpl.key,
+        erpTemplateLabel: erpTpl.label,
         factorVersion,
         ocrAvailable: getOcrStatus().ocrAvailable,
         confidence: validItems.length > 0 ? 0.94 : 0.3,
@@ -1012,12 +1140,14 @@ async function parseDocument(p = {}) {
           totalRows: parsedCsv.items.length,
           validRows: validItems.length,
           invalidRows: invalidCount,
+          outlierCount: (parsedCsv.outlierWarnings || []).length,
           totalEstimatedEmissionTco2: totalEstimatedTco2,
         },
         batchItems: parsedCsv.items,
         cleanedWarnings: parsedCsv.cleanedWarnings,
         rowErrors: parsedCsv.rowErrors,
         invalidRowCount: invalidCount,
+        outlierWarnings: parsedCsv.outlierWarnings || [],
         period: primary ? primary.period : null,
         sourceType: primary ? primary.sourceType : null,
         code: primary ? primary.code : null,
@@ -1105,8 +1235,10 @@ async function parseDocument(p = {}) {
     labReportNo: meta.labReportNo,
     measuredNcv: meta.measuredNcv,
     evidenceSnippets,
+    erpTemplate: erpTpl.key,
     rowErrors: [],
     invalidRowCount: 0,
+    outlierWarnings: [],
     gaps,
     warnings,
   };
@@ -1371,6 +1503,9 @@ async function commitBatchToMrv(p = {}) {
 
 module.exports = {
   MAX_FILE_BYTES,
+  ERP_TEMPLATES,
+  resolveErpTemplate,
+  detectOutlierWarnings,
   getOcrStatus,
   setOcrAdapter,
   getSampleDocuments,

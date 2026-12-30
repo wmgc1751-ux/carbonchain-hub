@@ -167,6 +167,7 @@
         try { return localStorage.getItem(DOC_FACTOR_KEY) || 'v2026.2-MEE47'; } catch (e) { return 'v2026.2-MEE47'; }
       })();
       const docFactorVersion = ref(savedDocFactor);
+      const docErpTemplate = ref('standard');
       const docSelectedSheet = ref('');
       const ocrStatus = ref(null);
       const lastRawUpload = ref(null);
@@ -201,6 +202,7 @@
         docBusy.value = true; docErr.value = ''; docCommitRes.value = null; docBatchRes.value = null; docBatchCommitted.value = false;
         const reqBody = Object.assign({}, payload, {
           factorVersion: opts.factorVersion || docFactorVersion.value,
+          erpTemplate: opts.erpTemplate || docErpTemplate.value,
         });
         if (opts.sheetName) reqBody.sheetName = opts.sheetName;
         if (opts.sheetIndex) reqBody.sheetIndex = opts.sheetIndex;
@@ -547,6 +549,20 @@
           }, {
             actions: () => [
               h('select', {
+                value: docErpTemplate.value,
+                title: '选择来源 ERP 导出表模板映射',
+                onChange: (e) => {
+                  docErpTemplate.value = e.target.value;
+                  if (lastRawUpload.value) parseDocPayload(lastRawUpload.value, { sheetName: docSelectedSheet.value || undefined, factorVersion: docFactorVersion.value, erpTemplate: docErpTemplate.value });
+                },
+                style: 'padding:5px 8px;background:var(--bg-0);border:1px solid var(--hair);color:var(--tx-0);font-size:12px',
+              }, [
+                h('option', { value: 'standard' }, '标准碳链通模板 (standard)'),
+                h('option', { value: 'yonyou' }, '用友 YonSuite·U8 导出表 (yonyou)'),
+                h('option', { value: 'kingdee' }, '金蝶云星空导出表 (kingdee)'),
+                h('option', { value: 'sap' }, 'SAP MM·FI 导出表 (sap)'),
+              ]),
+              h('select', {
                 value: docFactorVersion.value,
                 title: '选择核算电网因子版本（本厂偏好自动记忆）',
                 onChange: (e) => {
@@ -686,6 +702,31 @@
                       ? h('div', { class: 'mrv-warn mt-8', style: 'margin-bottom:0' }, [
                         h('b', {}, `工业脏表清洗明细（cleanedWarnings · ${dp.cleanedWarnings.length} 条）：`),
                         ...dp.cleanedWarnings.map((w) => h('div', { class: 'tiny', style: 'margin-top:2px' }, '· ' + w)),
+                      ])
+                      : null,
+                    (dp.outlierWarnings && dp.outlierWarnings.length)
+                      ? h('div', {
+                        style: 'margin-top:8px;padding:12px 14px;border:1px solid #f59e0b;border-left:4px solid #ef4444;background:rgba(245,158,11,.10)',
+                      }, [
+                        h('b', { style: 'display:block;margin-bottom:6px;color:#fcd34d;font-size:12.8px' },
+                          `⚠ 统计离群异常预警（outlierWarnings · 检出 ${dp.outlierWarnings.length} 处显著偏离，建议人工核验原始计量凭证）：`),
+                        h('x-table', {
+                          columns: [
+                            { key: 'row', title: '行号', width: '76px', align: 'right' },
+                            { key: 'field', title: '字段 / 排放源', width: '140px' },
+                            { key: 'value', title: '异常值', align: 'right', width: '110px' },
+                            { key: 'deviation', title: '偏离幅度', width: '120px' },
+                            { key: 'suggestion', title: '复核建议' },
+                          ],
+                          rows: dp.outlierWarnings,
+                          rowKey: (r, idx) => String(idx),
+                        }, {
+                          'col-row': ({ row }) => h('span', { class: 'mono tiny', style: 'color:#fda4af' }, `第 ${row.row ?? row.rowIndex ?? '?'} 行`),
+                          'col-field': ({ row }) => h('span', { class: 'mono tiny' }, row.field || row.code || row.sourceCode || '—'),
+                          'col-value': ({ row }) => h('b', { class: 'mono', style: 'color:#fda4af' }, row.value !== undefined ? String(row.value) : (row.activityValue !== undefined ? String(row.activityValue) : '—')),
+                          'col-deviation': ({ row }) => h('span', { class: 'mono tiny', style: 'color:#fcd34d' }, row.deviation || row.zScoreText || (row.deviationPct !== undefined ? `${row.deviationPct}%` : (row.zScore !== undefined ? `Z=${row.zScore}` : '显著离群'))),
+                          'col-suggestion': ({ row }) => h('span', { class: 'tiny' }, row.suggestion || row.reason || row.message || '请核对单位换算（kg/t、kWh/MWh）与原始结算单'),
+                        }),
                       ])
                       : null,
                     (dp.rowErrors && dp.rowErrors.length)

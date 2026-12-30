@@ -115,17 +115,36 @@
       const savForm = reactive({ cnCode: '7208', productName: '热轧钢板', quantityTon: 10000, actualIntensity: 1.42, year: 2026 });
       const savReport = ref(null);
       const savBusy = ref(false);
-      const SAV_PRESETS = [
-        { cnCode: '7208', productName: '热轧钢板', actualIntensity: 1.42 },
-        { cnCode: '7601', productName: '未锻轧原铝', actualIntensity: 4.95 },
-        { cnCode: '2523', productName: '硅酸盐水泥熟料', actualIntensity: 0.68 },
-        { cnCode: '7216', productName: '角钢及型钢', actualIntensity: 1.52 },
-        { cnCode: '2804', productName: '工业氢', actualIntensity: 4.20 },
+      const FALLBACK_CN_CODES = [
+        { cnCode: '7208', sector: '钢铁', productName: '热轧钢板（非合金钢）', euDefaultSee: 1.98, actualIntensity: 1.42, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
+        { cnCode: '7214', sector: '钢铁', productName: '热轧钢筋与棒材', euDefaultSee: 1.85, actualIntensity: 1.35, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
+        { cnCode: '7216', sector: '钢铁', productName: '角钢及型钢', euDefaultSee: 1.92, actualIntensity: 1.52, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
+        { cnCode: '7318', sector: '钢铁', productName: '钢铁紧固件（螺钉/螺栓）', euDefaultSee: 2.38, actualIntensity: 1.76, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · 含前体钢材' },
+        { cnCode: '7601', sector: '铝', productName: '未锻轧原铝', euDefaultSee: 6.70, actualIntensity: 4.95, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
+        { cnCode: '7606', sector: '铝', productName: '铝板、片及带', euDefaultSee: 7.45, actualIntensity: 5.40, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
+        { cnCode: '2523', sector: '水泥', productName: '硅酸盐水泥熟料', euDefaultSee: 0.88, actualIntensity: 0.68, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Scope 1+2' },
+        { cnCode: '252329', sector: '水泥', productName: '其他硅酸盐水泥', euDefaultSee: 0.78, actualIntensity: 0.61, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Scope 1+2' },
+        { cnCode: '3102', sector: '化肥', productName: '矿物氮肥（尿素）', euDefaultSee: 2.35, actualIntensity: 1.72, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Scope 1+2' },
+        { cnCode: '3105', sector: '化肥', productName: '复合氮磷钾肥料', euDefaultSee: 1.96, actualIntensity: 1.48, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Scope 1+2' },
+        { cnCode: '2716', sector: '电力', productName: '电力（跨境输电）', euDefaultSee: 0.5306, actualIntensity: 0.42, source: 'MEE 2025-47 / EU 2023/956 Annex IV' },
+        { cnCode: '2804', sector: '氢', productName: '工业氢（CN 2804 10 00）', euDefaultSee: 10.40, actualIntensity: 4.20, source: 'EU JRC 2023 / Reg.(EU) 2023/1773 · Annex II 仅 Scope 1' },
       ];
+      const cnCatalog = ref(FALLBACK_CN_CODES.slice());
+      const cnSectorFilter = ref('全部');
+      const CN_SECTORS = ['全部', '钢铁', '铝', '水泥', '化肥', '电力', '氢'];
+      const filteredCnList = computed(() => (cnSectorFilter.value === '全部'
+        ? cnCatalog.value
+        : cnCatalog.value.filter((x) => String(x.sector || '').includes(cnSectorFilter.value))));
+      const selectedCnMeta = computed(() => cnCatalog.value.find((x) => String(x.cnCode) === String(savForm.cnCode)) || filteredCnList.value[0] || null);
       function pickSavPreset(code) {
         savForm.cnCode = code;
-        const p = SAV_PRESETS.find((x) => x.cnCode === code);
-        if (p) { savForm.productName = p.productName; savForm.actualIntensity = p.actualIntensity; }
+        const p = cnCatalog.value.find((x) => String(x.cnCode) === String(code));
+        if (p) {
+          savForm.productName = p.productName || p.nameCn || p.name || savForm.productName;
+          if (p.actualIntensity !== undefined && p.actualIntensity !== null) savForm.actualIntensity = p.actualIntensity;
+          else if (p.euDefaultSee) savForm.actualIntensity = Number((Number(p.euDefaultSee) * 0.75).toFixed(3));
+          form.cnCode = code;
+        }
       }
       async function doSavingsReport() {
         savBusy.value = true;
@@ -184,6 +203,18 @@
       async function loadStatic() {
         catalog.value = await App.API.get('/cbam/catalog').catch(() => null);
         cost.value = await App.API.get('/cost/comparison', isEnt ? {} : { entId: entId.value }).catch(() => null);
+        const cnRes = await App.API.get('/intl/cbam/cn-codes').catch(() => null);
+        const remoteItems = Array.isArray(cnRes) ? cnRes : ((cnRes && (cnRes.items || cnRes.cnCodes || cnRes.rows)) || []);
+        if (remoteItems.length) {
+          cnCatalog.value = remoteItems.map((x) => ({
+            cnCode: String(x.cnCode || x.code || ''),
+            sector: x.sector || x.categoryCn || x.category || '其他',
+            productName: x.productName || x.nameCn || x.goods || x.name || '',
+            euDefaultSee: Number(x.euDefaultSee ?? x.defaultSee ?? x.euDefaultIntensity ?? 0),
+            actualIntensity: x.actualIntensity !== undefined ? Number(x.actualIntensity) : Number(((Number(x.euDefaultSee ?? x.defaultSee ?? x.euDefaultIntensity ?? 1.5)) * 0.75).toFixed(3)),
+            source: x.source || x.reference || 'EU 2023/1773 / JRC',
+          })).filter((x) => x.cnCode);
+        }
         if (catalog.value && catalog.value.cnCodes && catalog.value.cnCodes.length && !form.cnCode) {
           form.cnCode = catalog.value.cnCodes[0].code;
         }
@@ -301,13 +332,34 @@
                   [h('x-icon', { name: 'file', size: 14 }), '一键打印 / 导出 A4 合规体检 PDF']) : null,
               ],
               default: () => h('div', { class: 'card-body' }, [
+                /* 六大行业高频 CN 编码快速选择器（对接 GET /api/intl/cbam/cn-codes + 静态兜底） */
+                h('div', { class: 'mb-12 no-print' }, [
+                  h('div', { class: 'flex gap-6 wrap mb-8', style: 'align-items:center' }, [
+                    h('span', { class: 'tiny dim' }, '按 CBAM 六大行业筛选 CN 编码：'),
+                    ...CN_SECTORS.map((sec) => h('button', {
+                      class: ['btn xs', cnSectorFilter.value === sec && 'primary'],
+                      onClick: () => {
+                        cnSectorFilter.value = sec;
+                        if (filteredCnList.value.length && !filteredCnList.value.some((x) => x.cnCode === savForm.cnCode)) {
+                          pickSavPreset(filteredCnList.value[0].cnCode);
+                        }
+                      },
+                    }, sec)),
+                  ]),
+                  selectedCnMeta.value ? h('div', {
+                    style: 'padding:8px 12px;background:#141436;border:1px solid #262648;border-left:3px solid #00af8e;font-size:12px;color:#ccccd4',
+                  }, [
+                    h('b', { style: 'color:#00ffb9' }, `CN ${selectedCnMeta.value.cnCode} · ${selectedCnMeta.value.productName}`),
+                    `　|　EU 官方默认排放因子：${num(selectedCnMeta.value.euDefaultSee, 4)} tCO₂e/t　|　出处：${selectedCnMeta.value.source}`,
+                  ]) : null,
+                ]),
                 h('div', { class: 'flex gap-10 wrap mb-16 no-print', style: 'align-items:flex-end' }, [
-                  h('div', { style: 'width:210px' }, [
-                    h('div', { class: 'tiny dim mb-6' }, 'CN 编码（欧盟受控品类）'),
+                  h('div', { style: 'width:260px' }, [
+                    h('div', { class: 'tiny dim mb-6' }, 'CN 编码（欧盟六大受控品类快速选择）'),
                     h('select', {
                       class: 'input', style: 'height:31px', value: savForm.cnCode,
                       onChange: (e) => pickSavPreset(e.target.value),
-                    }, SAV_PRESETS.map((x) => h('option', { value: x.cnCode }, `${x.cnCode} · ${x.productName}`))),
+                    }, filteredCnList.value.map((x) => h('option', { value: x.cnCode }, `[${x.sector}] ${x.cnCode} · ${x.productName}`))),
                   ]),
                   h('div', { style: 'width:150px' }, [
                     h('div', { class: 'tiny dim mb-6' }, '年出口产量（吨）'),
